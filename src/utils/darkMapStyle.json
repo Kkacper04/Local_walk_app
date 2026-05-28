@@ -1,0 +1,24 @@
+{
+  "version": 8,
+  "name": "WalkLoop Dark",
+  "sources": {
+    "carto-dark": {
+      "type": "raster",
+      "tiles": [
+        "https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png"
+      ],
+      "tileSize": 256,
+      "attribution": "© OpenStreetMap contributors, © CARTO",
+      "maxzoom": 19
+    }
+  },
+  "layers": [
+    {
+      "id": "carto-dark-layer",
+      "type": "raster",
+      "source": "carto-dark",
+      "minzoom": 0,
+      "maxzoom": 19
+    }
+  ]
+}
