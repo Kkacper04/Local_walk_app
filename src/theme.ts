@@ -1,36 +1,56 @@
-
 export const COLORS = {
-  bgPrimary: '#09090B',
-  bgSecondary: '#18181B',
-  bgPanel: '#18181B',
-  bgPanelBorder: '#27272A',
+  // Outdoor Cartographic surfaces
+  bgPrimary: '#111312',
+  bgSecondary: '#191C1A',
+  bgPanel: '#191C1A',
+  bgPanelBorder: 'rgba(255, 255, 255, 0.08)',
+  bgCard: '#222623',
+  bgSegmentTrack: 'rgba(255, 255, 255, 0.06)',
+  bgSegmentActive: '#2D322F',
 
-  accent: '#6366F1',
-  accentLight: '#818CF8',
-  accentDark: '#4F46E5',
-  accentGlow: 'rgba(99, 102, 241, 0.08)',
+  // Hairlines & borders
+  border: 'rgba(255, 255, 255, 0.08)',
+  borderStrong: 'rgba(255, 255, 255, 0.15)',
 
-  routePrimary: '#6366F1',
-  routeOutline: 'rgba(99, 102, 241, 0.15)',
+  // Typography
+  textPrimary: '#F4F5F3',
+  textSecondary: '#B5BBB6',
+  textMuted: '#7E8580',
 
-  routeSaved: '#2DD4BF',
-  routeSavedOutline: 'rgba(45, 212, 191, 0.12)',
+  // Primary accent (Alpine Emerald)
+  accent: '#1E9E68',
+  accentLight: '#34C786',
+  accentDark: '#178054',
+  accentSoft: 'rgba(30, 158, 104, 0.15)',
+  accentGlow: 'rgba(30, 158, 104, 0.15)',
 
-  markerStart: '#EF4444',
+  // Map routes & markers (Trail Coral / Terracotta + Saved Emerald)
+  route: '#EF5B35',
+  routePrimary: '#EF5B35',
+  routeCasing: 'rgba(12, 14, 13, 0.88)',
+  routeCasingDark: 'rgba(12, 14, 13, 0.88)',
+  routeCasingLight: 'rgba(255, 255, 255, 0.92)',
+  routeOutline: 'rgba(239, 91, 53, 0.18)',
+
+  routeSaved: '#22B573',
+  routeSavedCasing: 'rgba(12, 14, 13, 0.88)',
+  routeSavedOutline: 'rgba(34, 181, 115, 0.16)',
+
+  markerStart: '#EF5B35',
   markerWaypoint: '#F59E0B',
 
-  textPrimary: '#FFFFFF',
-  textSecondary: '#A1A1AA',
-  textMuted: '#71717A',
+  // Semantic status
+  error: '#E5534B',
+  errorBg: 'rgba(229, 83, 75, 0.12)',
+  danger: '#E5534B',
+  success: '#22B573',
+  green: '#22B573',
 
-  error: '#EF4444',
-  errorBg: 'rgba(239, 68, 68, 0.1)',
-  success: '#10B981',
-
-  dirActive: '#6366F1',
-  dirInactive: '#27272A',
-  dirText: '#FFFFFF',
-  dirTextInactive: '#71717A',
+  // Backward-compatible segmented control aliases
+  dirActive: '#2D322F',
+  dirInactive: 'transparent',
+  dirText: '#F4F5F3',
+  dirTextInactive: '#B5BBB6',
 } as const;
 
 export const FONTS = {
@@ -51,9 +71,9 @@ export const SPACING = {
 } as const;
 
 export const RADIUS = {
-  sm: 6,
-  md: 10,
+  sm: 8,
+  md: 12,
   lg: 14,
-  xl: 18,
+  xl: 22,
   pill: 999,
 } as const;

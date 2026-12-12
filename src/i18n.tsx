@@ -1,7 +1,7 @@
 /**
- * i18n.ts — Lightweight internationalization for WalkLoop app.
+ * i18n.tsx — Lightweight internationalization for LocalWalkApp.
  * Supports Polish (pl) and English (en).
- * Language preference is persisted in AsyncStorage.
+ * Defaults to device locale and persists user choice in AsyncStorage.
  */
 
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
@@ -11,25 +11,79 @@ export type Language = 'pl' | 'en';
 
 const STORAGE_KEY = '@WalkLoop_language';
 
+export interface Translations {
+  activity: string;
+  walk: string;
+  bicycle: string;
+  preferGreenLabel: string;
+  preferGreenSub: string;
+  savedRoutes: string;
+  clearAll: string;
+  hint: string;
+  reject: string;
+  accept: string;
+  generating: string;
+  generateLoop: string;
+  language: string;
+  options: string;
+  hideOptions: string;
 
-const translations = {
+  directionLabel: string;
+  random: string;
+
+  distance: string;
+  routeTime: string;
+  hours: string;
+  minutes: string;
+
+  noLocationPermission: string;
+  locationFailed: string;
+  locationDisabled: string;
+  locatingGps: string;
+  noLocationPermissionShort: string;
+  locateMeFailed: string;
+  routeFailed: string;
+  routeDistanceMismatch: (actual: string, requested: number) => string;
+  noInternet: string;
+  serverDown: string;
+  serverTimeout: string;
+  rateLimited: string;
+  routeTimeout: string;
+  unexpectedError: string;
+
+  clearAllConfirmTitle: string;
+  clearAllConfirmMessage: string;
+  cancel: string;
+  confirm: string;
+  dismiss: string;
+  savedRouteLabel: string;
+  darkMap: string;
+  lightMap: string;
+  removeSavedRoute: string;
+  toggleOptions: string;
+  paramsLockedHint: string;
+}
+
+const translations: Record<Language, Translations> = {
   pl: {
     activity: 'Aktywność',
     walk: 'Pieszo',
     bicycle: 'Rower',
-    preferGreenLabel: 'Preferuj parki i zieleń',
-    preferGreenSub: 'Trasy omijają beton i szukają przyrody',
-    savedRoutes: 'Zapisane',
+    preferGreenLabel: 'Tereny zielone',
+    preferGreenSub: 'Prowadź przez parki, lasy i ścieżki',
+    savedRoutes: 'Zapisane trasy',
     clearAll: 'Wyczyść',
-    hint: 'Przytrzymaj palec na mapie, aby zmienić punkt startowy',
+    hint: 'Przytrzymaj mapę, aby przesunąć punkt startowy',
     reject: 'Odrzuć',
-    accept: 'Akceptuj',
-    generating: 'Projektowanie trasy...',
-    generateLoop: 'Generuj pętlę',
+    accept: 'Zapisz trasę',
+    generating: 'Wyznaczanie trasy...',
+    generateLoop: 'Wyznacz pętlę',
     language: 'Język',
+    options: 'Opcje',
+    hideOptions: 'Ukryj',
 
     directionLabel: 'Kierunek pętli',
-    random: 'Losuj',
+    random: 'Losowo',
 
     distance: 'Dystans',
     routeTime: 'Czas trasy',
@@ -38,58 +92,118 @@ const translations = {
 
     noLocationPermission: 'Brak dostępu do lokalizacji. Użyj domyślnego punktu lub przytrzymaj mapę, aby wybrać start.',
     locationFailed: 'Nie udało się ustalić lokalizacji. Przytrzymaj mapę, aby ręcznie wybrać punkt startowy.',
+    locationDisabled: 'Usługi lokalizacji (GPS) są wyłączone. Włącz GPS w ustawieniach urządzenia lub przytrzymaj mapę, aby wybrać start.',
     locatingGps: 'Ustalanie pozycji GPS...',
     noLocationPermissionShort: 'Brak dostępu do lokalizacji.',
     locateMeFailed: 'Nie udało się pobrać aktualnej lokalizacji.',
     routeFailed: 'Nie udało się wygenerować trasy. Spróbuj ponownie.',
     routeDistanceMismatch: (actual: string, requested: number) =>
       `Trasa (${actual} km) odbiega za bardzo od żądanego dystansu (${requested} km). Spróbuj zmienić kierunek lub dystans.`,
-    noInternet: 'Brak połączenia z internetem. Twój telefon nie ma dostępu do sieci. Włącz dane mobilne (LTE/5G) lub połącz się z Wi-Fi, a następnie spróbuj ponownie.',
-    serverDown: 'Serwery OpenStreetMap (routing.openstreetmap.de) są chwilowo niedostępne. Twój telefon MA internet, ale serwer tras nie odpowiada. Spróbuj ponownie za kilka minut.',
+    noInternet: 'Brak połączenia z internetem. Włącz dane mobilne lub Wi-Fi i spróbuj ponownie.',
+    serverDown: 'Serwery OpenStreetMap (routing.openstreetmap.de) są chwilowo niedostępne. Spróbuj ponownie za kilka minut.',
     serverTimeout: 'Serwer tras nie odpowiedział w czasie. Spróbuj ponownie za chwilę.',
+    rateLimited: 'Zbyt wiele zapytań do serwera tras. Odczekaj chwilę i spróbuj ponownie.',
+    routeTimeout: 'Przekroczono czas oczekiwania na wyznaczenie trasy. Spróbuj ponownie lub zmniejsz dystans.',
     unexpectedError: 'Wystąpił nieoczekiwany błąd. Spróbuj ponownie.',
+
+    clearAllConfirmTitle: 'Wyczyścić zapisane trasy?',
+    clearAllConfirmMessage: 'Wszystkie zapisane trasy zostaną trwale usunięte.',
+    cancel: 'Anuluj',
+    confirm: 'Wyczyść',
+    dismiss: 'Zamknij',
+    savedRouteLabel: 'Zapisana trasa',
+    darkMap: 'Ciemna mapa',
+    lightMap: 'Jasna mapa',
+    removeSavedRoute: 'Usuń zapisaną trasę',
+    toggleOptions: 'Opcje trasy',
+    paramsLockedHint: 'Zapisz lub odrzuć obecną trasę, aby zmienić parametry',
   },
   en: {
     activity: 'Activity',
     walk: 'Walk',
-    bicycle: 'Bicycle',
-    preferGreenLabel: 'Prefer parks & green areas',
-    preferGreenSub: 'Routes avoid concrete and seek nature',
-    savedRoutes: 'Saved',
-    clearAll: 'Clear',
-    hint: 'Long press on the map to change the start point',
+    bicycle: 'Cycle',
+    preferGreenLabel: 'Green routes',
+    preferGreenSub: 'Favor parks, woods and footpaths',
+    savedRoutes: 'Saved routes',
+    clearAll: 'Clear all',
+    hint: 'Long-press the map to move the start point',
     reject: 'Discard',
-    accept: 'Accept',
-    generating: 'Designing route...',
+    accept: 'Save route',
+    generating: 'Finding route...',
     generateLoop: 'Generate loop',
     language: 'Language',
+    options: 'Options',
+    hideOptions: 'Hide',
 
     directionLabel: 'Loop direction',
     random: 'Random',
 
     distance: 'Distance',
-    routeTime: 'Route time',
+    routeTime: 'Est. time',
     hours: 'h',
     minutes: 'min',
 
     noLocationPermission: 'Location access denied. Use the default point or long-press the map to set a start.',
     locationFailed: 'Could not determine location. Long-press the map to set the start point manually.',
+    locationDisabled: 'Location services (GPS) are disabled. Enable GPS in device settings or long-press the map to set a start.',
     locatingGps: 'Acquiring GPS position...',
     noLocationPermissionShort: 'Location access denied.',
     locateMeFailed: 'Could not get current location.',
     routeFailed: 'Could not generate a route. Please try again.',
     routeDistanceMismatch: (actual: string, requested: number) =>
       `Route (${actual} km) deviates too much from requested distance (${requested} km). Try changing direction or distance.`,
-    noInternet: 'No internet connection. Your phone has no network access. Enable mobile data (LTE/5G) or connect to Wi-Fi and try again.',
-    serverDown: 'OpenStreetMap servers (routing.openstreetmap.de) are temporarily unavailable. Your phone HAS internet, but the routing server is not responding. Try again in a few minutes.',
+    noInternet: 'No internet connection. Enable mobile data or Wi-Fi and try again.',
+    serverDown: 'OpenStreetMap servers (routing.openstreetmap.de) are temporarily unavailable. Try again in a few minutes.',
     serverTimeout: 'The routing server did not respond in time. Please try again shortly.',
+    rateLimited: 'Too many requests to the routing server. Please wait a moment and try again.',
+    routeTimeout: 'Route calculation timed out. Please try again or choose a shorter distance.',
     unexpectedError: 'An unexpected error occurred. Please try again.',
+
+    clearAllConfirmTitle: 'Clear saved routes?',
+    clearAllConfirmMessage: 'All saved routes will be permanently deleted.',
+    cancel: 'Cancel',
+    confirm: 'Clear',
+    dismiss: 'Dismiss',
+    savedRouteLabel: 'Saved route',
+    darkMap: 'Dark map',
+    lightMap: 'Light map',
+    removeSavedRoute: 'Remove saved route',
+    toggleOptions: 'Route options',
+    paramsLockedHint: 'Save or discard the current route to edit parameters',
   },
-} as const;
+};
 
-export type TranslationKey = keyof typeof translations.pl;
-export type Translations = typeof translations.pl;
+export type TranslationKey = keyof Translations;
 
+/**
+ * Formats a route duration (in minutes) consistently using the active translations.
+ */
+export function formatDuration(durationMin: number, t: Translations): string {
+  const totalMins = Math.max(0, Math.round(durationMin));
+  const hours = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  if (hours > 0) {
+    return mins > 0 ? `${hours}${t.hours} ${mins} ${t.minutes}` : `${hours}${t.hours}`;
+  }
+  return `${mins} ${t.minutes}`;
+}
+
+function getDefaultLanguage(): Language {
+  try {
+    const locale = Intl.DateTimeFormat().resolvedOptions().locale;
+    if (locale && locale.toLowerCase().startsWith('pl')) {
+      return 'pl';
+    }
+    if (locale) {
+      return 'en';
+    }
+  } catch {
+    // Fallback if Intl is unavailable
+  }
+  return 'en';
+}
+
+const INITIAL_LANGUAGE: Language = getDefaultLanguage();
 
 interface I18nContextValue {
   language: Language;
@@ -98,23 +212,26 @@ interface I18nContextValue {
 }
 
 const I18nContext = createContext<I18nContextValue>({
-  language: 'pl',
+  language: INITIAL_LANGUAGE,
   setLanguage: () => {},
-  t: translations.pl,
+  t: translations[INITIAL_LANGUAGE],
 });
 
-
 export function I18nProvider({ children }: { children: React.ReactNode }) {
-  const [language, setLanguageState] = useState<Language>('pl');
+  const [language, setLanguageState] = useState<Language>(() => getDefaultLanguage());
 
   useEffect(() => {
+    let active = true;
     AsyncStorage.getItem(STORAGE_KEY)
       .then(stored => {
-        if (stored === 'pl' || stored === 'en') {
+        if (active && (stored === 'pl' || stored === 'en')) {
           setLanguageState(stored);
         }
       })
       .catch(() => {});
+    return () => {
+      active = false;
+    };
   }, []);
 
   const setLanguage = useCallback((lang: Language) => {
@@ -128,7 +245,6 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
     </I18nContext.Provider>
   );
 }
-
 
 export function useI18n(): I18nContextValue {
   return useContext(I18nContext);

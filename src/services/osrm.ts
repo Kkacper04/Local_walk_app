@@ -4,18 +4,44 @@
  * Endpoints: https://routing.openstreetmap.de/routed-foot/route/v1/foot/...
  *            https://routing.openstreetmap.de/routed-bike/route/v1/bicycle/...
  *
- * We send waypoints as: Start → P1 → P2 → Start (closing the loop).
+ * We send waypoints as: Start → P1 → ... → Start (closing the loop).
  * We request full route geometry in GeoJSON format.
  */
 
 import { LatLng } from '../utils/geo';
 
-/** OSRM API base URL for walking/foot profile */
+/** Supported OSRM activity profiles */
 export type ActivityProfile = 'foot' | 'bicycle';
+
+/** Typed error codes for localized UI handling */
+export type RoutingErrorCode =
+  | 'NO_INTERNET'
+  | 'RATE_LIMITED'
+  | 'SERVER_ERROR'
+  | 'TIMEOUT'
+  | 'NO_ROUTE';
+
+export class RoutingError extends Error {
+  public readonly code: RoutingErrorCode;
+  public readonly status?: number;
+
+  constructor(code: RoutingErrorCode, message: string, status?: number) {
+    super(message);
+    this.name = 'RoutingError';
+    this.code = code;
+    this.status = status;
+    Object.setPrototypeOf(this, RoutingError.prototype);
+  }
+}
 
 /** OSRM API base URLs for FOSSGIS community routing instance (official OSM-hosted) */
 const FOOT_ROUTER_BASE = 'https://routing.openstreetmap.de/routed-foot/route/v1/foot';
 const BIKE_ROUTER_BASE = 'https://routing.openstreetmap.de/routed-bike/route/v1/bicycle';
+
+const OSRM_FOOT_TIMEOUT_MS = 12000;
+const OSRM_BIKE_TIMEOUT_MS = 16000;
+const OSRM_NEAREST_TIMEOUT_MS = 8000;
+const TRANSIENT_RETRY_DELAY_MS = 400;
 
 /** Decoded route from OSRM */
 export interface RouteResult {
@@ -27,12 +53,49 @@ export interface RouteResult {
   durationMin: number;
 }
 
-export async function fetchRoutedLoop(
+function createAbortError(): Error {
+  const err = new Error('Request aborted');
+  err.name = 'AbortError';
+  return err;
+}
+
+function delayWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(createAbortError());
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createAbortError());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function isTransientRetryableError(error: unknown): boolean {
+  if (!(error instanceof RoutingError)) return false;
+  if (error.code === 'TIMEOUT') return true;
+  return (
+    error.code === 'SERVER_ERROR' &&
+    (error.status === 502 || error.status === 503 || error.status === 504)
+  );
+}
+
+async function fetchRoutedLoopOnce(
   start: LatLng,
   waypoints: LatLng[],
-  profile: ActivityProfile = 'foot',
-  bearings?: string
-): Promise<RouteResult> {
+  profile: ActivityProfile,
+  bearings?: string,
+  externalSignal?: AbortSignal
+): Promise<{ result?: RouteResult; retryWithoutBearings?: boolean }> {
+  if (externalSignal?.aborted) {
+    throw createAbortError();
+  }
+
   const coords = [
     `${start.longitude},${start.latitude}`,
     ...waypoints.map((wp) => `${wp.longitude},${wp.latitude}`),
@@ -45,8 +108,217 @@ export async function fetchRoutedLoop(
     url += `&bearings=${bearings}`;
   }
 
+  const timeoutMs = profile === 'bicycle' ? OSRM_BIKE_TIMEOUT_MS : OSRM_FOOT_TIMEOUT_MS;
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 15000);
+  let timedOut = false;
+  const timeoutId = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  const onExternalAbort = () => controller.abort();
+  externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+
+  try {
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'WalkLoopApp/1.0',
+          'Accept': 'application/json',
+        },
+      });
+    } catch (error: any) {
+      if (externalSignal?.aborted) {
+        throw createAbortError();
+      }
+      if (timedOut || error?.name === 'AbortError') {
+        throw new RoutingError('TIMEOUT', 'OSRM route request timed out');
+      }
+      throw new RoutingError(
+        'NO_INTERNET',
+        error?.message || 'Network request failed'
+      );
+    }
+
+    if (response.status === 429) {
+      throw new RoutingError('RATE_LIMITED', 'OSRM rate limit exceeded', 429);
+    }
+
+    if (response.status >= 500) {
+      throw new RoutingError(
+        'SERVER_ERROR',
+        `OSRM server error (${response.status})`,
+        response.status
+      );
+    }
+
+    let data: any = null;
+    try {
+      data = await response.json();
+    } catch {
+      if (externalSignal?.aborted) {
+        throw createAbortError();
+      }
+      if (timedOut) {
+        throw new RoutingError('TIMEOUT', 'OSRM route request timed out');
+      }
+      if (!response.ok) {
+        throw new RoutingError(
+          'SERVER_ERROR',
+          `OSRM HTTP ${response.status}`,
+          response.status
+        );
+      }
+      throw new RoutingError('SERVER_ERROR', 'Invalid JSON response from OSRM');
+    }
+
+    if (data?.code && data.code !== 'Ok') {
+      if (bearings) {
+        return { retryWithoutBearings: true };
+      }
+      throw new RoutingError(
+        'NO_ROUTE',
+        `OSRM routing error: ${data.code}${data.message ? ` (${data.message})` : ''}`,
+        response.status
+      );
+    }
+
+    if (!response.ok) {
+      throw new RoutingError(
+        'SERVER_ERROR',
+        `OSRM HTTP ${response.status}`,
+        response.status
+      );
+    }
+
+    const route = Array.isArray(data?.routes) ? data.routes[0] : undefined;
+    const rawCoordinates = route?.geometry?.coordinates;
+
+    if (!route || !Array.isArray(rawCoordinates) || rawCoordinates.length === 0) {
+      throw new RoutingError('NO_ROUTE', 'OSRM returned no valid route geometry.');
+    }
+
+    const coordinates: LatLng[] = rawCoordinates
+      .filter(
+        (pt: unknown): pt is [number, number] =>
+          Array.isArray(pt) &&
+          pt.length >= 2 &&
+          Number.isFinite(pt[0]) &&
+          Number.isFinite(pt[1])
+      )
+      .map(([lng, lat]) => ({
+        latitude: lat,
+        longitude: lng,
+      }));
+
+    if (coordinates.length === 0) {
+      throw new RoutingError('NO_ROUTE', 'OSRM returned empty route coordinates.');
+    }
+
+    const distanceMeters =
+      typeof route.distance === 'number' && Number.isFinite(route.distance)
+        ? route.distance
+        : 0;
+    const distanceKm = distanceMeters / 1000;
+
+    const speedKmh = profile === 'foot' ? 5 : 16;
+    const durationMin = Math.round((distanceKm / speedKmh) * 60);
+
+    return {
+      result: {
+        coordinates,
+        distanceKm,
+        durationMin,
+      },
+    };
+  } catch (error: any) {
+    if (externalSignal?.aborted) {
+      throw createAbortError();
+    }
+    if (error instanceof RoutingError) {
+      throw error;
+    }
+    if (timedOut || error?.name === 'AbortError') {
+      throw new RoutingError('TIMEOUT', 'OSRM route request timed out');
+    }
+    throw new RoutingError(
+      'SERVER_ERROR',
+      error?.message || 'Unexpected OSRM error'
+    );
+  } finally {
+    clearTimeout(timeoutId);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
+  }
+}
+
+/**
+ * Fetches a closed loop route from OSRM: Start -> ...waypoints -> Start.
+ * Retries without `bearings` only when OSRM explicitly returns a non-Ok code.
+ * Performs 1 automatic retry after 400ms on TIMEOUT or HTTP 502/503/504 unless cancelled via `signal`.
+ * Throws typed `RoutingError` instances (or `AbortError` when cancelled by caller `signal`).
+ */
+export async function fetchRoutedLoop(
+  start: LatLng,
+  waypoints: LatLng[],
+  profile: ActivityProfile = 'foot',
+  bearings?: string,
+  signal?: AbortSignal
+): Promise<RouteResult> {
+  let currentBearings = bearings;
+  let bearingsFallbackUsed = false;
+  let transientRetriesLeft = 1;
+
+  while (true) {
+    try {
+      const outcome = await fetchRoutedLoopOnce(
+        start,
+        waypoints,
+        profile,
+        currentBearings,
+        signal
+      );
+
+      if (outcome.retryWithoutBearings && !bearingsFallbackUsed) {
+        currentBearings = undefined;
+        bearingsFallbackUsed = true;
+        continue;
+      }
+
+      if (outcome.result) {
+        return outcome.result;
+      }
+
+      throw new RoutingError('NO_ROUTE', 'OSRM returned no route.');
+    } catch (error) {
+      if (signal?.aborted) {
+        throw error;
+      }
+      if (transientRetriesLeft > 0 && isTransientRetryableError(error)) {
+        transientRetriesLeft--;
+        await delayWithSignal(TRANSIENT_RETRY_DELAY_MS, signal);
+        continue;
+      }
+      throw error;
+    }
+  }
+}
+
+/**
+ * Snaps a coordinate to the nearest routable point on the OSRM network.
+ * Returns null on timeout, network error, or non-Ok status.
+ */
+export async function snapToNearestOSRM(
+  point: LatLng,
+  profile: ActivityProfile = 'foot'
+): Promise<LatLng | null> {
+  const base = profile === 'foot' ? FOOT_ROUTER_BASE : BIKE_ROUTER_BASE;
+  const nearestBase = base.replace('/route/v1/', '/nearest/v1/');
+  const url = `${nearestBase}/${point.longitude},${point.latitude}?number=1`;
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), OSRM_NEAREST_TIMEOUT_MS);
 
   try {
     const response = await fetch(url, {
@@ -58,93 +330,30 @@ export async function fetchRoutedLoop(
     });
 
     if (!response.ok) {
-      throw new Error(
-        `OSRM returned HTTP ${response.status}: ${response.statusText}`
-      );
-    }
-
-    const data = await response.json();
-
-    if (data.code !== 'Ok') {
-      if (bearings) {
-        console.warn(`OSRM failed with bearings (${data.code}). Retrying without bearings...`);
-        return fetchRoutedLoop(start, waypoints, profile, undefined);
-      }
-      throw new Error(
-        `OSRM routing error: ${data.code} — ${data.message || 'Unknown error'}`
-      );
-    }
-
-    if (!data.routes || data.routes.length === 0) {
-      throw new Error('OSRM returned no routes. Try a different starting point.');
-    }
-
-    const route = data.routes[0];
-
-    const coordinates: LatLng[] = route.geometry.coordinates.map(
-      ([lng, lat]: [number, number]) => ({
-        latitude: lat,
-        longitude: lng,
-      })
-    );
-
-    const distanceKm = route.distance / 1000;
-
-    const speedKmh = profile === 'foot' ? 5 : 16;
-    const durationMin = Math.round((distanceKm / speedKmh) * 60);
-
-    return {
-      coordinates,
-      distanceKm,
-      durationMin,
-    };
-  } catch (error: any) {
-    if (bearings) {
-      console.warn('OSRM routing failed with bearings, retrying without bearings:', error);
-      return fetchRoutedLoop(start, waypoints, profile, undefined);
-    }
-    if (error.name === 'AbortError') {
-      throw new Error(
-        'Request timed out. Please check your internet connection and try again.'
-      );
-    }
-    throw error;
-  } finally {
-    clearTimeout(timeoutId);
-  }
-}
-
-export async function snapToNearestOSRM(
-  point: LatLng,
-  profile: ActivityProfile = 'foot'
-): Promise<LatLng | null> {
-  const base = profile === 'foot' ? FOOT_ROUTER_BASE : BIKE_ROUTER_BASE;
-  const nearestBase = base.replace('/route/v1/', '/nearest/v1/');
-  const url = `${nearestBase}/${point.longitude},${point.latitude}?number=1`;
-
-  try {
-    const response = await fetch(url, {
-      headers: {
-        'User-Agent': 'WalkLoopApp/1.0',
-        'Accept': 'application/json',
-      },
-    });
-
-    if (!response.ok) {
       return null;
     }
 
     const data = await response.json();
-    if (data.code === 'Ok' && data.waypoints && data.waypoints.length > 0) {
-      const [lng, lat] = data.waypoints[0].location;
+    const loc = data?.code === 'Ok' ? data?.waypoints?.[0]?.location : undefined;
+    if (
+      Array.isArray(loc) &&
+      loc.length >= 2 &&
+      Number.isFinite(loc[0]) &&
+      Number.isFinite(loc[1])
+    ) {
       return {
-        latitude: lat,
-        longitude: lng,
+        latitude: loc[1],
+        longitude: loc[0],
       };
     }
-  } catch (error) {
-    console.warn('OSRM nearest snapping failed:', error);
+  } catch (error: any) {
+    if (error?.name === 'AbortError') {
+      console.warn('OSRM nearest snapping timed out');
+    } else {
+      console.warn('OSRM nearest snapping failed:', error);
+    }
+  } finally {
+    clearTimeout(timeoutId);
   }
   return null;
 }
-

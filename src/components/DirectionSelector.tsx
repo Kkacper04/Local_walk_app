@@ -1,5 +1,3 @@
-
-
 import React from 'react';
 import {
   View,
@@ -30,86 +28,61 @@ const COMPASS_DIRECTIONS: Omit<DirectionOption, 'label'>[] = [
 interface Props {
   selected: DirectionKey;
   onSelect: (key: DirectionKey) => void;
+  disabled?: boolean;
 }
 
-export function DirectionSelector({ selected, onSelect }: Props) {
+export function DirectionSelector({ selected, onSelect, disabled = false }: Props) {
   const { t } = useI18n();
-  const DIRECTIONS: DirectionOption[] = [
+  const options: DirectionOption[] = [
     ...COMPASS_DIRECTIONS.map(d => ({ ...d, label: d.key })),
     { key: 'RANDOM' as DirectionKey, label: t.random, icon: 'shuffle' as const, bearing: null },
   ];
 
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, disabled && styles.containerDisabled]}>
       <Text style={styles.label}>{t.directionLabel}</Text>
-      <View style={styles.mainRow}>
-        <View style={styles.compassGroup}>
-          {DIRECTIONS.slice(0, 4).map((dir, idx) => {
-            const isActive = dir.key === selected;
-            return (
-              <React.Fragment key={dir.key}>
-                {idx > 0 && <View style={styles.divider} />}
-                <TouchableOpacity
-                  style={[
-                    styles.compassButton,
-                    isActive && styles.compassButtonActive,
-                  ]}
-                  onPress={() => onSelect(dir.key)}
-                  activeOpacity={0.7}
-                >
-                  <Feather
-                    name={dir.icon}
-                    size={14}
-                    color={isActive ? COLORS.accentLight : COLORS.textMuted}
-                  />
-                  <Text
-                    style={[
-                      styles.compassText,
-                      isActive && styles.compassTextActive,
-                    ]}
-                  >
-                    {dir.label}
-                  </Text>
-                </TouchableOpacity>
-              </React.Fragment>
-            );
-          })}
-        </View>
-
-        {(() => {
-          const randDir = DIRECTIONS[4];
-          const isActive = randDir.key === selected;
+      <View style={styles.segmentTrack}>
+        {options.map((dir) => {
+          const isActive = dir.key === selected;
+          const isRandom = dir.key === 'RANDOM';
           return (
             <TouchableOpacity
+              key={dir.key}
               style={[
-                styles.randomButton,
-                isActive && styles.randomButtonActive,
+                styles.segmentButton,
+                isRandom && styles.randomSegmentButton,
+                isActive && styles.segmentButtonActive,
               ]}
-              onPress={() => onSelect(randDir.key)}
+              onPress={() => onSelect(dir.key)}
+              disabled={disabled}
               activeOpacity={0.7}
+              accessibilityRole="button"
+              accessibilityLabel={`${t.directionLabel}: ${dir.label}`}
+              accessibilityState={{ selected: isActive, disabled }}
             >
               <Feather
-                name={randDir.icon}
-                size={13}
+                name={dir.icon}
+                size={isRandom ? 13 : 14}
                 color={isActive ? COLORS.accentLight : COLORS.textMuted}
-                style={styles.randomIcon}
               />
               <Text
                 style={[
-                  styles.randomText,
-                  isActive && styles.randomTextActive,
+                  styles.segmentText,
+                  isActive && styles.segmentTextActive,
                 ]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.75}
               >
-                {randDir.label}
+                {dir.label}
               </Text>
             </TouchableOpacity>
           );
-        })()}
+        })}
       </View>
     </View>
   );
 }
-
 
 export function resolveBearing(key: DirectionKey): number {
   if (key === 'RANDOM') return Math.floor(Math.random() * 360);
@@ -120,95 +93,59 @@ export function resolveBearing(key: DirectionKey): number {
 
 const styles = StyleSheet.create({
   container: {
-    marginBottom: SPACING.md,
+    paddingVertical: SPACING.sm,
+  },
+  containerDisabled: {
+    opacity: 0.55,
   },
   label: {
     color: COLORS.textSecondary,
-    fontSize: 11,
+    fontSize: 13,
     ...FONTS.medium,
     marginBottom: SPACING.sm,
-    textTransform: 'uppercase',
-    letterSpacing: 1.5,
   },
-  mainRow: {
+  segmentTrack: {
     flexDirection: 'row',
-    gap: SPACING.sm,
-    height: 44,
-  },
-  compassGroup: {
-    flex: 7.2,
-    flexDirection: 'row',
-    backgroundColor: '#09090B',
-    borderRadius: RADIUS.md,
-    borderWidth: 1,
-    borderColor: '#222227',
-    padding: 3,
     alignItems: 'stretch',
+    minHeight: 44,
+    backgroundColor: COLORS.bgSegmentTrack,
+    borderRadius: RADIUS.md,
+    padding: 3,
+    gap: 2,
   },
-  compassButton: {
+  segmentButton: {
     flex: 1,
+    minHeight: 38,
+    paddingHorizontal: 4,
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: RADIUS.sm,
-    flexDirection: 'row',
     gap: 4,
+    borderRadius: 9,
     borderWidth: 1,
     borderColor: 'transparent',
   },
-  compassButtonActive: {
-    backgroundColor: '#18181B',
-    borderColor: 'rgba(99, 102, 241, 0.4)',
-    borderTopColor: 'rgba(129, 140, 248, 0.6)',
-    shadowColor: '#6366F1',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
+  randomSegmentButton: {
+    flex: 1.75,
+    paddingHorizontal: SPACING.sm,
+  },
+  segmentButtonActive: {
+    backgroundColor: COLORS.bgSegmentActive,
+    borderColor: COLORS.border,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.25,
+    shadowRadius: 3,
     elevation: 2,
   },
-  divider: {
-    width: 1,
-    backgroundColor: '#27272A',
-    marginVertical: 8,
-    opacity: 0.6,
+  segmentText: {
+    fontSize: 13,
+    color: COLORS.textSecondary,
+    ...FONTS.medium,
+    flexShrink: 1,
   },
-  compassText: {
-    fontSize: 11,
-    color: COLORS.textMuted,
-    ...FONTS.bold,
-  },
-  compassTextActive: {
+  segmentTextActive: {
     color: COLORS.textPrimary,
-  },
-  randomButton: {
-    flex: 2.8,
-    backgroundColor: '#09090B',
-    borderRadius: RADIUS.md,
-    borderWidth: 1,
-    borderColor: '#222227',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
-  },
-  randomButtonActive: {
-    backgroundColor: '#18181B',
-    borderColor: 'rgba(99, 102, 241, 0.4)',
-    borderTopColor: 'rgba(129, 140, 248, 0.6)',
-    shadowColor: '#6366F1',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 2,
-  },
-  randomIcon: {
-    marginRight: 1,
-  },
-  randomText: {
-    fontSize: 11,
-    color: COLORS.textMuted,
     ...FONTS.semibold,
-  },
-  randomTextActive: {
-    color: COLORS.textPrimary,
   },
 });

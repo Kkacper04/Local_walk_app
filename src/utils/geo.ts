@@ -3,29 +3,23 @@
  *
  * Strategy:
  * Given a start point, a desired loop distance D, and a bearing (direction),
- * we construct a roughly equilateral triangle:
- *
- *      Start (A)
- *       / \
- *      /   \
- *    P1 --- P2
- *
- * Each side of the triangle ≈ D / 3.
- * P1 is placed at bearing `θ - 30°` from A, distance = D/3.
- * P2 is placed at bearing `θ + 30°` from A, distance = D/3.
- * The route A → P1 → P2 → A should approximate perimeter ≈ D.
+ * we construct a symmetric 4-leg diamond loop (Start -> P1 -> PMid -> P2 -> Start).
  *
  * NOTE: Road routing will deviate from straight-line distances, so the actual
- * walked distance will typically be 10-30% longer than the triangle perimeter.
+ * walked distance will typically be longer than the straight-line perimeter.
  * We compensate by using a shrink factor.
  */
 
 /** Mean radius of the Earth in kilometers */
 const EARTH_RADIUS_KM = 6371;
+const METERS_PER_DEG_LAT = 111320;
 
 /** Degrees ↔ Radians conversion */
 export const degToRad = (deg: number): number => (deg * Math.PI) / 180;
 export const radToDeg = (rad: number): number => (rad * 180) / Math.PI;
+
+const clamp = (value: number, min: number, max: number): number =>
+  Math.max(min, Math.min(max, value));
 
 export interface LatLng {
   latitude: number;
@@ -34,13 +28,10 @@ export interface LatLng {
 
 /**
  * Calculates a destination point given a start point, distance (km), and bearing (degrees).
- * Uses the Haversine "destination" formula:
+ * Uses the Haversine "destination" formula with clamped trig inputs to prevent NaN.
  *
- *   φ₂ = asin( sin(φ₁)·cos(d/R) + cos(φ₁)·sin(d/R)·cos(θ) )
- *   λ₂ = λ₁ + atan2( sin(θ)·sin(d/R)·cos(φ₁), cos(d/R) − sin(φ₁)·sin(φ₂) )
- *
- * @param start  - Starting coordinates {latitude, longitude}
- * @param distKm - Distance in kilometers
+ * @param start   - Starting coordinates {latitude, longitude}
+ * @param distKm  - Distance in kilometers
  * @param bearing - Bearing in degrees (0 = North, 90 = East, etc.)
  * @returns Destination coordinates {latitude, longitude}
  */
@@ -59,7 +50,8 @@ export function destinationPoint(
   const sinδ = Math.sin(δ);
   const cosδ = Math.cos(δ);
 
-  const φ2 = Math.asin(sinφ1 * cosδ + cosφ1 * sinδ * Math.cos(θ));
+  const sinφ2 = clamp(sinφ1 * cosδ + cosφ1 * sinδ * Math.cos(θ), -1, 1);
+  const φ2 = Math.asin(sinφ2);
   const λ2 =
     λ1 +
     Math.atan2(
@@ -74,51 +66,46 @@ export function destinationPoint(
 }
 
 /**
- * Generates three intermediate waypoints (P1, PMid, P2) forming a 4-leg diamond loop
- * with the start point.
+ * Generates intermediate waypoints forming a 4-leg diamond loop with the start point.
  *
- * Strategy:
- * Given a start point, a desired loop distance D, and a bearing (direction),
- * we construct a symmetric diamond (Start -> P1 -> PMid -> P2 -> Start).
- *
- * Each side of the diamond has exactly equal length: sideKm ≈ (D / 4) * SHRINK_FACTOR.
- *
- * P1 is placed at bearing `θ - spreadAngle` from Start, distance = sideKm.
- * P2 is placed at bearing `θ + spreadAngle` from Start, distance = sideKm.
- * PMid is placed directly at bearing `θ` from Start, distance = 2 * sideKm * cos(spreadAngle).
- *
- * This mathematically guarantees that all 4 legs:
- *   Start → P1, P1 → PMid, PMid → P2, P2 → Start
- * have exactly the same straight-line length `sideKm`, keeping the loop beautifully open.
+ * Each side of the diamond has length `sideKm = (distanceKm / 4) * shrinkFactor`.
+ * On short routes (sideKm < 0.45 km, i.e. < ~3.2 km), `dense` midpoints are omitted
+ * so consecutive waypoints remain well-separated and do not collapse onto the same
+ * street intersection when snapped.
  *
  * @param start        - Starting point coordinates
  * @param distanceKm   - Desired total walking distance in km
  * @param directionDeg - Primary direction in degrees (0=N, 90=E, 180=S, 270=W)
- * @param spreadAngle  - Angle offset for the left/right control waypoints
- * @returns Array of three waypoints [P1, PMid, P2]
+ * @param spreadAngle  - Angle offset for the left/right control waypoints (clamped to [15, 75])
+ * @param dense        - Whether to insert leg midpoints when leg lengths are large enough
+ * @param shrinkFactor - Straight-line-to-routed-distance compensation factor (default 0.56)
+ * @returns Array of 3 waypoints [P1, PMid, P2] or 7 waypoints when dense is active
  */
 export function generateLoopWaypoints(
   start: LatLng,
   distanceKm: number,
   directionDeg: number,
   spreadAngle: number = 45,
-  dense: boolean = false
+  dense: boolean = false,
+  shrinkFactor: number = 0.56
 ): LatLng[] {
-  const SHRINK_FACTOR = 0.56;
+  const safeDistanceKm = Math.max(0.4, distanceKm);
+  const safeSpreadAngle = clamp(spreadAngle, 15, 75);
+  const safeShrink = clamp(shrinkFactor, 0.25, 0.9);
+  const sideKm = Math.max(0.08, (safeDistanceKm / 4) * safeShrink);
 
-  const sideKm = (distanceKm / 4) * SHRINK_FACTOR;
-
-  const bearingP1 = (directionDeg - spreadAngle + 360) % 360;
+  const bearingP1 = (directionDeg - safeSpreadAngle + 360) % 360;
   const P1 = destinationPoint(start, sideKm, bearingP1);
 
-  const bearingP2 = (directionDeg + spreadAngle + 360) % 360;
+  const bearingP2 = (directionDeg + safeSpreadAngle + 360) % 360;
   const P2 = destinationPoint(start, sideKm, bearingP2);
 
-  const spreadRad = degToRad(spreadAngle);
+  const spreadRad = degToRad(safeSpreadAngle);
   const midDistKm = 2 * sideKm * Math.cos(spreadRad);
   const PMid = destinationPoint(start, midDistKm, directionDeg);
 
-  if (!dense) {
+  // Avoid dense midpoints on short routes so waypoints stay well-separated (>= ~225m per sub-leg)
+  if (!dense || sideKm < 0.45) {
     return [P1, PMid, P2];
   }
 
@@ -155,17 +142,23 @@ export function formatDistance(km: number): string {
 
 /**
  * Calculates the Haversine distance in kilometers between two geographic points.
+ * Clamps intermediate values to [0, 1] to avoid floating-point NaN.
  */
 export function getDistanceKm(p1: LatLng, p2: LatLng): number {
   const R = EARTH_RADIUS_KM;
   const dLat = degToRad(p2.latitude - p1.latitude);
   const dLon = degToRad(p2.longitude - p1.longitude);
-  const a =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos(degToRad(p1.latitude)) *
-      Math.cos(degToRad(p2.latitude)) *
-      Math.sin(dLon / 2) *
-      Math.sin(dLon / 2);
+  const sinDLat = Math.sin(dLat / 2);
+  const sinDLon = Math.sin(dLon / 2);
+  const a = clamp(
+    sinDLat * sinDLat +
+      Math.cos(degToRad(p1.latitude)) *
+        Math.cos(degToRad(p2.latitude)) *
+        sinDLon *
+        sinDLon,
+    0,
+    1
+  );
   const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
   return R * c;
 }
@@ -183,6 +176,127 @@ export function calculateBearing(p1: LatLng, p2: LatLng): number {
   const x =
     Math.cos(φ1) * Math.sin(φ2) -
     Math.sin(φ1) * Math.cos(φ2) * Math.cos(λ2 - λ1);
-  
+
   return (radToDeg(Math.atan2(y, x)) + 360) % 360;
+}
+
+/**
+ * Estimates the fraction [0, 1] of a loop route that overlaps or doubles back on itself
+ * (including hairpin U-turns and out-and-back spurs).
+ *
+ * Downsamples by arc-length (~25m spacing, capped at <= 250 points) and compares
+ * sampled points against non-adjacent route segments in local planar meters.
+ */
+export function detectOverlapPercentage(
+  coordinates: LatLng[],
+  overlapThresholdMeters: number = 35
+): number {
+  if (coordinates.length < 4) return 0;
+
+  const refLat = coordinates[0].latitude;
+  const refLon = coordinates[0].longitude;
+  const metersPerDegLon = METERS_PER_DEG_LAT * Math.cos(degToRad(refLat));
+
+  // Project raw points to local meters and compute cumulative arc-length
+  const rawCount = coordinates.length;
+  const rawX = new Float64Array(rawCount);
+  const rawY = new Float64Array(rawCount);
+  const rawCumDist = new Float64Array(rawCount);
+
+  for (let i = 0; i < rawCount; i++) {
+    rawX[i] = (coordinates[i].longitude - refLon) * metersPerDegLon;
+    rawY[i] = (coordinates[i].latitude - refLat) * METERS_PER_DEG_LAT;
+    if (i > 0) {
+      const dx = rawX[i] - rawX[i - 1];
+      const dy = rawY[i] - rawY[i - 1];
+      rawCumDist[i] = rawCumDist[i - 1] + Math.hypot(dx, dy);
+    }
+  }
+
+  const totalLengthMeters = rawCumDist[rawCount - 1];
+  if (totalLengthMeters < 150) return 0;
+
+  // Downsample to <= 250 points, spacing at least ~25m apart
+  const MAX_SAMPLES = 250;
+  const stepMeters = Math.max(25, totalLengthMeters / (MAX_SAMPLES - 2));
+
+  const sampleIndices: number[] = [0];
+  let lastKeptDist = 0;
+  for (let i = 1; i < rawCount - 1; i++) {
+    if (rawCumDist[i] - lastKeptDist >= stepMeters && sampleIndices.length < MAX_SAMPLES - 1) {
+      sampleIndices.push(i);
+      lastKeptDist = rawCumDist[i];
+    }
+  }
+  sampleIndices.push(rawCount - 1);
+
+  const M = sampleIndices.length;
+  if (M < 4) return 0;
+
+  const sx = new Float64Array(M);
+  const sy = new Float64Array(M);
+  const sCumDist = new Float64Array(M);
+  for (let k = 0; k < M; k++) {
+    const idx = sampleIndices[k];
+    sx[k] = rawX[idx];
+    sy[k] = rawY[idx];
+    sCumDist[k] = rawCumDist[idx];
+  }
+
+  // Exclude immediate start/end loop closure (~60m or 4% of short loops)
+  const boundaryMeters = Math.min(60, totalLengthMeters * 0.04);
+  // Exclude local neighbors along the path (~75m arc-length) so normal bends aren't flagged,
+  // while hairpin U-turns and spurs >= ~75m are accurately caught regardless of total route length.
+  const minArcGapMeters = Math.max(75, stepMeters * 1.8);
+  const thresholdSq = overlapThresholdMeters * overlapThresholdMeters;
+
+  let overlappingPoints = 0;
+  let totalCompared = 0;
+
+  for (let i = 1; i < M - 1; i++) {
+    const distFromStart = sCumDist[i];
+    const distToEnd = totalLengthMeters - distFromStart;
+    if (distFromStart <= boundaryMeters || distToEnd <= boundaryMeters) {
+      continue;
+    }
+
+    const px = sx[i];
+    const py = sy[i];
+    let isOverlapping = false;
+
+    for (let j = 0; j < M - 1; j++) {
+      if (j === i - 1 || j === i) continue;
+      // Skip segments whose arc-length interval lies within minArcGapMeters of point i
+      if (
+        distFromStart >= sCumDist[j] - minArcGapMeters &&
+        distFromStart <= sCumDist[j + 1] + minArcGapMeters
+      ) {
+        continue;
+      }
+
+      const ax = sx[j];
+      const ay = sy[j];
+      const dx = sx[j + 1] - ax;
+      const dy = sy[j + 1] - ay;
+      const lenSq = dx * dx + dy * dy;
+
+      let t = lenSq > 0 ? ((px - ax) * dx + (py - ay) * dy) / lenSq : 0;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+
+      const cx = ax + t * dx - px;
+      const cy = ay + t * dy - py;
+      if (cx * cx + cy * cy < thresholdSq) {
+        isOverlapping = true;
+        break;
+      }
+    }
+
+    totalCompared++;
+    if (isOverlapping) {
+      overlappingPoints++;
+    }
+  }
+
+  return totalCompared > 0 ? overlappingPoints / totalCompared : 0;
 }
