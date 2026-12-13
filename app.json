@@ -39,7 +39,8 @@
           "locationWhenInUsePermission": "LocalWalkApp needs your location to generate walking routes starting from where you are."
         }
       ],
-      "@maplibre/maplibre-react-native"
+      "@maplibre/maplibre-react-native",
+      "./plugins/withDisableStylusHandwriting"
     ]
   }
 }

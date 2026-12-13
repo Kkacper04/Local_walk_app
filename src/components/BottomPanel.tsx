@@ -776,6 +776,9 @@ export function BottomPanel({
               selectTextOnFocus
               returnKeyType="done"
               onSubmitEditing={handleSaveRename}
+              disableFullscreenUI={true}
+              keyboardAppearance="dark"
+              importantForAutofill="no"
               accessibilityLabel={t.renameRoute}
             />
             <View style={styles.renameActions}>

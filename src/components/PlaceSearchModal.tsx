@@ -59,6 +59,9 @@ export function PlaceSearchModal({
     if (!visible) {
       abortRef.current?.abort();
       abortRef.current = null;
+      setQuery('');
+      setResults([]);
+      setError(null);
       setLoading(false);
       return;
     }
@@ -172,6 +175,9 @@ export function PlaceSearchModal({
             returnKeyType="search"
             autoCapitalize="words"
             autoCorrect={false}
+            disableFullscreenUI={true}
+            keyboardAppearance="dark"
+            importantForAutofill="no"
             accessibilityLabel={t.searchPlace}
           />
           {query.length > 0 && (
