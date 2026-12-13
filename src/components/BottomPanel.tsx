@@ -528,78 +528,89 @@ export function BottomPanel({
               elevationGainM={elevationGainM}
               elevations={elevations}
             />
-            {!loading && (onTryAnother || onReverseRoute || onShareRoute) && (
-              <View style={styles.secondaryActions}>
-                {onTryAnother && (
-                  <TouchableOpacity
-                    style={styles.secondaryActionBtn}
-                    onPress={onTryAnother}
-                    activeOpacity={0.75}
-                    hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
-                    accessibilityRole="button"
-                    accessibilityLabel={t.tryAnother}
-                  >
-                    <Feather name="refresh-cw" size={14} color={COLORS.textSecondary} />
-                    <Text
-                      style={styles.secondaryActionText}
-                      numberOfLines={1}
-                      adjustsFontSizeToFit
-                      minimumFontScale={0.8}
-                    >
-                      {t.tryAnother}
-                    </Text>
-                  </TouchableOpacity>
-                )}
-                {onReverseRoute && (
-                  <TouchableOpacity
-                    style={styles.secondaryActionBtn}
-                    onPress={onReverseRoute}
-                    activeOpacity={0.75}
-                    hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
-                    accessibilityRole="button"
-                    accessibilityLabel={t.reverseLoop}
-                  >
-                    <Feather name="repeat" size={14} color={COLORS.textSecondary} />
-                    <Text
-                      style={styles.secondaryActionText}
-                      numberOfLines={1}
-                      adjustsFontSizeToFit
-                      minimumFontScale={0.8}
-                    >
-                      {t.reverseLoop}
-                    </Text>
-                  </TouchableOpacity>
-                )}
-                {onShareRoute && (
-                  <TouchableOpacity
-                    style={styles.secondaryActionBtn}
-                    onPress={onShareRoute}
-                    activeOpacity={0.75}
-                    hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
-                    accessibilityRole="button"
-                    accessibilityLabel={t.shareRoute}
-                  >
-                    <Feather name="share-2" size={14} color={COLORS.textSecondary} />
-                    <Text
-                      style={styles.secondaryActionText}
-                      numberOfLines={1}
-                      adjustsFontSizeToFit
-                      minimumFontScale={0.8}
-                    >
-                      {t.shareRouteShort}
-                    </Text>
-                  </TouchableOpacity>
-                )}
+            {loading ? (
+              <View style={styles.retryingRow}>
+                <ActivityIndicator color={COLORS.accent} size="small" />
+                <Text style={styles.retryingText} numberOfLines={1}>
+                  {t.generating}
+                </Text>
               </View>
+            ) : (
+              (onTryAnother || onReverseRoute || onShareRoute) && (
+                <View style={styles.secondaryActions}>
+                  {onTryAnother && (
+                    <TouchableOpacity
+                      style={styles.secondaryActionBtn}
+                      onPress={onTryAnother}
+                      activeOpacity={0.75}
+                      hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
+                      accessibilityRole="button"
+                      accessibilityLabel={t.tryAnother}
+                    >
+                      <Feather name="refresh-cw" size={14} color={COLORS.textSecondary} />
+                      <Text
+                        style={styles.secondaryActionText}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.8}
+                      >
+                        {t.tryAnother}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                  {onReverseRoute && (
+                    <TouchableOpacity
+                      style={styles.secondaryActionBtn}
+                      onPress={onReverseRoute}
+                      activeOpacity={0.75}
+                      hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
+                      accessibilityRole="button"
+                      accessibilityLabel={t.reverseLoop}
+                    >
+                      <Feather name="repeat" size={14} color={COLORS.textSecondary} />
+                      <Text
+                        style={styles.secondaryActionText}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.8}
+                      >
+                        {t.reverseLoop}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                  {onShareRoute && (
+                    <TouchableOpacity
+                      style={styles.secondaryActionBtn}
+                      onPress={onShareRoute}
+                      activeOpacity={0.75}
+                      hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
+                      accessibilityRole="button"
+                      accessibilityLabel={t.shareRoute}
+                    >
+                      <Feather name="share-2" size={14} color={COLORS.textSecondary} />
+                      <Text
+                        style={styles.secondaryActionText}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.8}
+                      >
+                        {t.shareRouteShort}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              )
             )}
             {onStartRoute ? (
               <View style={styles.routeActions}>
                 <TouchableOpacity
-                  style={styles.rejectBtnCompact}
+                  style={[styles.rejectBtnCompact, loading && styles.ctaDisabled]}
                   onPress={onRejectRoute}
+                  disabled={loading}
                   activeOpacity={0.75}
                   accessibilityRole="button"
                   accessibilityLabel={t.reject}
+                  accessibilityState={{ disabled: loading }}
                 >
                   <Feather name="x" size={15} color={COLORS.textPrimary} />
                   <Text
@@ -612,11 +623,13 @@ export function BottomPanel({
                   </Text>
                 </TouchableOpacity>
                 <TouchableOpacity
-                  style={styles.saveOutlineBtn}
+                  style={[styles.saveOutlineBtn, loading && styles.ctaDisabled]}
                   onPress={onAcceptRoute}
+                  disabled={loading}
                   activeOpacity={0.8}
                   accessibilityRole="button"
                   accessibilityLabel={t.accept}
+                  accessibilityState={{ disabled: loading }}
                 >
                   <Feather name="bookmark" size={15} color={COLORS.accentLight} />
                   <Text
@@ -629,11 +642,13 @@ export function BottomPanel({
                   </Text>
                 </TouchableOpacity>
                 <TouchableOpacity
-                  style={styles.startRouteBtn}
+                  style={[styles.startRouteBtn, loading && styles.ctaDisabled]}
                   onPress={onStartRoute}
+                  disabled={loading}
                   activeOpacity={0.85}
                   accessibilityRole="button"
                   accessibilityLabel={t.startRoute}
+                  accessibilityState={{ disabled: loading }}
                 >
                   <Feather name="play" size={15} color="#FFFFFF" />
                   <Text
@@ -649,21 +664,25 @@ export function BottomPanel({
             ) : (
               <View style={styles.routeActions}>
                 <TouchableOpacity
-                  style={styles.rejectBtn}
+                  style={[styles.rejectBtn, loading && styles.ctaDisabled]}
                   onPress={onRejectRoute}
+                  disabled={loading}
                   activeOpacity={0.75}
                   accessibilityRole="button"
                   accessibilityLabel={t.reject}
+                  accessibilityState={{ disabled: loading }}
                 >
                   <Feather name="x" size={16} color={COLORS.textPrimary} />
                   <Text style={styles.rejectBtnText}>{t.reject}</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
-                  style={styles.acceptBtn}
+                  style={[styles.acceptBtn, loading && styles.ctaDisabled]}
                   onPress={onAcceptRoute}
+                  disabled={loading}
                   activeOpacity={0.8}
                   accessibilityRole="button"
                   accessibilityLabel={t.accept}
+                  accessibilityState={{ disabled: loading }}
                 >
                   <Feather name="check" size={16} color="#FFFFFF" />
                   <Text style={styles.acceptBtnText}>{t.accept}</Text>
@@ -1251,6 +1270,26 @@ const styles = StyleSheet.create({
     ...FONTS.semibold,
   },
 
+  retryingRow: {
+    height: 38,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: SPACING.sm,
+    marginBottom: SPACING.sm,
+    borderRadius: RADIUS.pill,
+    backgroundColor: COLORS.bgSegmentTrack,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  retryingText: {
+    color: COLORS.textSecondary,
+    fontSize: 13,
+    ...FONTS.medium,
+  },
+  ctaDisabled: {
+    opacity: 0.45,
+  },
   secondaryActions: {
     flexDirection: 'row',
     gap: SPACING.sm,

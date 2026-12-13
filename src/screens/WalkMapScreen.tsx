@@ -347,6 +347,8 @@ export function WalkMapScreen() {
   }, []);
 
   const stopTrackingResources = useCallback(() => {
+    trackingSessionRef.current += 1;
+    trackIndexRef.current = null;
     if (trackingWatchRef.current) {
       trackingWatchRef.current.remove();
       trackingWatchRef.current = null;
@@ -792,7 +794,7 @@ export function WalkMapScreen() {
   }, [loading, routeCoords.length]);
 
   const handleAcceptRoute = useCallback(() => {
-    if (routeCoords.length === 0 || !routeInfo) return;
+    if (loading || routeCoords.length === 0 || !routeInfo) return;
     const newSaved: SavedRoute = {
       id: `route_${Date.now()}`,
       coordinates: [...routeCoords],
@@ -810,15 +812,16 @@ export function WalkMapScreen() {
     setRouteInfo(null);
     clearElevation();
     setError(null);
-  }, [routeCoords, routeInfo, activity, elevationProfile, clearElevation]);
+  }, [loading, routeCoords, routeInfo, activity, elevationProfile, clearElevation]);
 
   const handleRejectRoute = useCallback(() => {
+    if (loading) return;
     variantSeedRef.current = 0;
     setRouteCoords([]);
     setRouteInfo(null);
     clearElevation();
     setError(null);
-  }, [clearElevation]);
+  }, [loading, clearElevation]);
 
   const handleClearSavedRoutes = useCallback(() => {
     setSavedRoutes([]);
@@ -856,6 +859,7 @@ export function WalkMapScreen() {
 
   const handleLoadSavedRoute = useCallback(
     (routeId: string) => {
+      if (loading || trackingActive) return;
       const target = savedRoutes.find(r => r.id === routeId);
       if (!target) return;
 
@@ -866,7 +870,7 @@ export function WalkMapScreen() {
       setError(null);
       fitBoundsToCoords(target.coordinates);
     },
-    [savedRoutes, fitBoundsToCoords, clearElevation]
+    [loading, trackingActive, savedRoutes, fitBoundsToCoords, clearElevation]
   );
 
   const handleLocateMe = useCallback(async () => {
@@ -1058,6 +1062,7 @@ export function WalkMapScreen() {
       return;
     }
 
+    stopTrackingResources();
     const sessionId = ++trackingSessionRef.current;
     const index = buildRouteTrackIndex(coords);
 
@@ -1086,7 +1091,6 @@ export function WalkMapScreen() {
     setTrackingDistanceToRouteMeters(0);
     setTrackingActive(true);
 
-    stopTrackingResources();
     trackingTimerRef.current = setInterval(() => {
       const totalMs =
         accumulatedMsRef.current +
@@ -1207,9 +1211,7 @@ export function WalkMapScreen() {
     const finalCoveredMeters = coveredMetersRef.current;
     const finalActivity = trackingActivityRef.current;
 
-    trackingSessionRef.current += 1;
     stopTrackingResources();
-    trackIndexRef.current = null;
     setTrackingActive(false);
     setTrackingPaused(false);
     setTrackingMatchedDistMeters(0);
@@ -1293,7 +1295,7 @@ export function WalkMapScreen() {
   return (
     <View style={styles.container}>
       <StatusBar
-        barStyle={isLightMap ? 'dark-content' : 'light-content'}
+        barStyle={isLightMap && !searchOpen ? 'dark-content' : 'light-content'}
         translucent
         backgroundColor="transparent"
       />
