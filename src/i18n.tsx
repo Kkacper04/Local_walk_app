@@ -105,6 +105,29 @@ export interface Translations {
   coveredDist: string;
   followCamera: string;
   done: string;
+
+  metroTitle: string;
+  metroTabPlan: string;
+  metroTabAlerts: string;
+  metroStatusOk: string;
+  metroStatusIssues: string;
+  metroStatusOffline: string;
+  metroRefresh: string;
+  metroOpenWtp: string;
+  metroRecentEnded: string;
+  metroLine: string;
+  metroDirection: string;
+  metroStartStation: string;
+  metroNearest: string;
+  metroRideLength: string;
+  metroStopsUnit: string;
+  metroExitStation: string;
+  metroAtTerminus: string;
+  metroWalkAfter: string;
+  metroModeLoop: string;
+  metroModeReturn: string;
+  metroPlanCta: string;
+  metroPillLabel: string;
 }
 
 const translations: Record<Language, Translations> = {
@@ -203,6 +226,29 @@ const translations: Record<Language, Translations> = {
     coveredDist: 'Przebyto',
     followCamera: 'Śledź pozycję',
     done: 'Gotowe',
+
+    metroTitle: 'Metro + Spacer',
+    metroTabPlan: 'Zaplanuj trasę',
+    metroTabAlerts: 'Status M1 / M2',
+    metroStatusOk: 'Brak utrudnień',
+    metroStatusIssues: 'Utrudnienia',
+    metroStatusOffline: 'Brak połączenia z WTP',
+    metroRefresh: 'Odśwież',
+    metroOpenWtp: 'Otwórz komunikat WTP',
+    metroRecentEnded: 'Ostatnio zakończone',
+    metroLine: 'Linia metra',
+    metroDirection: 'Kierunek jazdy',
+    metroStartStation: 'Stacja startowa',
+    metroNearest: 'Najbliższa',
+    metroRideLength: 'Przejazd metrem',
+    metroStopsUnit: 'stacji',
+    metroExitStation: 'Wysiadasz na',
+    metroAtTerminus: 'Stacja końcowa w tym kierunku — zmień kierunek lub stację.',
+    metroWalkAfter: 'Spacer po wyjściu z metra',
+    metroModeLoop: 'Pętla od stacji',
+    metroModeReturn: 'Powrót pieszo',
+    metroPlanCta: 'Zaplanuj Metro + Spacer',
+    metroPillLabel: 'Metro M1 i M2 — status i planer',
   },
   en: {
     activity: 'Activity',
@@ -299,6 +345,29 @@ const translations: Record<Language, Translations> = {
     coveredDist: 'Covered',
     followCamera: 'Follow location',
     done: 'Done',
+
+    metroTitle: 'Metro + Walk',
+    metroTabPlan: 'Plan trip',
+    metroTabAlerts: 'M1 / M2 status',
+    metroStatusOk: 'No disruptions',
+    metroStatusIssues: 'Disruptions',
+    metroStatusOffline: 'WTP status unavailable',
+    metroRefresh: 'Refresh',
+    metroOpenWtp: 'Open WTP notice',
+    metroRecentEnded: 'Recently ended',
+    metroLine: 'Metro line',
+    metroDirection: 'Direction',
+    metroStartStation: 'Start station',
+    metroNearest: 'Nearest',
+    metroRideLength: 'Metro ride',
+    metroStopsUnit: 'stops',
+    metroExitStation: 'Get off at',
+    metroAtTerminus: 'Terminus in this direction — change direction or station.',
+    metroWalkAfter: 'Walk after metro',
+    metroModeLoop: 'Loop at exit',
+    metroModeReturn: 'Walk back',
+    metroPlanCta: 'Plan Metro + Walk',
+    metroPillLabel: 'Metro M1 & M2 — status and planner',
   },
 };
 

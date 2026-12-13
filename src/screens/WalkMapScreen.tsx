@@ -36,6 +36,7 @@ import { Feather } from '@expo/vector-icons';
 import {
   LatLng,
   generateLoopWaypoints,
+  generateReturnWalkWaypoints,
   detectOverlapPercentage,
   computeKmMilestones,
   reverseRouteCoordinates,
@@ -44,6 +45,7 @@ import {
 } from '../utils/geo';
 import {
   fetchRoutedLoop,
+  fetchRoutedPath,
   RouteResult,
   ActivityProfile,
   RoutingError,
@@ -53,6 +55,11 @@ import {
   reverseElevationProfile,
   type ElevationProfile,
 } from '../services/elevation';
+import {
+  fetchMetroAlerts,
+  type MetroAlertsSnapshot,
+} from '../services/metroAlerts';
+import { type MetroRideSegment } from '../data/warsawMetro';
 import { buildShareRouteText } from '../utils/gpx';
 import {
   buildRouteTrackIndex,
@@ -69,6 +76,10 @@ import { BottomPanel } from '../components/BottomPanel';
 import { DirectionKey, resolveBearing } from '../components/DirectionSelector';
 import { PlaceSearchModal } from '../components/PlaceSearchModal';
 import { TrackingHud } from '../components/TrackingHud';
+import {
+  MetroPlannerModal,
+  type MetroWalkPlanRequest,
+} from '../components/MetroPlannerModal';
 import { COLORS } from '../theme';
 import { useI18n } from '../i18n';
 
@@ -299,6 +310,10 @@ export function WalkMapScreen() {
   const [savedRoutes, setSavedRoutes] = useState<SavedRoute[]>([]);
   const [selectedSavedId, setSelectedSavedId] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [metroAlerts, setMetroAlerts] = useState<MetroAlertsSnapshot | null>(null);
+  const [metroAlertsLoading, setMetroAlertsLoading] = useState(false);
+  const [metroModalOpen, setMetroModalOpen] = useState(false);
+  const [activeMetroLeg, setActiveMetroLeg] = useState<MetroRideSegment | null>(null);
   const [elevationProfile, setElevationProfile] = useState<ElevationProfile | null>(null);
   const [trackingActive, setTrackingActive] = useState(false);
   const [trackingPaused, setTrackingPaused] = useState(false);
@@ -322,6 +337,9 @@ export function WalkMapScreen() {
   const elevationAbortRef = useRef<AbortController | null>(null);
   const routeReversedRef = useRef(false);
   const variantSeedRef = useRef(0);
+  const lastMetroRequestRef = useRef<MetroWalkPlanRequest | null>(null);
+  const metroSideSignRef = useRef<1 | -1>(1);
+  const metroAlertsAbortRef = useRef<AbortController | null>(null);
   const trackIndexRef = useRef<RouteTrackIndex | null>(null);
   const trackingWatchRef = useRef<Location.LocationSubscription | null>(null);
   const trackingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -504,12 +522,56 @@ export function WalkMapScreen() {
   }, [direction]);
 
   useEffect(() => {
+    const controller = new AbortController();
+    metroAlertsAbortRef.current = controller;
+    setMetroAlertsLoading(true);
+
+    fetchMetroAlerts({ signal: controller.signal })
+      .then(snapshot => {
+        if (!controller.signal.aborted) {
+          setMetroAlerts(snapshot);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setMetroAlertsLoading(false);
+        }
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, []);
+
+  useEffect(() => {
     return () => {
       generateAbortRef.current?.abort();
       elevationAbortRef.current?.abort();
+      metroAlertsAbortRef.current?.abort();
       stopTrackingResources();
     };
   }, [stopTrackingResources]);
+
+  const handleRefreshMetroAlerts = useCallback(() => {
+    metroAlertsAbortRef.current?.abort();
+    const controller = new AbortController();
+    metroAlertsAbortRef.current = controller;
+    setMetroAlertsLoading(true);
+
+    fetchMetroAlerts({ forceRefresh: true, signal: controller.signal })
+      .then(snapshot => {
+        if (!controller.signal.aborted) {
+          setMetroAlerts(snapshot);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setMetroAlertsLoading(false);
+        }
+      });
+  }, []);
 
   const handleToggleMapTheme = useCallback(() => {
     const next: MapTheme = mapTheme === 'dark' ? 'light' : 'dark';
@@ -545,6 +607,8 @@ export function WalkMapScreen() {
       userMovedStartRef.current = true;
       pendingInitialFlyToRef.current = null;
       variantSeedRef.current = 0;
+      lastMetroRequestRef.current = null;
+      setActiveMetroLeg(null);
       setStartPoint({ latitude: lngLat[1], longitude: lngLat[0] });
       setRouteCoords([]);
       setRouteInfo(null);
@@ -555,172 +619,65 @@ export function WalkMapScreen() {
     [loading, trackingActive, clearElevation]
   );
 
-  const handleGenerate = useCallback(async () => {
-    if (loading) return;
+  const mapRoutingErrorToMessage = useCallback(
+    async (err: unknown, isStale: () => boolean): Promise<string | null> => {
+      if (isStale()) return null;
 
-    generateAbortRef.current?.abort();
-    const controller = new AbortController();
-    generateAbortRef.current = controller;
-    const seq = ++generateSeqRef.current;
-
-    const isStale = () => controller.signal.aborted || generateSeqRef.current !== seq;
-
-    setLoading(true);
-    setError(null);
-    clearElevation();
-
-    try {
-      const requestedKm = distance;
-      const baseBearing = (resolveBearing(direction) + variantSeedRef.current * 55) % 360;
-      const maxSnap = preferGreen ? 300 : 250;
-      const dense = preferGreen && activity === 'foot';
-      const generationStartedAt = Date.now();
-
-      let currentBearing = baseBearing;
-      let shrinkFactor = 0.56;
-      let skipOverpass = false;
-
-      let bestCandidate: {
-        result: RouteResult;
-        overlapRatio: number;
-        score: number;
-      } | null = null;
-      let lastRecoverableError: RoutingError | null = null;
-
-      const advanceRetryBearing = (attempt: number): number => {
-        if (direction === 'RANDOM') {
-          return (baseBearing + (attempt + 1) * 55 + (Math.random() - 0.5) * 40 + 360) % 360;
-        }
-        const offset = DIRECTION_RETRY_OFFSETS[attempt % DIRECTION_RETRY_OFFSETS.length];
-        return (baseBearing + offset + 360) % 360;
-      };
-
-      const snapLoopWaypoints = async (
-        rawWaypoints: LatLng[],
-        currentShrink: number
-      ): Promise<LatLng[]> => {
-        const safeDist = Math.max(0.4, requestedKm);
-        const sideKm = Math.max(0.08, (safeDist / 4) * currentShrink);
-        const snapRadius = Math.max(40, Math.min(maxSnap, Math.round(sideKm * 400)));
-        const areaRadiusMeters = Math.round(sideKm * 1500);
-
-        const batchSnapped = await snapWaypointsBatch(rawWaypoints, {
-          preferGreen,
-          activity,
-          radiusMeters: snapRadius,
-          fallbackRadiusMeters: snapRadius,
-          areaCenter: startPoint,
-          areaRadiusMeters,
-        });
-
-        if (isStale()) return rawWaypoints;
-
-        return rawWaypoints.map((pt, idx) => batchSnapped[idx] ?? pt);
-      };
-
-      for (let attempt = 0; attempt < MAX_ROUTE_ATTEMPTS; attempt++) {
-        if (isStale()) return;
-        if (attempt > 0 && Date.now() - generationStartedAt >= ROUTE_GENERATION_BUDGET_MS) {
-          break;
-        }
-
-        const wp = generateLoopWaypoints(
-          startPoint,
-          requestedKm,
-          currentBearing,
-          45,
-          dense,
-          shrinkFactor
-        );
-        const snappedWaypoints = skipOverpass ? wp : await snapLoopWaypoints(wp, shrinkFactor);
-        if (isStale()) return;
-
-        let result: RouteResult;
-        try {
-          result = await fetchRoutedLoop(
-            startPoint,
-            snappedWaypoints,
-            activity,
-            undefined,
-            controller.signal
-          );
-        } catch (routeErr: unknown) {
-          if (isStale()) return;
-          if (
-            routeErr instanceof RoutingError &&
-            (routeErr.code === 'NO_ROUTE' || routeErr.code === 'TIMEOUT')
-          ) {
-            lastRecoverableError = routeErr;
-            if (routeErr.code === 'TIMEOUT') {
-              skipOverpass = true;
-            }
-            if (
-              attempt < MAX_ROUTE_ATTEMPTS - 1 &&
-              Date.now() - generationStartedAt < ROUTE_GENERATION_BUDGET_MS
-            ) {
-              currentBearing = advanceRetryBearing(attempt);
-              continue;
-            }
-            break;
+      if (err instanceof RoutingError) {
+        switch (err.code) {
+          case 'NO_INTERNET': {
+            const hasInternet = await checkHasInternet();
+            if (isStale()) return null;
+            return hasInternet ? t.serverDown : t.noInternet;
           }
-          throw routeErr;
-        }
-        if (isStale()) return;
-
-        const overlapRatio = detectOverlapPercentage(result.coordinates);
-        const distanceRatio = requestedKm > 0 ? result.distanceKm / requestedKm : 1;
-        const distanceError = Math.abs(result.distanceKm - requestedKm) / Math.max(0.4, requestedKm);
-        const score = overlapRatio * 4 + distanceError;
-
-        if (!bestCandidate || score < bestCandidate.score) {
-          bestCandidate = { result, overlapRatio, score };
-        }
-
-        const isOverlapOk = overlapRatio <= 0.02;
-        const isDistanceInBand = distanceRatio >= 0.7 && distanceRatio <= 1.35;
-        if (isOverlapOk && isDistanceInBand) {
-          break;
-        }
-
-        if (
-          attempt < MAX_ROUTE_ATTEMPTS - 1 &&
-          Date.now() - generationStartedAt < ROUTE_GENERATION_BUDGET_MS
-        ) {
-          if (result.distanceKm > 0 && !isDistanceInBand) {
-            shrinkFactor = Math.max(
-              0.25,
-              Math.min(0.9, shrinkFactor * (requestedKm / result.distanceKm))
-            );
-          }
-          currentBearing = advanceRetryBearing(attempt);
+          case 'RATE_LIMITED':
+            return t.rateLimited;
+          case 'SERVER_ERROR':
+            return t.serverDown;
+          case 'TIMEOUT':
+            return t.routeTimeout;
+          case 'NO_ROUTE':
+            return t.routeFailed;
         }
       }
 
-      if (isStale()) return;
-
-      if (!bestCandidate) {
-        throw lastRecoverableError ?? new Error(t.routeFailed);
+      if (err instanceof Error && err.message) {
+        const lower = err.message.toLowerCase();
+        if (lower.includes('network request failed') || lower.includes('failed to fetch')) {
+          const hasInternet = await checkHasInternet();
+          if (isStale()) return null;
+          return hasInternet ? t.serverDown : t.noInternet;
+        }
+        if (lower.includes('timed out') || err.name === 'AbortError') {
+          return t.serverTimeout;
+        }
+        return err.message;
       }
 
-      const actualDistanceKm = bestCandidate.result.distanceKm;
-      if (actualDistanceKm < requestedKm * 0.3 || actualDistanceKm > requestedKm * 3.0) {
-        throw new Error(t.routeDistanceMismatch(actualDistanceKm.toFixed(1), requestedKm));
-      }
+      return t.unexpectedError;
+    },
+    [t]
+  );
 
+  const applyGeneratedRouteResult = useCallback(
+    (
+      result: RouteResult,
+      genSeq: number,
+      boundsCoords?: LatLng[]
+    ) => {
       setSelectedSavedId(null);
       routeReversedRef.current = false;
-      setRouteCoords(bestCandidate.result.coordinates);
+      setRouteCoords(result.coordinates);
       setRouteInfo({
-        distanceKm: bestCandidate.result.distanceKm,
-        durationMin: bestCandidate.result.durationMin,
+        distanceKm: result.distanceKm,
+        durationMin: result.durationMin,
       });
 
-      fitBoundsToCoords(bestCandidate.result.coordinates);
+      fitBoundsToCoords(boundsCoords ?? result.coordinates);
 
       const elevController = new AbortController();
       elevationAbortRef.current = elevController;
-      const genSeq = seq;
-      fetchElevationProfile(bestCandidate.result.coordinates, elevController.signal)
+      fetchElevationProfile(result.coordinates, elevController.signal)
         .then(profile => {
           if (elevController.signal.aborted || generateSeqRef.current !== genSeq) return;
           if (!profile) {
@@ -732,58 +689,346 @@ export function WalkMapScreen() {
           );
         })
         .catch(() => {});
-    } catch (err: unknown) {
-      if (isStale()) return;
+    },
+    [fitBoundsToCoords]
+  );
 
-      let message = t.unexpectedError;
+  const generateWalkLoopRoute = useCallback(
+    async (
+      origin: LatLng,
+      requestedKm: number,
+      loopActivity: ActivityProfile,
+      loopPreferGreen: boolean,
+      baseBearing: number,
+      boundsExtraCoords?: LatLng[]
+    ) => {
+      if (loading) return;
 
-      if (err instanceof RoutingError) {
-        switch (err.code) {
-          case 'NO_INTERNET': {
-            const hasInternet = await checkHasInternet();
-            if (isStale()) return;
-            message = hasInternet ? t.serverDown : t.noInternet;
+      generateAbortRef.current?.abort();
+      const controller = new AbortController();
+      generateAbortRef.current = controller;
+      const seq = ++generateSeqRef.current;
+
+      const isStale = () => controller.signal.aborted || generateSeqRef.current !== seq;
+
+      setLoading(true);
+      setError(null);
+      clearElevation();
+
+      try {
+        const maxSnap = loopPreferGreen ? 300 : 250;
+        const dense = loopPreferGreen && loopActivity === 'foot';
+        const generationStartedAt = Date.now();
+
+        let currentBearing = baseBearing;
+        let shrinkFactor = 0.56;
+        let skipOverpass = false;
+
+        let bestCandidate: {
+          result: RouteResult;
+          overlapRatio: number;
+          score: number;
+        } | null = null;
+        let lastRecoverableError: RoutingError | null = null;
+
+        const advanceRetryBearing = (attempt: number): number => {
+          if (direction === 'RANDOM') {
+            return (baseBearing + (attempt + 1) * 55 + (Math.random() - 0.5) * 40 + 360) % 360;
+          }
+          const offset = DIRECTION_RETRY_OFFSETS[attempt % DIRECTION_RETRY_OFFSETS.length];
+          return (baseBearing + offset + 360) % 360;
+        };
+
+        const snapLoopWaypoints = async (
+          rawWaypoints: LatLng[],
+          currentShrink: number
+        ): Promise<LatLng[]> => {
+          const safeDist = Math.max(0.4, requestedKm);
+          const sideKm = Math.max(0.08, (safeDist / 4) * currentShrink);
+          const snapRadius = Math.max(40, Math.min(maxSnap, Math.round(sideKm * 400)));
+          const areaRadiusMeters = Math.round(sideKm * 1500);
+
+          const batchSnapped = await snapWaypointsBatch(rawWaypoints, {
+            preferGreen: loopPreferGreen,
+            activity: loopActivity,
+            radiusMeters: snapRadius,
+            fallbackRadiusMeters: snapRadius,
+            areaCenter: origin,
+            areaRadiusMeters,
+          });
+
+          if (isStale()) return rawWaypoints;
+
+          return rawWaypoints.map((pt, idx) => batchSnapped[idx] ?? pt);
+        };
+
+        for (let attempt = 0; attempt < MAX_ROUTE_ATTEMPTS; attempt++) {
+          if (isStale()) return;
+          if (attempt > 0 && Date.now() - generationStartedAt >= ROUTE_GENERATION_BUDGET_MS) {
             break;
           }
-          case 'RATE_LIMITED':
-            message = t.rateLimited;
-            break;
-          case 'SERVER_ERROR':
-            message = t.serverDown;
-            break;
-          case 'TIMEOUT':
-            message = t.routeTimeout;
-            break;
-          case 'NO_ROUTE':
-            message = t.routeFailed;
-            break;
-        }
-      } else if (err instanceof Error && err.message) {
-        const lower = err.message.toLowerCase();
-        if (lower.includes('network request failed') || lower.includes('failed to fetch')) {
-          const hasInternet = await checkHasInternet();
+
+          const wp = generateLoopWaypoints(
+            origin,
+            requestedKm,
+            currentBearing,
+            45,
+            dense,
+            shrinkFactor
+          );
+          const snappedWaypoints = skipOverpass ? wp : await snapLoopWaypoints(wp, shrinkFactor);
           if (isStale()) return;
-          message = hasInternet ? t.serverDown : t.noInternet;
-        } else if (lower.includes('timed out') || err.name === 'AbortError') {
-          message = t.serverTimeout;
-        } else {
-          message = err.message;
+
+          let result: RouteResult;
+          try {
+            result = await fetchRoutedLoop(
+              origin,
+              snappedWaypoints,
+              loopActivity,
+              undefined,
+              controller.signal
+            );
+          } catch (routeErr: unknown) {
+            if (isStale()) return;
+            if (
+              routeErr instanceof RoutingError &&
+              (routeErr.code === 'NO_ROUTE' || routeErr.code === 'TIMEOUT')
+            ) {
+              lastRecoverableError = routeErr;
+              if (routeErr.code === 'TIMEOUT') {
+                skipOverpass = true;
+              }
+              if (
+                attempt < MAX_ROUTE_ATTEMPTS - 1 &&
+                Date.now() - generationStartedAt < ROUTE_GENERATION_BUDGET_MS
+              ) {
+                currentBearing = advanceRetryBearing(attempt);
+                continue;
+              }
+              break;
+            }
+            throw routeErr;
+          }
+          if (isStale()) return;
+
+          const overlapRatio = detectOverlapPercentage(result.coordinates);
+          const distanceRatio = requestedKm > 0 ? result.distanceKm / requestedKm : 1;
+          const distanceError = Math.abs(result.distanceKm - requestedKm) / Math.max(0.4, requestedKm);
+          const score = overlapRatio * 4 + distanceError;
+
+          if (!bestCandidate || score < bestCandidate.score) {
+            bestCandidate = { result, overlapRatio, score };
+          }
+
+          const isOverlapOk = overlapRatio <= 0.02;
+          const isDistanceInBand = distanceRatio >= 0.7 && distanceRatio <= 1.35;
+          if (isOverlapOk && isDistanceInBand) {
+            break;
+          }
+
+          if (
+            attempt < MAX_ROUTE_ATTEMPTS - 1 &&
+            Date.now() - generationStartedAt < ROUTE_GENERATION_BUDGET_MS
+          ) {
+            if (result.distanceKm > 0 && !isDistanceInBand) {
+              shrinkFactor = Math.max(
+                0.25,
+                Math.min(0.9, shrinkFactor * (requestedKm / result.distanceKm))
+              );
+            }
+            currentBearing = advanceRetryBearing(attempt);
+          }
         }
+
+        if (isStale()) return;
+
+        if (!bestCandidate) {
+          throw lastRecoverableError ?? new Error(t.routeFailed);
+        }
+
+        const actualDistanceKm = bestCandidate.result.distanceKm;
+        if (actualDistanceKm < requestedKm * 0.3 || actualDistanceKm > requestedKm * 3.0) {
+          throw new Error(t.routeDistanceMismatch(actualDistanceKm.toFixed(1), requestedKm));
+        }
+
+        const boundsCoords =
+          boundsExtraCoords && boundsExtraCoords.length > 0
+            ? [...boundsExtraCoords, ...bestCandidate.result.coordinates]
+            : bestCandidate.result.coordinates;
+        applyGeneratedRouteResult(bestCandidate.result, seq, boundsCoords);
+      } catch (err: unknown) {
+        const message = await mapRoutingErrorToMessage(err, isStale);
+        if (message) {
+          setError(message);
+        }
+      } finally {
+        if (generateSeqRef.current === seq) {
+          setLoading(false);
+        }
+      }
+    },
+    [loading, direction, t, clearElevation, applyGeneratedRouteResult, mapRoutingErrorToMessage]
+  );
+
+  const handleGenerate = useCallback(async () => {
+    if (loading) return;
+    lastMetroRequestRef.current = null;
+    setActiveMetroLeg(null);
+    const baseBearing = (resolveBearing(direction) + variantSeedRef.current * 55) % 360;
+    await generateWalkLoopRoute(startPoint, distance, activity, preferGreen, baseBearing);
+  }, [loading, direction, startPoint, distance, activity, preferGreen, generateWalkLoopRoute]);
+
+  const runMetroWalkGeneration = useCallback(
+    async (
+      req: MetroWalkPlanRequest,
+      variantOffset: number,
+      sideSign: 1 | -1
+    ) => {
+      if (loading || trackingActive) return;
+
+      if (req.walkMode === 'loop') {
+        const baseBearing = (resolveBearing(direction) + variantOffset * 55) % 360;
+        await generateWalkLoopRoute(
+          req.ride.toStation.coordinate,
+          req.walkDistanceKm,
+          'foot',
+          req.preferGreen,
+          baseBearing,
+          req.ride.coordinates
+        );
+        return;
       }
 
-      setError(message);
-    } finally {
-      if (generateSeqRef.current === seq) {
-        setLoading(false);
+      generateAbortRef.current?.abort();
+      const controller = new AbortController();
+      generateAbortRef.current = controller;
+      const seq = ++generateSeqRef.current;
+
+      const isStale = () => controller.signal.aborted || generateSeqRef.current !== seq;
+
+      setLoading(true);
+      setError(null);
+      clearElevation();
+
+      try {
+        const fromCoord = req.ride.toStation.coordinate;
+        const toCoord = req.ride.fromStation.coordinate;
+        const rawVia = generateReturnWalkWaypoints(
+          fromCoord,
+          toCoord,
+          req.walkDistanceKm,
+          sideSign
+        );
+
+        let viaWaypoints = rawVia;
+        if (req.preferGreen && rawVia.length > 0) {
+          const snappedVia = await snapWaypointsBatch(rawVia, {
+            preferGreen: true,
+            activity: 'foot',
+            radiusMeters: 250,
+            fallbackRadiusMeters: 250,
+            areaCenter: fromCoord,
+          });
+          if (isStale()) return;
+          viaWaypoints = rawVia.map((pt, idx) => snappedVia[idx] ?? pt);
+        }
+
+        let result: RouteResult;
+        try {
+          result = await fetchRoutedPath(
+            fromCoord,
+            toCoord,
+            viaWaypoints,
+            'foot',
+            controller.signal
+          );
+        } catch (pathErr: unknown) {
+          if (isStale()) return;
+          if (
+            pathErr instanceof RoutingError &&
+            pathErr.code === 'NO_ROUTE' &&
+            viaWaypoints.length > 0
+          ) {
+            result = await fetchRoutedPath(
+              fromCoord,
+              toCoord,
+              [],
+              'foot',
+              controller.signal
+            );
+          } else {
+            throw pathErr;
+          }
+        }
+
+        if (isStale()) return;
+
+        applyGeneratedRouteResult(
+          result,
+          seq,
+          [...req.ride.coordinates, ...result.coordinates]
+        );
+      } catch (err: unknown) {
+        const message = await mapRoutingErrorToMessage(err, isStale);
+        if (message) {
+          setError(message);
+        }
+      } finally {
+        if (generateSeqRef.current === seq) {
+          setLoading(false);
+        }
       }
-    }
-  }, [loading, startPoint, distance, direction, preferGreen, activity, t, fitBoundsToCoords, clearElevation]);
+    },
+    [
+      loading,
+      trackingActive,
+      direction,
+      generateWalkLoopRoute,
+      clearElevation,
+      applyGeneratedRouteResult,
+      mapRoutingErrorToMessage,
+    ]
+  );
+
+  const handlePlanMetroWalk = useCallback(
+    (req: MetroWalkPlanRequest) => {
+      if (loading || trackingActive) return;
+
+      lastMetroRequestRef.current = req;
+      metroSideSignRef.current = 1;
+      variantSeedRef.current = 0;
+      userMovedStartRef.current = true;
+      pendingInitialFlyToRef.current = null;
+
+      setMetroModalOpen(false);
+      setActivity('foot');
+      setDistance(req.walkDistanceKm);
+      setPreferGreen(req.preferGreen);
+      setSelectedSavedId(null);
+      setError(null);
+      setActiveMetroLeg(req.ride);
+      setStartPoint(req.ride.toStation.coordinate);
+
+      void runMetroWalkGeneration(req, 0, 1);
+    },
+    [loading, trackingActive, runMetroWalkGeneration]
+  );
 
   const handleTryAnother = useCallback(() => {
     if (loading) return;
+    if (lastMetroRequestRef.current) {
+      variantSeedRef.current += 1;
+      metroSideSignRef.current = metroSideSignRef.current === 1 ? -1 : 1;
+      void runMetroWalkGeneration(
+        lastMetroRequestRef.current,
+        variantSeedRef.current,
+        metroSideSignRef.current
+      );
+      return;
+    }
     variantSeedRef.current += 1;
     void handleGenerate();
-  }, [loading, handleGenerate]);
+  }, [loading, handleGenerate, runMetroWalkGeneration]);
 
   const handleReverseRoute = useCallback(() => {
     if (loading || routeCoords.length < 2) return;
@@ -806,8 +1051,10 @@ export function WalkMapScreen() {
       elevations: elevationProfile?.elevations ? [...elevationProfile.elevations] : undefined,
     };
     variantSeedRef.current = 0;
+    lastMetroRequestRef.current = null;
     setSavedRoutes(prev => [...prev, newSaved].slice(-MAX_SAVED_ROUTES));
     setSelectedSavedId(null);
+    setActiveMetroLeg(null);
     setRouteCoords([]);
     setRouteInfo(null);
     clearElevation();
@@ -817,6 +1064,8 @@ export function WalkMapScreen() {
   const handleRejectRoute = useCallback(() => {
     if (loading) return;
     variantSeedRef.current = 0;
+    lastMetroRequestRef.current = null;
+    setActiveMetroLeg(null);
     setRouteCoords([]);
     setRouteInfo(null);
     clearElevation();
@@ -864,6 +1113,8 @@ export function WalkMapScreen() {
       if (!target) return;
 
       setSelectedSavedId(routeId);
+      lastMetroRequestRef.current = null;
+      setActiveMetroLeg(null);
       setRouteCoords([]);
       setRouteInfo(null);
       clearElevation();
@@ -902,6 +1153,8 @@ export function WalkMapScreen() {
       userMovedStartRef.current = true;
       pendingInitialFlyToRef.current = null;
       variantSeedRef.current = 0;
+      lastMetroRequestRef.current = null;
+      setActiveMetroLeg(null);
       setStartPoint(userLoc);
       setRouteCoords([]);
       setRouteInfo(null);
@@ -933,6 +1186,8 @@ export function WalkMapScreen() {
     userMovedStartRef.current = true;
     pendingInitialFlyToRef.current = null;
     variantSeedRef.current = 0;
+    lastMetroRequestRef.current = null;
+    setActiveMetroLeg(null);
     setStartPoint(place.coordinate);
     setRouteCoords([]);
     setRouteInfo(null);
@@ -1279,6 +1534,33 @@ export function WalkMapScreen() {
 
   const startPointGeoJSON = useMemo(() => toGeoJSONPoint(startPoint), [startPoint]);
 
+  const metroLineGeoJSON = useMemo(
+    () =>
+      activeMetroLeg && activeMetroLeg.coordinates.length >= 2
+        ? toGeoJSONLine(activeMetroLeg.coordinates)
+        : null,
+    [activeMetroLeg]
+  );
+
+  const metroStationsGeoJSON = useMemo<GeoJSON.FeatureCollection<GeoJSON.Point> | null>(() => {
+    if (!activeMetroLeg || activeMetroLeg.stations.length === 0) return null;
+    const lastIdx = activeMetroLeg.stations.length - 1;
+    return {
+      type: 'FeatureCollection',
+      features: activeMetroLeg.stations.map((s, idx) => ({
+        type: 'Feature',
+        properties: {
+          name: s.name,
+          isEnd: idx === 0 || idx === lastIdx ? 1 : 0,
+        },
+        geometry: {
+          type: 'Point',
+          coordinates: [s.coordinate.longitude, s.coordinate.latitude],
+        },
+      })),
+    };
+  }, [activeMetroLeg]);
+
   const activeMapStyle = MAP_STYLES[mapTheme];
   const isLightMap = mapTheme === 'light';
   const routeCasingColor = isLightMap ? COLORS.routeCasingLight : COLORS.routeCasingDark;
@@ -1290,12 +1572,18 @@ export function WalkMapScreen() {
   const topOffset = Math.max(insets.top, 12) + 8;
   const locateDisabled = loading || locationLoading || trackingActive;
   const searchDisabled = loading || trackingActive;
+  const metroDisabled = loading || trackingActive;
   const themeToggleLabel = mapTheme === 'dark' ? t.lightMap : t.darkMap;
+  const m1HasAlert = (metroAlerts?.activeByLine.M1.length ?? 0) > 0;
+  const m2HasAlert = (metroAlerts?.activeByLine.M2.length ?? 0) > 0;
+  const metroOffline = !metroAlerts || Boolean(metroAlerts.offlineFallback);
+  const m1DotColor = m1HasAlert ? COLORS.error : metroOffline ? COLORS.textMuted : COLORS.success;
+  const m2DotColor = m2HasAlert ? COLORS.error : metroOffline ? COLORS.textMuted : COLORS.success;
 
   return (
     <View style={styles.container}>
       <StatusBar
-        barStyle={isLightMap && !searchOpen ? 'dark-content' : 'light-content'}
+        barStyle={isLightMap && !searchOpen && !metroModalOpen ? 'dark-content' : 'light-content'}
         translucent
         backgroundColor="transparent"
       />
@@ -1320,6 +1608,68 @@ export function WalkMapScreen() {
         />
 
         {locationPermissionGranted && <UserLocation />}
+
+        {metroLineGeoJSON && activeMetroLeg && (
+          <GeoJSONSource id="metro-leg-source" data={metroLineGeoJSON}>
+            <Layer
+              id="metro-leg-casing"
+              type="line"
+              paint={{
+                'line-color': routeCasingColor,
+                'line-width': 8,
+              }}
+              layout={{
+                'line-cap': 'round',
+                'line-join': 'round',
+              }}
+            />
+            <Layer
+              id="metro-leg-inner"
+              type="line"
+              paint={{
+                'line-color': activeMetroLeg.line === 'M1' ? COLORS.metroM1 : COLORS.metroM2,
+                'line-width': 5,
+              }}
+              layout={{
+                'line-cap': 'round',
+                'line-join': 'round',
+              }}
+            />
+          </GeoJSONSource>
+        )}
+
+        {metroStationsGeoJSON && activeMetroLeg && (
+          <GeoJSONSource id="metro-stations-source" data={metroStationsGeoJSON}>
+            <Layer
+              id="metro-stations-circle"
+              type="circle"
+              paint={{
+                'circle-radius': 6,
+                'circle-color': '#FFFFFF',
+                'circle-stroke-width': 2.5,
+                'circle-stroke-color':
+                  activeMetroLeg.line === 'M1' ? COLORS.metroM1 : COLORS.metroM2,
+              }}
+            />
+            <Layer
+              id="metro-stations-label"
+              type="symbol"
+              filter={['==', ['get', 'isEnd'], 1]}
+              layout={{
+                'text-field': ['get', 'name'],
+                'text-font': ['Noto Sans Regular'],
+                'text-size': 11,
+                'text-offset': [0, 1.5],
+                'text-allow-overlap': false,
+              }}
+              paint={{
+                'text-color': isLightMap ? '#141615' : '#F4F5F3',
+                'text-halo-color': isLightMap ? '#FFFFFF' : '#111312',
+                'text-halo-width': 1.5,
+              }}
+            />
+          </GeoJSONSource>
+        )}
 
         {savedRouteGeoJSON && (
           <GeoJSONSource id="saved-route-source" data={savedRouteGeoJSON}>
@@ -1497,7 +1847,7 @@ export function WalkMapScreen() {
             styles.loadingOverlay,
             floatingSurfaceStyle,
             {
-              top: topOffset + 50,
+              top: topOffset + 102,
               maxWidth: Math.max(180, windowWidth - 112),
             },
           ]}
@@ -1565,6 +1915,40 @@ export function WalkMapScreen() {
         <Feather name="search" size={19} color={floatingIconColor} />
       </TouchableOpacity>
 
+      <TouchableOpacity
+        style={[
+          styles.metroPill,
+          floatingSurfaceStyle,
+          { top: topOffset + 54 },
+          metroDisabled && styles.topButtonDisabled,
+        ]}
+        onPress={() => setMetroModalOpen(true)}
+        disabled={metroDisabled}
+        activeOpacity={0.8}
+        accessibilityRole="button"
+        accessibilityLabel={t.metroPillLabel}
+        accessibilityState={{ disabled: metroDisabled }}
+      >
+        <View style={styles.metroPillSegment}>
+          <View style={[styles.metroLineBadge, { backgroundColor: COLORS.metroM1 }]}>
+            <Text style={styles.metroLineBadgeText}>M1</Text>
+          </View>
+          <View style={[styles.metroStatusDot, { backgroundColor: m1DotColor }]} />
+        </View>
+        <View
+          style={[
+            styles.metroPillDivider,
+            { backgroundColor: isLightMap ? 'rgba(17, 19, 18, 0.12)' : COLORS.borderStrong },
+          ]}
+        />
+        <View style={styles.metroPillSegment}>
+          <View style={[styles.metroLineBadge, { backgroundColor: COLORS.metroM2 }]}>
+            <Text style={styles.metroLineBadgeText}>M2</Text>
+          </View>
+          <View style={[styles.metroStatusDot, { backgroundColor: m2DotColor }]} />
+        </View>
+      </TouchableOpacity>
+
       {trackingActive ? (
         <TrackingHud
           activity={trackingActivity}
@@ -1604,6 +1988,7 @@ export function WalkMapScreen() {
           elevations={
             routeInfo ? elevationProfile?.elevations : selectedSavedRoute?.elevations
           }
+          metroLeg={activeMetroLeg}
           hasActiveRoute={routeCoords.length > 0}
           onAcceptRoute={handleAcceptRoute}
           onRejectRoute={handleRejectRoute}
@@ -1626,6 +2011,18 @@ export function WalkMapScreen() {
         near={startPoint}
         onSelectPlace={handleSelectPlace}
         onClose={() => setSearchOpen(false)}
+      />
+
+      <MetroPlannerModal
+        visible={metroModalOpen}
+        startPoint={startPoint}
+        alerts={metroAlerts}
+        alertsLoading={metroAlertsLoading}
+        defaultWalkDistanceKm={distance}
+        defaultPreferGreen={preferGreen}
+        onRefreshAlerts={handleRefreshMetroAlerts}
+        onPlanTrip={handlePlanMetroWalk}
+        onClose={() => setMetroModalOpen(false)}
       />
     </View>
   );
@@ -1702,6 +2099,40 @@ const styles = StyleSheet.create({
     borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  metroPill: {
+    position: 'absolute',
+    left: 16,
+    height: 38,
+    paddingHorizontal: 10,
+    borderRadius: 19,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  metroPillSegment: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  metroLineBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  metroLineBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  metroStatusDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+  },
+  metroPillDivider: {
+    width: 1,
+    height: 16,
   },
   topButtonDisabled: {
     opacity: 0.5,

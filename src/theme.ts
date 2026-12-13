@@ -39,6 +39,12 @@ export const COLORS = {
   markerStart: '#EF5B35',
   markerWaypoint: '#F59E0B',
 
+  // Warsaw Metro M1 / M2
+  metroM1: '#0052A5',
+  metroM2: '#D52B1E',
+  metroM1Soft: 'rgba(0, 82, 165, 0.18)',
+  metroM2Soft: 'rgba(213, 43, 30, 0.18)',
+
   // Semantic status
   error: '#E5534B',
   errorBg: 'rgba(229, 83, 75, 0.12)',

@@ -1,6 +1,6 @@
 /**
- * RouteInfoBanner.tsx — Clean editorial 3-column metric bar and elevation sparkline
- * for active or saved routes.
+ * RouteInfoBanner.tsx — Clean editorial 3-column metric bar, optional Metro leg strip,
+ * and elevation sparkline for active or saved routes.
  */
 
 import React from 'react';
@@ -9,6 +9,7 @@ import { COLORS, SPACING, RADIUS, FONTS } from '../theme';
 import { formatDistance } from '../utils/geo';
 import { Feather } from '@expo/vector-icons';
 import { useI18n, formatDuration } from '../i18n';
+import type { MetroRideSegment } from '../data/warsawMetro';
 
 interface Props {
   distanceKm: number;
@@ -17,6 +18,7 @@ interface Props {
   elevationGainM?: number | null;
   elevations?: number[];
   routeName?: string;
+  metroLeg?: MetroRideSegment | null;
   onClose?: () => void;
   onShare?: () => void;
 }
@@ -44,6 +46,7 @@ export function RouteInfoBanner({
   elevationGainM = null,
   elevations,
   routeName,
+  metroLeg = null,
   onClose,
   onShare,
 }: Props) {
@@ -64,6 +67,7 @@ export function RouteInfoBanner({
 
   const showHeader = isSaved || Boolean(routeName) || Boolean(onClose);
   const headerTitle = routeName?.trim() ? routeName.trim() : t.savedRouteLabel;
+  const metroBadgeColor = metroLeg?.line === 'M2' ? COLORS.metroM2 : COLORS.metroM1;
 
   return (
     <View style={styles.container}>
@@ -103,6 +107,20 @@ export function RouteInfoBanner({
               )}
             </View>
           )}
+        </View>
+      )}
+
+      {metroLeg && (
+        <View style={styles.metroStrip}>
+          <View style={[styles.metroLineBadge, { backgroundColor: metroBadgeColor }]}>
+            <Text style={styles.metroLineBadgeText}>{metroLeg.line}</Text>
+          </View>
+          <Text style={styles.metroStationsText} numberOfLines={1}>
+            {metroLeg.fromStation.name} → {metroLeg.toStation.name}
+          </Text>
+          <Text style={styles.metroMetaText} numberOfLines={1}>
+            {metroLeg.stops} {t.metroStopsUnit} · ~{metroLeg.estimatedMinutes} {t.minutes}
+          </Text>
         </View>
       )}
 
@@ -255,6 +273,38 @@ const styles = StyleSheet.create({
     borderColor: COLORS.border,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  metroStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+    backgroundColor: COLORS.bgSegmentTrack,
+    borderRadius: RADIUS.sm,
+    paddingHorizontal: SPACING.sm,
+    paddingVertical: 6,
+    marginBottom: SPACING.sm,
+  },
+  metroLineBadge: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 5,
+  },
+  metroLineBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    ...FONTS.bold,
+  },
+  metroStationsText: {
+    flex: 1,
+    color: COLORS.textPrimary,
+    fontSize: 12,
+    ...FONTS.semibold,
+  },
+  metroMetaText: {
+    color: COLORS.textSecondary,
+    fontSize: 11,
+    ...FONTS.medium,
+    fontVariant: ['tabular-nums'],
   },
   statsRow: {
     flexDirection: 'row',

@@ -22,6 +22,7 @@ import {
 } from './DirectionSelector';
 import { RouteInfoBanner } from './RouteInfoBanner';
 import { ActivityProfile } from '../services/osrm';
+import type { MetroRideSegment } from '../data/warsawMetro';
 import { Feather, Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { formatDistance } from '../utils/geo';
 import { useI18n, Language, formatDuration } from '../i18n';
@@ -64,6 +65,7 @@ export interface BottomPanelProps {
   routeDuration: number | null;
   elevationGainM?: number | null;
   elevations?: number[];
+  metroLeg?: MetroRideSegment | null;
   hasActiveRoute: boolean;
   onAcceptRoute: () => void;
   onRejectRoute: () => void;
@@ -97,6 +99,7 @@ export function BottomPanel({
   routeDuration,
   elevationGainM = null,
   elevations,
+  metroLeg = null,
   hasActiveRoute,
   onAcceptRoute,
   onRejectRoute,
@@ -527,6 +530,7 @@ export function BottomPanel({
               durationMin={routeDuration}
               elevationGainM={elevationGainM}
               elevations={elevations}
+              metroLeg={metroLeg}
             />
             {loading ? (
               <View style={styles.retryingRow}>
@@ -699,6 +703,7 @@ export function BottomPanel({
                 elevationGainM={selectedSaved.elevationGainM ?? elevationGainM}
                 elevations={elevations}
                 routeName={selectedSaved.name}
+                metroLeg={metroLeg}
                 onClose={onCloseSavedRoute}
                 onShare={onShareRoute}
                 isSaved
