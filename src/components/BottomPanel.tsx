@@ -7,6 +7,10 @@ import {
   ActivityIndicator,
   ScrollView,
   Alert,
+  Modal,
+  TextInput,
+  KeyboardAvoidingView,
+  Platform,
   useWindowDimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -18,16 +22,28 @@ import {
 } from './DirectionSelector';
 import { RouteInfoBanner } from './RouteInfoBanner';
 import { ActivityProfile } from '../services/osrm';
-import { Feather, Ionicons } from '@expo/vector-icons';
+import { Feather, Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { formatDistance } from '../utils/geo';
 import { useI18n, Language, formatDuration } from '../i18n';
 
 const QUICK_DISTANCES = [3, 5, 10, 15];
 
+function formatShortDate(ts?: number): string | null {
+  if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) return null;
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return null;
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  return `${dd}.${mm}`;
+}
+
 export interface SavedRouteInfo {
   id: string;
   distanceKm: number;
   durationMin: number;
+  name?: string;
+  activity?: ActivityProfile;
+  createdAt?: number;
   elevationGainM?: number | null;
 }
 
@@ -53,11 +69,14 @@ export interface BottomPanelProps {
   onRejectRoute: () => void;
   onTryAnother?: () => void;
   onReverseRoute?: () => void;
+  onShareRoute?: () => void;
   savedRoutes: SavedRouteInfo[];
   selectedSavedId?: string | null;
   onClearSavedRoutes: () => void;
   onRemoveSavedRoute: (id: string) => void;
   onLoadSavedRoute: (id: string) => void;
+  onRenameSavedRoute?: (id: string, name: string) => void;
+  onCloseSavedRoute?: () => void;
 }
 
 export function BottomPanel({
@@ -82,14 +101,19 @@ export function BottomPanel({
   onRejectRoute,
   onTryAnother,
   onReverseRoute,
+  onShareRoute,
   savedRoutes,
   selectedSavedId = null,
   onClearSavedRoutes,
   onRemoveSavedRoute,
   onLoadSavedRoute,
+  onRenameSavedRoute,
+  onCloseSavedRoute,
 }: BottomPanelProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [savedExpanded, setSavedExpanded] = useState(false);
+  const [renamingRouteId, setRenamingRouteId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
   const { t, language, setLanguage } = useI18n();
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
@@ -115,8 +139,22 @@ export function BottomPanel({
     );
   };
 
+  const openRenameModal = (route: SavedRouteInfo, fallbackTitle: string) => {
+    setRenamingRouteId(route.id);
+    setRenameDraft(route.name?.trim() ? route.name.trim() : fallbackTitle);
+  };
+
+  const handleSaveRename = () => {
+    const trimmed = renameDraft.trim().slice(0, 60);
+    if (renamingRouteId && trimmed && onRenameSavedRoute) {
+      onRenameSavedRoute(renamingRouteId, trimmed);
+    }
+    setRenamingRouteId(null);
+  };
+
   return (
-    <View
+    <>
+      <View
       style={[
         styles.sheet,
         {
@@ -333,6 +371,17 @@ export function BottomPanel({
                       {savedRoutes.map((route, index) => {
                         const timeStr = formatDuration(route.durationMin, t);
                         const isSelected = route.id === selectedSavedId;
+                        const isBike = route.activity === 'bicycle';
+                        const fallbackName = `${
+                          isBike ? t.defaultCycleRouteName : t.defaultWalkRouteName
+                        } #${index + 1}`;
+                        const displayName = route.name?.trim() ? route.name.trim() : fallbackName;
+                        const shortDate = formatShortDate(route.createdAt);
+                        const elevText =
+                          route.elevationGainM != null && Number.isFinite(route.elevationGainM)
+                            ? ` · +${Math.round(route.elevationGainM)} m`
+                            : '';
+                        const dateText = shortDate ? ` · ${shortDate}` : '';
                         return (
                           <View
                             key={route.id}
@@ -344,27 +393,54 @@ export function BottomPanel({
                               disabled={loading}
                               activeOpacity={0.6}
                               accessibilityRole="button"
-                              accessibilityLabel={`${t.savedRouteLabel} ${index + 1}, ${formatDistance(route.distanceKm)}, ${timeStr}`}
+                              accessibilityLabel={`${displayName}, ${formatDistance(route.distanceKm)}, ${timeStr}`}
                               accessibilityState={{ selected: isSelected, disabled: loading }}
                             >
-                              <Text style={[styles.savedItemIndex, isSelected && styles.savedItemIndexSelected]}>
-                                {index + 1}.
-                              </Text>
-                              <Text style={styles.savedItemDistance}>
-                                {formatDistance(route.distanceKm)}
-                              </Text>
-                              <Text style={styles.savedItemDot}>·</Text>
-                              <Text style={styles.savedItemDuration}>{timeStr}</Text>
+                              <View
+                                style={[
+                                  styles.savedItemIconBadge,
+                                  isSelected && styles.savedItemIconBadgeSelected,
+                                ]}
+                              >
+                                <MaterialCommunityIcons
+                                  name={isBike ? 'bike' : 'walk'}
+                                  size={15}
+                                  color={isSelected ? COLORS.routeSaved : COLORS.textSecondary}
+                                />
+                              </View>
+                              <View style={styles.savedItemTextCol}>
+                                <Text style={styles.savedItemName} numberOfLines={1}>
+                                  {displayName}
+                                </Text>
+                                <Text style={styles.savedItemMeta} numberOfLines={1}>
+                                  {`${formatDistance(route.distanceKm)} · ${timeStr}${elevText}${dateText}`}
+                                </Text>
+                              </View>
                             </TouchableOpacity>
 
+                            {onRenameSavedRoute && (
+                              <TouchableOpacity
+                                style={styles.savedItemAction}
+                                onPress={() => openRenameModal(route, displayName)}
+                                disabled={loading}
+                                activeOpacity={0.6}
+                                hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                                accessibilityRole="button"
+                                accessibilityLabel={`${t.renameRoute}: ${displayName}`}
+                                accessibilityState={{ disabled: loading }}
+                              >
+                                <Feather name="edit-2" size={14} color={COLORS.textMuted} />
+                              </TouchableOpacity>
+                            )}
+
                             <TouchableOpacity
-                              style={styles.savedItemRemove}
+                              style={styles.savedItemAction}
                               onPress={() => onRemoveSavedRoute(route.id)}
                               disabled={loading}
                               activeOpacity={0.6}
-                              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                              hitSlop={{ top: 6, bottom: 6, left: 4, right: 6 }}
                               accessibilityRole="button"
-                              accessibilityLabel={`${t.removeSavedRoute} ${index + 1}`}
+                              accessibilityLabel={`${t.removeSavedRoute} ${displayName}`}
                               accessibilityState={{ disabled: loading }}
                             >
                               <Feather name="trash-2" size={14} color={COLORS.textMuted} />
@@ -450,7 +526,7 @@ export function BottomPanel({
               elevationGainM={elevationGainM}
               elevations={elevations}
             />
-            {!loading && (onTryAnother || onReverseRoute) && (
+            {!loading && (onTryAnother || onReverseRoute || onShareRoute) && (
               <View style={styles.secondaryActions}>
                 {onTryAnother && (
                   <TouchableOpacity
@@ -462,7 +538,12 @@ export function BottomPanel({
                     accessibilityLabel={t.tryAnother}
                   >
                     <Feather name="refresh-cw" size={14} color={COLORS.textSecondary} />
-                    <Text style={styles.secondaryActionText} numberOfLines={1}>
+                    <Text
+                      style={styles.secondaryActionText}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.8}
+                    >
                       {t.tryAnother}
                     </Text>
                   </TouchableOpacity>
@@ -477,8 +558,33 @@ export function BottomPanel({
                     accessibilityLabel={t.reverseLoop}
                   >
                     <Feather name="repeat" size={14} color={COLORS.textSecondary} />
-                    <Text style={styles.secondaryActionText} numberOfLines={1}>
+                    <Text
+                      style={styles.secondaryActionText}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.8}
+                    >
                       {t.reverseLoop}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+                {onShareRoute && (
+                  <TouchableOpacity
+                    style={styles.secondaryActionBtn}
+                    onPress={onShareRoute}
+                    activeOpacity={0.75}
+                    hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
+                    accessibilityRole="button"
+                    accessibilityLabel={t.shareRoute}
+                  >
+                    <Feather name="share-2" size={14} color={COLORS.textSecondary} />
+                    <Text
+                      style={styles.secondaryActionText}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.8}
+                    >
+                      {t.shareRouteShort}
                     </Text>
                   </TouchableOpacity>
                 )}
@@ -515,6 +621,9 @@ export function BottomPanel({
                 durationMin={selectedSaved.durationMin}
                 elevationGainM={selectedSaved.elevationGainM ?? elevationGainM}
                 elevations={elevations}
+                routeName={selectedSaved.name}
+                onClose={onCloseSavedRoute}
+                onShare={onShareRoute}
                 isSaved
               />
             )}
@@ -548,6 +657,61 @@ export function BottomPanel({
         )}
       </View>
     </View>
+
+      <Modal
+        visible={renamingRouteId !== null}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={() => setRenamingRouteId(null)}
+      >
+        <KeyboardAvoidingView
+          style={styles.renameOverlay}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <View style={styles.renameCard}>
+            <Text style={styles.renameTitle}>{t.renameRoute}</Text>
+            <TextInput
+              style={styles.renameInput}
+              value={renameDraft}
+              onChangeText={setRenameDraft}
+              maxLength={60}
+              placeholder={t.routeNamePlaceholder}
+              placeholderTextColor={COLORS.textMuted}
+              autoFocus
+              selectTextOnFocus
+              returnKeyType="done"
+              onSubmitEditing={handleSaveRename}
+              accessibilityLabel={t.renameRoute}
+            />
+            <View style={styles.renameActions}>
+              <TouchableOpacity
+                style={styles.renameCancelBtn}
+                onPress={() => setRenamingRouteId(null)}
+                activeOpacity={0.75}
+                accessibilityRole="button"
+                accessibilityLabel={t.cancel}
+              >
+                <Text style={styles.renameCancelText}>{t.cancel}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[
+                  styles.renameSaveBtn,
+                  !renameDraft.trim() && styles.renameSaveBtnDisabled,
+                ]}
+                onPress={handleSaveRename}
+                disabled={!renameDraft.trim()}
+                activeOpacity={0.85}
+                accessibilityRole="button"
+                accessibilityLabel={t.saveName}
+              >
+                <Text style={styles.renameSaveText}>{t.saveName}</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+    </>
   );
 }
 
@@ -828,45 +992,115 @@ const styles = StyleSheet.create({
   },
   savedItemMain: {
     flex: 1,
-    minHeight: 44,
+    minHeight: 48,
     flexDirection: 'row',
     alignItems: 'center',
     gap: SPACING.sm,
     paddingVertical: 6,
     paddingHorizontal: SPACING.xs,
   },
-  savedItemIndex: {
-    color: COLORS.textMuted,
-    fontSize: 13,
-    ...FONTS.medium,
-    fontVariant: ['tabular-nums'],
-    minWidth: 18,
+  savedItemIconBadge: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: COLORS.bgSegmentTrack,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  savedItemIndexSelected: {
-    color: COLORS.routeSaved,
-    ...FONTS.bold,
+  savedItemIconBadgeSelected: {
+    backgroundColor: COLORS.accentSoft,
   },
-  savedItemDistance: {
+  savedItemTextCol: {
+    flex: 1,
+  },
+  savedItemName: {
     color: COLORS.textPrimary,
-    fontSize: 14,
-    ...FONTS.semibold,
-    fontVariant: ['tabular-nums'],
-  },
-  savedItemDot: {
-    color: COLORS.textMuted,
-    fontSize: 14,
-  },
-  savedItemDuration: {
-    color: COLORS.textSecondary,
     fontSize: 13,
+    ...FONTS.semibold,
+  },
+  savedItemMeta: {
+    color: COLORS.textSecondary,
+    fontSize: 12,
     ...FONTS.regular,
     fontVariant: ['tabular-nums'],
+    marginTop: 1,
   },
-  savedItemRemove: {
-    minWidth: 44,
+  savedItemAction: {
+    minWidth: 38,
     minHeight: 44,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+
+  renameOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.65)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: SPACING.xl,
+  },
+  renameCard: {
+    width: '100%',
+    maxWidth: 380,
+    backgroundColor: COLORS.bgSecondary,
+    borderRadius: RADIUS.xl,
+    borderWidth: 1,
+    borderColor: COLORS.borderStrong,
+    padding: SPACING.lg,
+  },
+  renameTitle: {
+    color: COLORS.textPrimary,
+    fontSize: 17,
+    ...FONTS.bold,
+    marginBottom: SPACING.md,
+  },
+  renameInput: {
+    minHeight: 46,
+    backgroundColor: COLORS.bgPrimary,
+    borderRadius: RADIUS.md,
+    borderWidth: 1,
+    borderColor: COLORS.borderStrong,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.sm,
+    color: COLORS.textPrimary,
+    fontSize: 15,
+    ...FONTS.regular,
+    marginBottom: SPACING.md,
+  },
+  renameActions: {
+    flexDirection: 'row',
+    gap: SPACING.sm,
+  },
+  renameCancelBtn: {
+    flex: 1,
+    minHeight: 44,
+    borderRadius: RADIUS.md,
+    backgroundColor: COLORS.bgSegmentTrack,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  renameCancelText: {
+    color: COLORS.textPrimary,
+    fontSize: 14,
+    ...FONTS.semibold,
+  },
+  renameSaveBtn: {
+    flex: 1,
+    minHeight: 44,
+    borderRadius: RADIUS.md,
+    backgroundColor: COLORS.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  renameSaveBtnDisabled: {
+    opacity: 0.5,
+  },
+  renameSaveText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    ...FONTS.semibold,
   },
 
   errorBox: {

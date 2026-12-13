@@ -14,6 +14,7 @@ import {
   NativeSyntheticEvent,
   TouchableOpacity,
   ActivityIndicator,
+  Share,
   useWindowDimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -49,6 +50,7 @@ import {
   reverseElevationProfile,
   type ElevationProfile,
 } from '../services/elevation';
+import { buildShareRouteText } from '../utils/gpx';
 import { snapWaypointsBatch } from '../services/overpass';
 import { type PlaceSearchResult } from '../services/nominatim';
 import { BottomPanel } from '../components/BottomPanel';
@@ -69,6 +71,11 @@ interface SavedRoute {
   coordinates: LatLng[];
   distanceKm: number;
   durationMin: number;
+  name?: string;
+  activity?: ActivityProfile;
+  createdAt?: number;
+  elevationGainM?: number | null;
+  elevations?: number[];
 }
 
 const DEFAULT_LOCATION: LatLng = {
@@ -154,12 +161,52 @@ function parseStoredSavedRoutes(raw: string): SavedRoute[] {
 
     if (coordinates.length < 2) continue;
 
-    valid.push({
+    const itemRoute: SavedRoute = {
       id: candidate.id,
       coordinates,
       distanceKm: candidate.distanceKm,
       durationMin: candidate.durationMin,
-    });
+    };
+
+    if (typeof candidate.name === 'string') {
+      const cleanName = candidate.name.trim().slice(0, 60);
+      if (cleanName.length > 0) {
+        itemRoute.name = cleanName;
+      }
+    }
+
+    if (candidate.activity === 'foot' || candidate.activity === 'bicycle') {
+      itemRoute.activity = candidate.activity;
+    }
+
+    if (
+      typeof candidate.createdAt === 'number' &&
+      Number.isFinite(candidate.createdAt) &&
+      candidate.createdAt > 0
+    ) {
+      itemRoute.createdAt = candidate.createdAt;
+    }
+
+    if (candidate.elevationGainM === null) {
+      itemRoute.elevationGainM = null;
+    } else if (
+      typeof candidate.elevationGainM === 'number' &&
+      Number.isFinite(candidate.elevationGainM)
+    ) {
+      itemRoute.elevationGainM = candidate.elevationGainM;
+    }
+
+    if (Array.isArray(candidate.elevations)) {
+      const validElevations = candidate.elevations.filter(
+        (v): v is number =>
+          typeof v === 'number' && Number.isFinite(v) && v >= -500 && v <= 9000
+      );
+      if (validElevations.length >= 2) {
+        itemRoute.elevations = validElevations;
+      }
+    }
+
+    valid.push(itemRoute);
   }
 
   return valid.slice(-MAX_SAVED_ROUTES);
@@ -701,6 +748,10 @@ export function WalkMapScreen() {
       coordinates: [...routeCoords],
       distanceKm: routeInfo.distanceKm,
       durationMin: routeInfo.durationMin,
+      activity,
+      createdAt: Date.now(),
+      elevationGainM: elevationProfile?.gainMeters ?? null,
+      elevations: elevationProfile?.elevations ? [...elevationProfile.elevations] : undefined,
     };
     variantSeedRef.current = 0;
     setSavedRoutes(prev => [...prev, newSaved].slice(-MAX_SAVED_ROUTES));
@@ -709,7 +760,7 @@ export function WalkMapScreen() {
     setRouteInfo(null);
     clearElevation();
     setError(null);
-  }, [routeCoords, routeInfo, clearElevation]);
+  }, [routeCoords, routeInfo, activity, elevationProfile, clearElevation]);
 
   const handleRejectRoute = useCallback(() => {
     variantSeedRef.current = 0;
@@ -728,6 +779,28 @@ export function WalkMapScreen() {
   const handleRemoveSavedRoute = useCallback((routeId: string) => {
     setSavedRoutes(prev => prev.filter(r => r.id !== routeId));
     setSelectedSavedId(prev => (prev === routeId ? null : prev));
+    setError(null);
+  }, []);
+
+  const handleRenameSavedRoute = useCallback((routeId: string, rawName: string) => {
+    const trimmed = rawName.trim().slice(0, 60);
+    setSavedRoutes(prev =>
+      prev.map(r => {
+        if (r.id !== routeId) return r;
+        const updated = { ...r };
+        if (trimmed.length > 0) {
+          updated.name = trimmed;
+        } else {
+          delete updated.name;
+        }
+        return updated;
+      })
+    );
+    setError(null);
+  }, []);
+
+  const handleCloseSavedRoute = useCallback(() => {
+    setSelectedSavedId(null);
     setError(null);
   }, []);
 
@@ -832,6 +905,73 @@ export function WalkMapScreen() {
     }
     return savedRoutes.length > 0 ? savedRoutes[savedRoutes.length - 1] : null;
   }, [savedRoutes, selectedSavedId]);
+
+  const selectedSavedRoute = useMemo(
+    () => (selectedSavedId ? savedRoutes.find(r => r.id === selectedSavedId) ?? null : null),
+    [savedRoutes, selectedSavedId]
+  );
+
+  const savedRoutesInfo = useMemo(
+    () =>
+      savedRoutes.map(r => ({
+        id: r.id,
+        distanceKm: r.distanceKm,
+        durationMin: r.durationMin,
+        name: r.name,
+        activity: r.activity,
+        createdAt: r.createdAt,
+        elevationGainM: r.elevationGainM,
+      })),
+    [savedRoutes]
+  );
+
+  const handleShareRoute = useCallback(async () => {
+    let shareInput: Parameters<typeof buildShareRouteText>[0] | null = null;
+
+    if (routeCoords.length > 0 && routeInfo) {
+      shareInput = {
+        name: activity === 'bicycle' ? t.defaultCycleRouteName : t.defaultWalkRouteName,
+        coordinates: routeCoords,
+        activity,
+        distanceKm: routeInfo.distanceKm,
+        durationMin: routeInfo.durationMin,
+        elevationGainM: elevationProfile?.gainMeters ?? null,
+      };
+    } else if (selectedSavedRoute) {
+      const fallbackName =
+        selectedSavedRoute.activity === 'bicycle'
+          ? t.defaultCycleRouteName
+          : t.defaultWalkRouteName;
+      shareInput = {
+        name: selectedSavedRoute.name || fallbackName,
+        coordinates: selectedSavedRoute.coordinates,
+        activity: selectedSavedRoute.activity,
+        distanceKm: selectedSavedRoute.distanceKm,
+        durationMin: selectedSavedRoute.durationMin,
+        elevationGainM: selectedSavedRoute.elevationGainM ?? null,
+        createdAt: selectedSavedRoute.createdAt,
+      };
+    }
+
+    if (!shareInput) return;
+
+    const message = buildShareRouteText(shareInput, {
+      distance: t.distance,
+      duration: t.routeTime,
+      elevation: t.elevationGain,
+      startPoint: t.startPointLabel,
+      gpxHeader: t.gpxDataHeader,
+    });
+
+    try {
+      await Share.share({
+        title: shareInput.name,
+        message,
+      });
+    } catch (err) {
+      console.warn('Share route failed:', err);
+    }
+  }, [routeCoords, routeInfo, activity, elevationProfile, selectedSavedRoute, t]);
 
   const savedRouteGeoJSON = useMemo(
     () =>
@@ -1141,18 +1281,27 @@ export function WalkMapScreen() {
         onDismissError={handleDismissError}
         routeDistance={routeInfo?.distanceKm ?? null}
         routeDuration={routeInfo?.durationMin ?? null}
-        elevationGainM={elevationProfile?.gainMeters ?? null}
-        elevations={elevationProfile?.elevations}
+        elevationGainM={
+          routeInfo
+            ? (elevationProfile?.gainMeters ?? null)
+            : (selectedSavedRoute?.elevationGainM ?? null)
+        }
+        elevations={
+          routeInfo ? elevationProfile?.elevations : selectedSavedRoute?.elevations
+        }
         hasActiveRoute={routeCoords.length > 0}
         onAcceptRoute={handleAcceptRoute}
         onRejectRoute={handleRejectRoute}
         onTryAnother={handleTryAnother}
         onReverseRoute={handleReverseRoute}
-        savedRoutes={savedRoutes}
+        onShareRoute={handleShareRoute}
+        savedRoutes={savedRoutesInfo}
         selectedSavedId={selectedSavedId}
         onClearSavedRoutes={handleClearSavedRoutes}
         onRemoveSavedRoute={handleRemoveSavedRoute}
         onLoadSavedRoute={handleLoadSavedRoute}
+        onRenameSavedRoute={handleRenameSavedRoute}
+        onCloseSavedRoute={handleCloseSavedRoute}
       />
 
       <PlaceSearchModal

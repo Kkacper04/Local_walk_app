@@ -76,6 +76,17 @@ export interface Translations {
   tryAnother: string;
   reverseLoop: string;
   elevationProfile: string;
+
+  renameRoute: string;
+  routeNamePlaceholder: string;
+  saveName: string;
+  shareRoute: string;
+  shareRouteShort: string;
+  closePreview: string;
+  defaultWalkRouteName: string;
+  defaultCycleRouteName: string;
+  startPointLabel: string;
+  gpxDataHeader: string;
 }
 
 const translations: Record<Language, Translations> = {
@@ -145,6 +156,17 @@ const translations: Record<Language, Translations> = {
     tryAnother: 'Inna trasa',
     reverseLoop: 'Odwróć',
     elevationProfile: 'Profil wysokości',
+
+    renameRoute: 'Zmień nazwę',
+    routeNamePlaceholder: 'Nazwa trasy, np. Poranny spacer',
+    saveName: 'Zapisz',
+    shareRoute: 'Udostępnij GPX',
+    shareRouteShort: 'Udostępnij',
+    closePreview: 'Zamknij podgląd',
+    defaultWalkRouteName: 'Pętla piesza',
+    defaultCycleRouteName: 'Pętla rowerowa',
+    startPointLabel: 'Punkt startu',
+    gpxDataHeader: 'Dane GPX 1.1',
   },
   en: {
     activity: 'Activity',
@@ -212,6 +234,17 @@ const translations: Record<Language, Translations> = {
     tryAnother: 'Try another',
     reverseLoop: 'Reverse',
     elevationProfile: 'Elevation profile',
+
+    renameRoute: 'Rename route',
+    routeNamePlaceholder: 'Route name, e.g. Morning walk',
+    saveName: 'Save',
+    shareRoute: 'Share GPX',
+    shareRouteShort: 'Share',
+    closePreview: 'Close preview',
+    defaultWalkRouteName: 'Walking loop',
+    defaultCycleRouteName: 'Cycling loop',
+    startPointLabel: 'Start point',
+    gpxDataHeader: 'GPX 1.1 data',
   },
 };
 

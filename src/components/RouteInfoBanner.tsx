@@ -4,7 +4,7 @@
  */
 
 import React from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 import { COLORS, SPACING, RADIUS, FONTS } from '../theme';
 import { formatDistance } from '../utils/geo';
 import { Feather } from '@expo/vector-icons';
@@ -16,6 +16,9 @@ interface Props {
   isSaved?: boolean;
   elevationGainM?: number | null;
   elevations?: number[];
+  routeName?: string;
+  onClose?: () => void;
+  onShare?: () => void;
 }
 
 const SPARKLINE_BAR_COUNT = 28;
@@ -40,6 +43,9 @@ export function RouteInfoBanner({
   isSaved = false,
   elevationGainM = null,
   elevations,
+  routeName,
+  onClose,
+  onShare,
 }: Props) {
   const { t } = useI18n();
   const timeStr = formatDuration(durationMin, t);
@@ -56,14 +62,47 @@ export function RouteInfoBanner({
   const elevSpan = maxElev - minElev;
   const barColor = isSaved ? 'rgba(34, 181, 115, 0.75)' : 'rgba(239, 91, 53, 0.75)';
 
+  const showHeader = isSaved || Boolean(routeName) || Boolean(onClose);
+  const headerTitle = routeName?.trim() ? routeName.trim() : t.savedRouteLabel;
+
   return (
     <View style={styles.container}>
-      {isSaved && (
-        <View style={styles.savedPill}>
-          <Feather name="bookmark" size={12} color={COLORS.routeSaved} />
-          <Text style={styles.savedPillText} numberOfLines={1}>
-            {t.savedRouteLabel}
-          </Text>
+      {showHeader && (
+        <View style={styles.headerRow}>
+          <View style={styles.headerTitleWrap}>
+            {isSaved && <View style={styles.savedDot} />}
+            <Text style={styles.headerTitle} numberOfLines={1}>
+              {headerTitle}
+            </Text>
+          </View>
+          {(onShare || onClose) && (
+            <View style={styles.headerActions}>
+              {onShare && (
+                <TouchableOpacity
+                  style={styles.headerIconBtn}
+                  onPress={onShare}
+                  activeOpacity={0.7}
+                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                  accessibilityRole="button"
+                  accessibilityLabel={t.shareRoute}
+                >
+                  <Feather name="share-2" size={14} color={COLORS.textSecondary} />
+                </TouchableOpacity>
+              )}
+              {onClose && (
+                <TouchableOpacity
+                  style={styles.headerIconBtn}
+                  onPress={onClose}
+                  activeOpacity={0.7}
+                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                  accessibilityRole="button"
+                  accessibilityLabel={t.closePreview}
+                >
+                  <Feather name="x" size={15} color={COLORS.textSecondary} />
+                </TouchableOpacity>
+              )}
+            </View>
+          )}
         </View>
       )}
 
@@ -177,21 +216,45 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderColor: COLORS.border,
   },
-  savedPill: {
+  headerRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    alignSelf: 'flex-start',
-    gap: 5,
-    backgroundColor: COLORS.accentSoft,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: RADIUS.pill,
+    justifyContent: 'space-between',
     marginBottom: SPACING.sm,
+    gap: SPACING.sm,
   },
-  savedPillText: {
-    color: COLORS.routeSaved,
-    fontSize: 12,
-    ...FONTS.medium,
+  headerTitleWrap: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  savedDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: COLORS.routeSaved,
+  },
+  headerTitle: {
+    flex: 1,
+    color: COLORS.textPrimary,
+    fontSize: 13,
+    ...FONTS.semibold,
+  },
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  headerIconBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: COLORS.bgSegmentTrack,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   statsRow: {
     flexDirection: 'row',
