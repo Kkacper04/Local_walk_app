@@ -43,8 +43,10 @@ import {
   RoutingError,
 } from '../services/osrm';
 import { snapWaypointsBatch } from '../services/overpass';
+import { type PlaceSearchResult } from '../services/nominatim';
 import { BottomPanel } from '../components/BottomPanel';
 import { DirectionKey, resolveBearing } from '../components/DirectionSelector';
+import { PlaceSearchModal } from '../components/PlaceSearchModal';
 import { COLORS } from '../theme';
 import { useI18n } from '../i18n';
 
@@ -229,6 +231,7 @@ export function WalkMapScreen() {
   const [locationPermissionGranted, setLocationPermissionGranted] = useState(false);
   const [savedRoutes, setSavedRoutes] = useState<SavedRoute[]>([]);
   const [selectedSavedId, setSelectedSavedId] = useState<string | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
 
   const cameraRef = useRef<CameraRef>(null);
   const mapLoadedRef = useRef(false);
@@ -735,6 +738,27 @@ export function WalkMapScreen() {
     setError(null);
   }, []);
 
+  const handleSelectPlace = useCallback((place: PlaceSearchResult) => {
+    userMovedStartRef.current = true;
+    pendingInitialFlyToRef.current = null;
+    setStartPoint(place.coordinate);
+    setRouteCoords([]);
+    setRouteInfo(null);
+    setSelectedSavedId(null);
+    setError(null);
+    setSearchOpen(false);
+
+    try {
+      cameraRef.current?.flyTo({
+        center: toLngLat(place.coordinate),
+        zoom: 14,
+        duration: 750,
+      });
+    } catch (camErr) {
+      console.warn('Place selection camera flyTo failed:', camErr);
+    }
+  }, []);
+
   const displayedSavedRoute = useMemo(() => {
     if (selectedSavedId) {
       const match = savedRoutes.find(r => r.id === selectedSavedId);
@@ -954,10 +978,7 @@ export function WalkMapScreen() {
         style={[
           styles.themeButton,
           floatingSurfaceStyle,
-          {
-            top: topOffset,
-            maxWidth: Math.max(110, windowWidth - 144),
-          },
+          { top: topOffset },
         ]}
         onPress={handleToggleMapTheme}
         activeOpacity={0.8}
@@ -967,15 +988,26 @@ export function WalkMapScreen() {
       >
         <Feather
           name={mapTheme === 'dark' ? 'sun' : 'moon'}
-          size={15}
+          size={19}
           color={floatingIconColor}
         />
-        <Text
-          style={[styles.themeButtonText, { color: floatingIconColor }]}
-          numberOfLines={1}
-        >
-          {themeToggleLabel}
-        </Text>
+      </TouchableOpacity>
+
+      <TouchableOpacity
+        style={[
+          styles.searchButton,
+          floatingSurfaceStyle,
+          { top: topOffset },
+          loading && styles.topButtonDisabled,
+        ]}
+        onPress={() => setSearchOpen(true)}
+        disabled={loading}
+        activeOpacity={0.8}
+        accessibilityRole="button"
+        accessibilityLabel={t.searchPlace}
+        accessibilityState={{ disabled: loading }}
+      >
+        <Feather name="search" size={19} color={floatingIconColor} />
       </TouchableOpacity>
 
       <BottomPanel
@@ -1001,6 +1033,13 @@ export function WalkMapScreen() {
         onClearSavedRoutes={handleClearSavedRoutes}
         onRemoveSavedRoute={handleRemoveSavedRoute}
         onLoadSavedRoute={handleLoadSavedRoute}
+      />
+
+      <PlaceSearchModal
+        visible={searchOpen}
+        near={startPoint}
+        onSelectPlace={handleSelectPlace}
+        onClose={() => setSearchOpen(false)}
       />
     </View>
   );
@@ -1063,18 +1102,20 @@ const styles = StyleSheet.create({
   themeButton: {
     position: 'absolute',
     left: 68,
+    width: 44,
     height: 44,
-    paddingHorizontal: 14,
     borderRadius: 22,
-    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
   },
-  themeButtonText: {
-    fontSize: 13,
-    fontWeight: '600',
-    flexShrink: 1,
+  searchButton: {
+    position: 'absolute',
+    left: 120,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   topButtonDisabled: {
     opacity: 0.5,

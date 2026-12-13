@@ -62,6 +62,15 @@ export interface Translations {
   removeSavedRoute: string;
   toggleOptions: string;
   paramsLockedHint: string;
+
+  searchPlace: string;
+  searchPlaceholder: string;
+  searchMinChars: string;
+  searchNoResults: string;
+  searchError: string;
+  searchRateLimited: string;
+  clearSearch: string;
+  close: string;
 }
 
 const translations: Record<Language, Translations> = {
@@ -117,6 +126,15 @@ const translations: Record<Language, Translations> = {
     removeSavedRoute: 'Usuń zapisaną trasę',
     toggleOptions: 'Opcje trasy',
     paramsLockedHint: 'Zapisz lub odrzuć obecną trasę, aby zmienić parametry',
+
+    searchPlace: 'Szukaj miejsca',
+    searchPlaceholder: 'Szukaj parku, ulicy lub miasta...',
+    searchMinChars: 'Wpisz co najmniej 3 znaki',
+    searchNoResults: 'Nie znaleziono pasujących miejsc',
+    searchError: 'Nie udało się wyszukać miejsca. Spróbuj ponownie.',
+    searchRateLimited: 'Zbyt wiele zapytań wyszukiwania. Odczekaj chwilę.',
+    clearSearch: 'Wyczyść wyszukiwanie',
+    close: 'Zamknij',
   },
   en: {
     activity: 'Activity',
@@ -170,6 +188,15 @@ const translations: Record<Language, Translations> = {
     removeSavedRoute: 'Remove saved route',
     toggleOptions: 'Route options',
     paramsLockedHint: 'Save or discard the current route to edit parameters',
+
+    searchPlace: 'Search place',
+    searchPlaceholder: 'Search park, street or city...',
+    searchMinChars: 'Type at least 3 characters',
+    searchNoResults: 'No matching places found',
+    searchError: 'Could not search places. Please try again.',
+    searchRateLimited: 'Too many search requests. Please wait a moment.',
+    clearSearch: 'Clear search',
+    close: 'Close',
   },
 };
 
