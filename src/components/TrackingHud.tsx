@@ -1,0 +1,362 @@
+import React from 'react';
+import {
+  View,
+  Text,
+  TouchableOpacity,
+  StyleSheet,
+  Alert,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
+import { COLORS, SPACING, RADIUS, FONTS } from '../theme';
+import { useI18n } from '../i18n';
+import { ActivityProfile } from '../services/osrm';
+import { formatDistance } from '../utils/geo';
+import { formatElapsedTime, formatPaceOrSpeed } from '../utils/tracking';
+
+export interface TrackingHudProps {
+  activity: ActivityProfile;
+  paused: boolean;
+  elapsedSeconds: number;
+  coveredMeters: number;
+  remainingMeters: number;
+  progressRatio: number;
+  isOffRoute: boolean;
+  distanceToRouteMeters: number;
+  followUser: boolean;
+  onToggleFollow: () => void;
+  onTogglePause: () => void;
+  onFinish: () => void;
+}
+
+export function TrackingHud({
+  activity,
+  paused,
+  elapsedSeconds,
+  coveredMeters,
+  remainingMeters,
+  progressRatio,
+  isOffRoute,
+  distanceToRouteMeters,
+  followUser,
+  onToggleFollow,
+  onTogglePause,
+  onFinish,
+}: TrackingHudProps) {
+  const { t } = useI18n();
+  const insets = useSafeAreaInsets();
+
+  const clampedProgress = Math.max(0, Math.min(1, Number.isFinite(progressRatio) ? progressRatio : 0));
+  const progressPct = Math.round(clampedProgress * 100);
+  const safeRemaining = Math.max(0, Number.isFinite(remainingMeters) ? remainingMeters : 0);
+  const remainingLabel =
+    safeRemaining < 1000
+      ? `${Math.round(safeRemaining)} m`
+      : formatDistance(safeRemaining / 1000);
+  const paceOrSpeedValue = formatPaceOrSpeed(coveredMeters, elapsedSeconds, activity);
+  const paceOrSpeedLabel = activity === 'bicycle' ? t.speedLabel : t.paceLabel;
+
+  const handleFinishPress = () => {
+    Alert.alert(
+      t.finishConfirmTitle,
+      t.finishConfirmMessage,
+      [
+        { text: t.cancel, style: 'cancel' },
+        { text: t.finishTracking, style: 'destructive', onPress: onFinish },
+      ],
+      { cancelable: true }
+    );
+  };
+
+  return (
+    <View style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, 16) }]}>
+      <View style={styles.headerRow}>
+        <View style={styles.statusPill}>
+          <View
+            style={[
+              styles.statusDot,
+              { backgroundColor: paused ? COLORS.markerWaypoint : COLORS.success },
+            ]}
+          />
+          <MaterialCommunityIcons
+            name={activity === 'bicycle' ? 'bike' : 'walk'}
+            size={14}
+            color={COLORS.textSecondary}
+          />
+          <Text style={styles.statusText}>
+            {paused ? t.trackingPaused : t.trackingLive}
+          </Text>
+        </View>
+
+        <View style={styles.headerRight}>
+          <Text style={styles.progressPct}>{progressPct}%</Text>
+          <TouchableOpacity
+            style={[styles.followBtn, followUser && styles.followBtnActive]}
+            onPress={onToggleFollow}
+            activeOpacity={0.75}
+            hitSlop={{ top: 5, bottom: 5, left: 5, right: 5 }}
+            accessibilityRole="button"
+            accessibilityLabel={t.followCamera}
+            accessibilityState={{ selected: followUser }}
+          >
+            <Feather
+              name="navigation"
+              size={15}
+              color={followUser ? '#FFFFFF' : COLORS.textSecondary}
+            />
+          </TouchableOpacity>
+        </View>
+      </View>
+
+      {isOffRoute && (
+        <View style={styles.offRouteBanner} accessibilityRole="alert">
+          <Feather name="alert-triangle" size={15} color={COLORS.markerWaypoint} />
+          <Text style={styles.offRouteText} numberOfLines={2}>
+            {t.offRouteWarning} ({Math.round(distanceToRouteMeters)} m)
+          </Text>
+        </View>
+      )}
+
+      <View style={styles.progressTrack}>
+        <View
+          style={[
+            styles.progressFill,
+            {
+              width: `${progressPct}%`,
+              backgroundColor: paused ? COLORS.markerWaypoint : COLORS.accent,
+            },
+          ]}
+        />
+      </View>
+
+      <View style={styles.metricsStrip}>
+        <View style={styles.metricCol}>
+          <Text style={styles.metricValue} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>
+            {formatElapsedTime(elapsedSeconds)}
+          </Text>
+          <Text style={styles.metricLabel} numberOfLines={1}>
+            {t.elapsedTime}
+          </Text>
+        </View>
+
+        <View style={styles.metricDivider} />
+
+        <View style={styles.metricCol}>
+          <Text style={styles.metricValue} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>
+            {remainingLabel}
+          </Text>
+          <Text style={styles.metricLabel} numberOfLines={1}>
+            {t.remainingDist}
+          </Text>
+        </View>
+
+        <View style={styles.metricDivider} />
+
+        <View style={styles.metricCol}>
+          <Text style={styles.metricValue} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>
+            {paceOrSpeedValue}
+          </Text>
+          <Text style={styles.metricLabel} numberOfLines={1}>
+            {paceOrSpeedLabel}
+          </Text>
+        </View>
+      </View>
+
+      <View style={styles.actionsRow}>
+        <TouchableOpacity
+          style={styles.pauseBtn}
+          onPress={onTogglePause}
+          activeOpacity={0.75}
+          accessibilityRole="button"
+          accessibilityLabel={paused ? t.resumeTracking : t.pauseTracking}
+        >
+          <Feather name={paused ? 'play' : 'pause'} size={16} color={COLORS.textPrimary} />
+          <Text style={styles.pauseBtnText}>
+            {paused ? t.resumeTracking : t.pauseTracking}
+          </Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={styles.finishBtn}
+          onPress={handleFinishPress}
+          activeOpacity={0.85}
+          accessibilityRole="button"
+          accessibilityLabel={t.finishTracking}
+        >
+          <Feather name="square" size={14} color="#FFFFFF" />
+          <Text style={styles.finishBtnText}>{t.finishTracking}</Text>
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  sheet: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    backgroundColor: COLORS.bgSecondary,
+    borderTopLeftRadius: RADIUS.xl,
+    borderTopRightRadius: RADIUS.xl,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.border,
+    paddingHorizontal: SPACING.lg,
+    paddingTop: SPACING.md,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: -6 },
+    shadowOpacity: 0.38,
+    shadowRadius: 16,
+    elevation: 24,
+  },
+  headerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: SPACING.sm,
+  },
+  statusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: COLORS.bgSegmentTrack,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: RADIUS.pill,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  statusDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  statusText: {
+    color: COLORS.textPrimary,
+    fontSize: 13,
+    ...FONTS.semibold,
+  },
+  headerRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+  },
+  progressPct: {
+    color: COLORS.textSecondary,
+    fontSize: 14,
+    ...FONTS.bold,
+    fontVariant: ['tabular-nums'],
+  },
+  followBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: COLORS.bgSegmentTrack,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  followBtnActive: {
+    backgroundColor: COLORS.accent,
+    borderColor: COLORS.accent,
+  },
+  offRouteBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+    backgroundColor: 'rgba(245, 158, 11, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(245, 158, 11, 0.4)',
+    borderRadius: RADIUS.md,
+    paddingVertical: SPACING.xs + 2,
+    paddingHorizontal: SPACING.md,
+    marginBottom: SPACING.sm,
+  },
+  offRouteText: {
+    flex: 1,
+    color: '#FCD34D',
+    fontSize: 12,
+    ...FONTS.semibold,
+    fontVariant: ['tabular-nums'],
+  },
+  progressTrack: {
+    height: 5,
+    borderRadius: 3,
+    backgroundColor: 'rgba(255, 255, 255, 0.1)',
+    overflow: 'hidden',
+    marginBottom: SPACING.md,
+  },
+  progressFill: {
+    height: '100%',
+    borderRadius: 3,
+  },
+  metricsStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: SPACING.sm,
+    borderTopWidth: 1,
+    borderBottomWidth: 1,
+    borderColor: COLORS.border,
+    marginBottom: SPACING.md,
+  },
+  metricCol: {
+    flex: 1,
+    alignItems: 'center',
+    paddingHorizontal: SPACING.xs,
+  },
+  metricValue: {
+    color: COLORS.textPrimary,
+    fontSize: 18,
+    ...FONTS.bold,
+    fontVariant: ['tabular-nums'],
+  },
+  metricLabel: {
+    color: COLORS.textMuted,
+    fontSize: 11,
+    ...FONTS.regular,
+    marginTop: 2,
+  },
+  metricDivider: {
+    width: 1,
+    height: 30,
+    backgroundColor: COLORS.border,
+  },
+  actionsRow: {
+    flexDirection: 'row',
+    gap: SPACING.sm,
+  },
+  pauseBtn: {
+    flex: 1,
+    height: 50,
+    borderRadius: RADIUS.lg,
+    backgroundColor: COLORS.bgSegmentTrack,
+    borderWidth: 1,
+    borderColor: COLORS.borderStrong,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  pauseBtnText: {
+    color: COLORS.textPrimary,
+    fontSize: 15,
+    ...FONTS.semibold,
+  },
+  finishBtn: {
+    flex: 1,
+    height: 50,
+    borderRadius: RADIUS.lg,
+    backgroundColor: '#C9423B',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  finishBtnText: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    ...FONTS.semibold,
+  },
+});

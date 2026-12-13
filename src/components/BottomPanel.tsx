@@ -70,6 +70,7 @@ export interface BottomPanelProps {
   onTryAnother?: () => void;
   onReverseRoute?: () => void;
   onShareRoute?: () => void;
+  onStartRoute?: () => void;
   savedRoutes: SavedRouteInfo[];
   selectedSavedId?: string | null;
   onClearSavedRoutes: () => void;
@@ -102,6 +103,7 @@ export function BottomPanel({
   onTryAnother,
   onReverseRoute,
   onShareRoute,
+  onStartRoute,
   savedRoutes,
   selectedSavedId = null,
   onClearSavedRoutes,
@@ -590,28 +592,84 @@ export function BottomPanel({
                 )}
               </View>
             )}
-            <View style={styles.routeActions}>
-              <TouchableOpacity
-                style={styles.rejectBtn}
-                onPress={onRejectRoute}
-                activeOpacity={0.75}
-                accessibilityRole="button"
-                accessibilityLabel={t.reject}
-              >
-                <Feather name="x" size={16} color={COLORS.textPrimary} />
-                <Text style={styles.rejectBtnText}>{t.reject}</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={styles.acceptBtn}
-                onPress={onAcceptRoute}
-                activeOpacity={0.8}
-                accessibilityRole="button"
-                accessibilityLabel={t.accept}
-              >
-                <Feather name="check" size={16} color="#FFFFFF" />
-                <Text style={styles.acceptBtnText}>{t.accept}</Text>
-              </TouchableOpacity>
-            </View>
+            {onStartRoute ? (
+              <View style={styles.routeActions}>
+                <TouchableOpacity
+                  style={styles.rejectBtnCompact}
+                  onPress={onRejectRoute}
+                  activeOpacity={0.75}
+                  accessibilityRole="button"
+                  accessibilityLabel={t.reject}
+                >
+                  <Feather name="x" size={15} color={COLORS.textPrimary} />
+                  <Text
+                    style={styles.rejectBtnText}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.8}
+                  >
+                    {t.reject}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.saveOutlineBtn}
+                  onPress={onAcceptRoute}
+                  activeOpacity={0.8}
+                  accessibilityRole="button"
+                  accessibilityLabel={t.accept}
+                >
+                  <Feather name="bookmark" size={15} color={COLORS.accentLight} />
+                  <Text
+                    style={styles.saveOutlineBtnText}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.8}
+                  >
+                    {t.saveName}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.startRouteBtn}
+                  onPress={onStartRoute}
+                  activeOpacity={0.85}
+                  accessibilityRole="button"
+                  accessibilityLabel={t.startRoute}
+                >
+                  <Feather name="play" size={15} color="#FFFFFF" />
+                  <Text
+                    style={styles.acceptBtnText}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.8}
+                  >
+                    {t.startRoute}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            ) : (
+              <View style={styles.routeActions}>
+                <TouchableOpacity
+                  style={styles.rejectBtn}
+                  onPress={onRejectRoute}
+                  activeOpacity={0.75}
+                  accessibilityRole="button"
+                  accessibilityLabel={t.reject}
+                >
+                  <Feather name="x" size={16} color={COLORS.textPrimary} />
+                  <Text style={styles.rejectBtnText}>{t.reject}</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.acceptBtn}
+                  onPress={onAcceptRoute}
+                  activeOpacity={0.8}
+                  accessibilityRole="button"
+                  accessibilityLabel={t.accept}
+                >
+                  <Feather name="check" size={16} color="#FFFFFF" />
+                  <Text style={styles.acceptBtnText}>{t.accept}</Text>
+                </TouchableOpacity>
+              </View>
+            )}
           </View>
         ) : (
           <View>
@@ -628,31 +686,48 @@ export function BottomPanel({
               />
             )}
 
-            <TouchableOpacity
-              style={[styles.generateBtn, loading && styles.generateBtnDisabled]}
-              onPress={onGenerate}
-              disabled={loading}
-              activeOpacity={0.85}
-              accessibilityRole="button"
-              accessibilityLabel={loading ? t.generating : t.generateLoop}
-              accessibilityState={{ disabled: loading, busy: loading }}
-            >
-              {loading ? (
+            {selectedSaved && onStartRoute ? (
+              <TouchableOpacity
+                style={styles.generateBtn}
+                onPress={onStartRoute}
+                activeOpacity={0.85}
+                accessibilityRole="button"
+                accessibilityLabel={t.startRoute}
+              >
                 <View style={styles.ctaContent}>
-                  <ActivityIndicator color="#FFFFFF" size="small" />
-                  <Text style={styles.generateBtnText}>{t.generating}</Text>
+                  <Feather name="play" size={16} color="#FFFFFF" />
+                  <Text style={styles.generateBtnText}>{t.startRoute}</Text>
                 </View>
-              ) : (
-                <View style={styles.ctaContent}>
-                  <Feather name="navigation" size={16} color="#FFFFFF" />
-                  <Text style={styles.generateBtnText}>{t.generateLoop}</Text>
-                </View>
-              )}
-            </TouchableOpacity>
+              </TouchableOpacity>
+            ) : (
+              <>
+                <TouchableOpacity
+                  style={[styles.generateBtn, loading && styles.generateBtnDisabled]}
+                  onPress={onGenerate}
+                  disabled={loading}
+                  activeOpacity={0.85}
+                  accessibilityRole="button"
+                  accessibilityLabel={loading ? t.generating : t.generateLoop}
+                  accessibilityState={{ disabled: loading, busy: loading }}
+                >
+                  {loading ? (
+                    <View style={styles.ctaContent}>
+                      <ActivityIndicator color="#FFFFFF" size="small" />
+                      <Text style={styles.generateBtnText}>{t.generating}</Text>
+                    </View>
+                  ) : (
+                    <View style={styles.ctaContent}>
+                      <Feather name="navigation" size={16} color="#FFFFFF" />
+                      <Text style={styles.generateBtnText}>{t.generateLoop}</Text>
+                    </View>
+                  )}
+                </TouchableOpacity>
 
-            <Text style={styles.hintCaption} numberOfLines={2}>
-              {t.hint}
-            </Text>
+                <Text style={styles.hintCaption} numberOfLines={2}>
+                  {t.hint}
+                </Text>
+              </>
+            )}
           </View>
         )}
       </View>
@@ -1215,6 +1290,48 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.bgSegmentTrack,
     borderWidth: 1,
     borderColor: COLORS.borderStrong,
+  },
+  rejectBtnCompact: {
+    flex: 0.9,
+    height: 52,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    paddingHorizontal: SPACING.xs,
+    borderRadius: RADIUS.lg,
+    backgroundColor: COLORS.bgSegmentTrack,
+    borderWidth: 1,
+    borderColor: COLORS.borderStrong,
+  },
+  saveOutlineBtn: {
+    flex: 0.95,
+    height: 52,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    paddingHorizontal: SPACING.xs,
+    borderRadius: RADIUS.lg,
+    backgroundColor: COLORS.accentSoft,
+    borderWidth: 1,
+    borderColor: COLORS.accent,
+  },
+  saveOutlineBtnText: {
+    color: COLORS.accentLight,
+    fontSize: 14,
+    ...FONTS.semibold,
+  },
+  startRouteBtn: {
+    flex: 1.25,
+    height: 52,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingHorizontal: SPACING.xs,
+    borderRadius: RADIUS.lg,
+    backgroundColor: COLORS.accent,
   },
   rejectBtnText: {
     color: COLORS.textPrimary,

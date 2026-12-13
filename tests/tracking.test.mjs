@@ -1,0 +1,126 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { destinationPoint } from '../src/utils/geo.ts';
+import {
+  buildRouteTrackIndex,
+  computeRouteProgress,
+  splitRouteAtDistance,
+  updateOffRouteState,
+  formatElapsedTime,
+  formatPaceOrSpeed,
+} from '../src/utils/tracking.ts';
+
+const START = { latitude: 52.2297, longitude: 21.0122 };
+
+function buildClosedSquareLoop(sideKm = 1.0) {
+  const a = destinationPoint(START, sideKm, 0);
+  const b = destinationPoint(a, sideKm, 90);
+  const c = destinationPoint(b, sideKm, 180);
+  // Closed back to START
+  return [START, a, b, c, START];
+}
+
+test('buildRouteTrackIndex computes cumulative distances for a closed 4 km square loop', () => {
+  const coords = buildClosedSquareLoop(1.0);
+  const index = buildRouteTrackIndex(coords);
+  assert.equal(index.coordinates.length, 5);
+  assert.equal(index.cumDistMeters[0], 0);
+  assert.ok(
+    Math.abs(index.totalDistMeters - 4000) < 30,
+    `Expected ~4000m loop, got ${index.totalDistMeters}`
+  );
+});
+
+test('computeRouteProgress prevents Start/End loop-closure jump and advances smoothly past 85%', () => {
+  const coords = buildClosedSquareLoop(1.0);
+  const index = buildRouteTrackIndex(coords);
+
+  // User right next to Start/End at the beginning of the walk must match ~0%, NOT 100%
+  const nearStart = destinationPoint(START, 0.015, 30);
+  const startMatch = computeRouteProgress(index, nearStart, 0);
+  assert.ok(
+    startMatch.progressRatio < 0.05,
+    `Expected progress < 5% near start, got ${startMatch.progressRatio}`
+  );
+  assert.ok(startMatch.matchedDistMeters < 100);
+
+  // User mid-loop near top-right corner (~2000m) advances progress
+  const nearMid = destinationPoint(coords[2], 0.01, 45);
+  const midMatch = computeRouteProgress(index, nearMid, startMatch.matchedDistMeters);
+  assert.ok(
+    midMatch.progressRatio > 0.45 && midMatch.progressRatio < 0.55,
+    `Expected ~50% progress, got ${midMatch.progressRatio}`
+  );
+
+  // Past 70% threshold (at ~3500m), tail segments up to 100% unlock
+  const nearFinish = destinationPoint(START, 0.02, 90);
+  const endMatch = computeRouteProgress(index, nearFinish, index.totalDistMeters * 0.85);
+  assert.ok(
+    endMatch.progressRatio > 0.95,
+    `Expected > 95% progress near finish, got ${endMatch.progressRatio}`
+  );
+
+  // Completely off-route (> 120m) preserves lastMatchedDistMeters
+  const farOffRoute = destinationPoint(START, 0.5, 225);
+  const offRouteMatch = computeRouteProgress(index, farOffRoute, 1200);
+  assert.equal(offRouteMatch.matchedDistMeters, 1200);
+  assert.ok(offRouteMatch.distanceToRouteMeters > 120);
+});
+
+test('splitRouteAtDistance splits polyline accurately into completed and remaining segments', () => {
+  const p1 = destinationPoint(START, 1.0, 90);
+  const p2 = destinationPoint(p1, 1.0, 90);
+  const index = buildRouteTrackIndex([START, p1, p2]);
+
+  const atZero = splitRouteAtDistance(index, 0);
+  assert.equal(atZero.completed.length, 0);
+  assert.equal(atZero.remaining.length, 3);
+
+  const atMid = splitRouteAtDistance(index, index.totalDistMeters / 2);
+  assert.equal(atMid.completed.length, 2);
+  assert.equal(atMid.remaining.length, 2);
+
+  const atThreeQuarter = splitRouteAtDistance(index, index.totalDistMeters * 0.75);
+  assert.equal(atThreeQuarter.completed.length, 3);
+  assert.equal(atThreeQuarter.remaining.length, 2);
+
+  const atEnd = splitRouteAtDistance(index, index.totalDistMeters);
+  assert.equal(atEnd.completed.length, 3);
+  assert.equal(atEnd.remaining.length, 0);
+});
+
+test('updateOffRouteState enforces 2-fix > 60m entry and < 45m exit hysteresis', () => {
+  // Single fix > 60m does not trigger off-route yet
+  let state = updateOffRouteState(false, 0, 72);
+  assert.deepEqual(state, { isOffRoute: false, consecutiveFarFixes: 1 });
+
+  // Second consecutive fix > 60m enters off-route
+  state = updateOffRouteState(state.isOffRoute, state.consecutiveFarFixes, 65);
+  assert.deepEqual(state, { isOffRoute: true, consecutiveFarFixes: 2 });
+
+  // Moving into 45..60m hysteresis band keeps off-route active
+  state = updateOffRouteState(state.isOffRoute, state.consecutiveFarFixes, 52);
+  assert.equal(state.isOffRoute, true);
+
+  // Returning within < 45m clears off-route
+  state = updateOffRouteState(state.isOffRoute, state.consecutiveFarFixes, 38);
+  assert.deepEqual(state, { isOffRoute: false, consecutiveFarFixes: 0 });
+});
+
+test('formatElapsedTime and formatPaceOrSpeed format walking/cycling metrics cleanly', () => {
+  assert.equal(formatElapsedTime(0), '00:00');
+  assert.equal(formatElapsedTime(65), '01:05');
+  assert.equal(formatElapsedTime(3665), '1:01:05');
+
+  assert.equal(formatPaceOrSpeed(20, 30, 'foot'), '—');
+  assert.equal(formatPaceOrSpeed(500, 3, 'bicycle'), '—');
+
+  // 1000m in 600s -> 10:00 /km
+  assert.equal(formatPaceOrSpeed(1000, 600, 'foot'), '10:00 /km');
+  // Very slow pace capped at 30:00 /km
+  assert.equal(formatPaceOrSpeed(50, 300, 'foot'), '30:00 /km');
+
+  // 5000m in 900s (0.25h) -> 20.0 km/h
+  assert.equal(formatPaceOrSpeed(5000, 900, 'bicycle'), '20.0 km/h');
+});

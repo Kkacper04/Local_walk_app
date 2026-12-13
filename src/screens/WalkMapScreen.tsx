@@ -14,6 +14,7 @@ import {
   NativeSyntheticEvent,
   TouchableOpacity,
   ActivityIndicator,
+  Alert,
   Share,
   useWindowDimensions,
 } from 'react-native';
@@ -38,6 +39,8 @@ import {
   detectOverlapPercentage,
   computeKmMilestones,
   reverseRouteCoordinates,
+  getDistanceKm,
+  formatDistance,
 } from '../utils/geo';
 import {
   fetchRoutedLoop,
@@ -51,11 +54,21 @@ import {
   type ElevationProfile,
 } from '../services/elevation';
 import { buildShareRouteText } from '../utils/gpx';
+import {
+  buildRouteTrackIndex,
+  computeRouteProgress,
+  splitRouteAtDistance,
+  updateOffRouteState,
+  formatElapsedTime,
+  formatPaceOrSpeed,
+  type RouteTrackIndex,
+} from '../utils/tracking';
 import { snapWaypointsBatch } from '../services/overpass';
 import { type PlaceSearchResult } from '../services/nominatim';
 import { BottomPanel } from '../components/BottomPanel';
 import { DirectionKey, resolveBearing } from '../components/DirectionSelector';
 import { PlaceSearchModal } from '../components/PlaceSearchModal';
+import { TrackingHud } from '../components/TrackingHud';
 import { COLORS } from '../theme';
 import { useI18n } from '../i18n';
 
@@ -287,6 +300,17 @@ export function WalkMapScreen() {
   const [selectedSavedId, setSelectedSavedId] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [elevationProfile, setElevationProfile] = useState<ElevationProfile | null>(null);
+  const [trackingActive, setTrackingActive] = useState(false);
+  const [trackingPaused, setTrackingPaused] = useState(false);
+  const [trackingActivity, setTrackingActivity] = useState<ActivityProfile>('foot');
+  const [trackingElapsedSeconds, setTrackingElapsedSeconds] = useState(0);
+  const [trackingCoveredMeters, setTrackingCoveredMeters] = useState(0);
+  const [trackingMatchedDistMeters, setTrackingMatchedDistMeters] = useState(0);
+  const [trackingRemainingMeters, setTrackingRemainingMeters] = useState(0);
+  const [trackingProgressRatio, setTrackingProgressRatio] = useState(0);
+  const [trackingIsOffRoute, setTrackingIsOffRoute] = useState(false);
+  const [trackingDistanceToRouteMeters, setTrackingDistanceToRouteMeters] = useState(0);
+  const [trackingFollowUser, setTrackingFollowUser] = useState(true);
 
   const cameraRef = useRef<CameraRef>(null);
   const mapLoadedRef = useRef(false);
@@ -298,6 +322,20 @@ export function WalkMapScreen() {
   const elevationAbortRef = useRef<AbortController | null>(null);
   const routeReversedRef = useRef(false);
   const variantSeedRef = useRef(0);
+  const trackIndexRef = useRef<RouteTrackIndex | null>(null);
+  const trackingWatchRef = useRef<Location.LocationSubscription | null>(null);
+  const trackingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const trackingSessionRef = useRef(0);
+  const trackingPausedRef = useRef(false);
+  const trackingFollowRef = useRef(true);
+  const accumulatedMsRef = useRef(0);
+  const resumedAtRef = useRef(0);
+  const lastFixRef = useRef<LatLng | null>(null);
+  const coveredMetersRef = useRef(0);
+  const matchedDistMetersRef = useRef(0);
+  const offRouteRef = useRef(false);
+  const consecutiveFarFixesRef = useRef(0);
+  const trackingActivityRef = useRef<ActivityProfile>('foot');
   const tRef = useRef(t);
   tRef.current = t;
 
@@ -306,6 +344,17 @@ export function WalkMapScreen() {
     elevationAbortRef.current = null;
     setElevationProfile(null);
     routeReversedRef.current = false;
+  }, []);
+
+  const stopTrackingResources = useCallback(() => {
+    if (trackingWatchRef.current) {
+      trackingWatchRef.current.remove();
+      trackingWatchRef.current = null;
+    }
+    if (trackingTimerRef.current) {
+      clearInterval(trackingTimerRef.current);
+      trackingTimerRef.current = null;
+    }
   }, []);
 
   const fitBoundsToCoords = useCallback((coords: LatLng[]) => {
@@ -456,8 +505,9 @@ export function WalkMapScreen() {
     return () => {
       generateAbortRef.current?.abort();
       elevationAbortRef.current?.abort();
+      stopTrackingResources();
     };
-  }, []);
+  }, [stopTrackingResources]);
 
   const handleToggleMapTheme = useCallback(() => {
     const next: MapTheme = mapTheme === 'dark' ? 'light' : 'dark';
@@ -486,7 +536,7 @@ export function WalkMapScreen() {
 
   const handleLongPress = useCallback(
     (event: NativeSyntheticEvent<PressEvent>) => {
-      if (loading) return;
+      if (loading || trackingActive) return;
       const { lngLat } = event.nativeEvent;
       if (!Array.isArray(lngLat) || lngLat.length < 2) return;
 
@@ -500,7 +550,7 @@ export function WalkMapScreen() {
       clearElevation();
       setError(null);
     },
-    [loading, clearElevation]
+    [loading, trackingActive, clearElevation]
   );
 
   const handleGenerate = useCallback(async () => {
@@ -973,6 +1023,223 @@ export function WalkMapScreen() {
     }
   }, [routeCoords, routeInfo, activity, elevationProfile, selectedSavedRoute, t]);
 
+  const handleStartRoute = useCallback(async () => {
+    if (loading || trackingActive) return;
+
+    let coords: LatLng[] = [];
+    let trackAct: ActivityProfile = activity;
+
+    if (routeCoords.length >= 2) {
+      coords = routeCoords;
+      trackAct = activity;
+    } else if (selectedSavedRoute && selectedSavedRoute.coordinates.length >= 2) {
+      coords = selectedSavedRoute.coordinates;
+      trackAct = selectedSavedRoute.activity ?? activity;
+    } else {
+      return;
+    }
+
+    try {
+      const servicesEnabled = await Location.hasServicesEnabledAsync();
+      if (!servicesEnabled) {
+        setError(t.locationDisabled);
+        return;
+      }
+
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status !== 'granted') {
+        setLocationPermissionGranted(false);
+        setError(t.noLocationPermissionShort);
+        return;
+      }
+      setLocationPermissionGranted(true);
+    } catch {
+      setError(t.locationFailed);
+      return;
+    }
+
+    const sessionId = ++trackingSessionRef.current;
+    const index = buildRouteTrackIndex(coords);
+
+    trackIndexRef.current = index;
+    trackingActivityRef.current = trackAct;
+    trackingPausedRef.current = false;
+    trackingFollowRef.current = true;
+    accumulatedMsRef.current = 0;
+    resumedAtRef.current = Date.now();
+    lastFixRef.current = null;
+    coveredMetersRef.current = 0;
+    matchedDistMetersRef.current = 0;
+    offRouteRef.current = false;
+    consecutiveFarFixesRef.current = 0;
+
+    setError(null);
+    setTrackingActivity(trackAct);
+    setTrackingPaused(false);
+    setTrackingFollowUser(true);
+    setTrackingElapsedSeconds(0);
+    setTrackingCoveredMeters(0);
+    setTrackingMatchedDistMeters(0);
+    setTrackingRemainingMeters(index.totalDistMeters);
+    setTrackingProgressRatio(0);
+    setTrackingIsOffRoute(false);
+    setTrackingDistanceToRouteMeters(0);
+    setTrackingActive(true);
+
+    stopTrackingResources();
+    trackingTimerRef.current = setInterval(() => {
+      const totalMs =
+        accumulatedMsRef.current +
+        (trackingPausedRef.current ? 0 : Date.now() - resumedAtRef.current);
+      setTrackingElapsedSeconds(Math.floor(totalMs / 1000));
+    }, 1000);
+
+    try {
+      const subscription = await Location.watchPositionAsync(
+        {
+          accuracy: Location.Accuracy.BestForNavigation,
+          timeInterval: 2000,
+          distanceInterval: 5,
+        },
+        loc => {
+          if (trackingSessionRef.current !== sessionId || trackingPausedRef.current) {
+            return;
+          }
+          const accuracy = loc.coords.accuracy;
+          if (accuracy != null && accuracy > 40) {
+            return;
+          }
+
+          const currentFix: LatLng = {
+            latitude: loc.coords.latitude,
+            longitude: loc.coords.longitude,
+          };
+
+          if (lastFixRef.current) {
+            const stepMeters = getDistanceKm(lastFixRef.current, currentFix) * 1000;
+            if (stepMeters <= 120) {
+              coveredMetersRef.current += stepMeters;
+              setTrackingCoveredMeters(coveredMetersRef.current);
+            }
+          }
+          lastFixRef.current = currentFix;
+
+          const activeIndex = trackIndexRef.current;
+          if (activeIndex) {
+            const progress = computeRouteProgress(
+              activeIndex,
+              currentFix,
+              matchedDistMetersRef.current
+            );
+            matchedDistMetersRef.current = progress.matchedDistMeters;
+            setTrackingMatchedDistMeters(progress.matchedDistMeters);
+            setTrackingRemainingMeters(progress.remainingMeters);
+            setTrackingProgressRatio(progress.progressRatio);
+            setTrackingDistanceToRouteMeters(progress.distanceToRouteMeters);
+
+            const offRouteNext = updateOffRouteState(
+              offRouteRef.current,
+              consecutiveFarFixesRef.current,
+              progress.distanceToRouteMeters
+            );
+            offRouteRef.current = offRouteNext.isOffRoute;
+            consecutiveFarFixesRef.current = offRouteNext.consecutiveFarFixes;
+            setTrackingIsOffRoute(offRouteNext.isOffRoute);
+          }
+
+          if (trackingFollowRef.current && cameraRef.current) {
+            try {
+              cameraRef.current.flyTo({
+                center: toLngLat(currentFix),
+                zoom: 16,
+                duration: 500,
+              });
+            } catch {
+              // Ignore transient camera errors during tracking
+            }
+          }
+        }
+      );
+
+      if (trackingSessionRef.current !== sessionId || !trackIndexRef.current) {
+        subscription.remove();
+        return;
+      }
+      trackingWatchRef.current = subscription;
+    } catch (err) {
+      console.warn('Tracking watchPositionAsync failed:', err);
+      if (trackingSessionRef.current === sessionId) {
+        stopTrackingResources();
+        trackIndexRef.current = null;
+        setTrackingActive(false);
+        setError(t.locationFailed);
+      }
+    }
+  }, [loading, trackingActive, activity, routeCoords, selectedSavedRoute, stopTrackingResources, t]);
+
+  const handleTogglePause = useCallback(() => {
+    if (!trackingActive) return;
+    if (trackingPausedRef.current) {
+      resumedAtRef.current = Date.now();
+      trackingPausedRef.current = false;
+      setTrackingPaused(false);
+    } else {
+      accumulatedMsRef.current += Date.now() - resumedAtRef.current;
+      trackingPausedRef.current = true;
+      setTrackingPaused(true);
+    }
+  }, [trackingActive]);
+
+  const handleToggleFollow = useCallback(() => {
+    setTrackingFollowUser(prev => {
+      const next = !prev;
+      trackingFollowRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const handleFinishTracking = useCallback(() => {
+    if (!trackingActive) return;
+    const finalMs =
+      accumulatedMsRef.current +
+      (trackingPausedRef.current ? 0 : Date.now() - resumedAtRef.current);
+    const finalSeconds = Math.max(0, Math.floor(finalMs / 1000));
+    const finalCoveredMeters = coveredMetersRef.current;
+    const finalActivity = trackingActivityRef.current;
+
+    trackingSessionRef.current += 1;
+    stopTrackingResources();
+    trackIndexRef.current = null;
+    setTrackingActive(false);
+    setTrackingPaused(false);
+    setTrackingMatchedDistMeters(0);
+
+    const coveredStr =
+      finalCoveredMeters < 1000
+        ? `${Math.round(finalCoveredMeters)} m`
+        : formatDistance(finalCoveredMeters / 1000);
+    const elapsedStr = formatElapsedTime(finalSeconds);
+    const paceStr = formatPaceOrSpeed(finalCoveredMeters, finalSeconds, finalActivity);
+    const paceLabel = finalActivity === 'bicycle' ? t.speedLabel : t.paceLabel;
+
+    Alert.alert(
+      t.activitySummaryTitle,
+      `${t.coveredDist}: ${coveredStr}\n${t.elapsedTime}: ${elapsedStr}\n${paceLabel}: ${paceStr}`,
+      [{ text: t.done }]
+    );
+  }, [trackingActive, stopTrackingResources, t]);
+
+  const completedTrailGeoJSON = useMemo(() => {
+    if (!trackingActive || trackingMatchedDistMeters <= 0 || !trackIndexRef.current) {
+      return null;
+    }
+    const { completed } = splitRouteAtDistance(
+      trackIndexRef.current,
+      trackingMatchedDistMeters
+    );
+    return completed.length >= 2 ? toGeoJSONLine(completed) : null;
+  }, [trackingActive, trackingMatchedDistMeters]);
+
   const savedRouteGeoJSON = useMemo(
     () =>
       displayedSavedRoute && displayedSavedRoute.coordinates.length > 0
@@ -1019,7 +1286,8 @@ export function WalkMapScreen() {
     : styles.floatingSurfaceDark;
 
   const topOffset = Math.max(insets.top, 12) + 8;
-  const locateDisabled = loading || locationLoading;
+  const locateDisabled = loading || locationLoading || trackingActive;
+  const searchDisabled = loading || trackingActive;
   const themeToggleLabel = mapTheme === 'dark' ? t.lightMap : t.darkMap;
 
   return (
@@ -1124,6 +1392,35 @@ export function WalkMapScreen() {
               paint={{
                 'line-color': COLORS.route,
                 'line-width': 4,
+              }}
+              layout={{
+                'line-cap': 'round',
+                'line-join': 'round',
+              }}
+            />
+          </GeoJSONSource>
+        )}
+
+        {completedTrailGeoJSON && (
+          <GeoJSONSource id="completed-trail-source" data={completedTrailGeoJSON}>
+            <Layer
+              id="completed-trail-casing"
+              type="line"
+              paint={{
+                'line-color': routeCasingColor,
+                'line-width': 8,
+              }}
+              layout={{
+                'line-cap': 'round',
+                'line-join': 'round',
+              }}
+            />
+            <Layer
+              id="completed-trail-inner"
+              type="line"
+              paint={{
+                'line-color': COLORS.accentLight,
+                'line-width': 4.5,
               }}
               layout={{
                 'line-cap': 'round',
@@ -1254,55 +1551,73 @@ export function WalkMapScreen() {
           styles.searchButton,
           floatingSurfaceStyle,
           { top: topOffset },
-          loading && styles.topButtonDisabled,
+          searchDisabled && styles.topButtonDisabled,
         ]}
         onPress={() => setSearchOpen(true)}
-        disabled={loading}
+        disabled={searchDisabled}
         activeOpacity={0.8}
         accessibilityRole="button"
         accessibilityLabel={t.searchPlace}
-        accessibilityState={{ disabled: loading }}
+        accessibilityState={{ disabled: searchDisabled }}
       >
         <Feather name="search" size={19} color={floatingIconColor} />
       </TouchableOpacity>
 
-      <BottomPanel
-        distance={distance}
-        onDistanceChange={setDistance}
-        direction={direction}
-        onDirectionChange={setDirection}
-        activity={activity}
-        onActivityChange={setActivity}
-        preferGreen={preferGreen}
-        onPreferGreenChange={setPreferGreen}
-        onGenerate={handleGenerate}
-        loading={loading}
-        error={error}
-        onDismissError={handleDismissError}
-        routeDistance={routeInfo?.distanceKm ?? null}
-        routeDuration={routeInfo?.durationMin ?? null}
-        elevationGainM={
-          routeInfo
-            ? (elevationProfile?.gainMeters ?? null)
-            : (selectedSavedRoute?.elevationGainM ?? null)
-        }
-        elevations={
-          routeInfo ? elevationProfile?.elevations : selectedSavedRoute?.elevations
-        }
-        hasActiveRoute={routeCoords.length > 0}
-        onAcceptRoute={handleAcceptRoute}
-        onRejectRoute={handleRejectRoute}
-        onTryAnother={handleTryAnother}
-        onReverseRoute={handleReverseRoute}
-        onShareRoute={handleShareRoute}
-        savedRoutes={savedRoutesInfo}
-        selectedSavedId={selectedSavedId}
-        onClearSavedRoutes={handleClearSavedRoutes}
-        onRemoveSavedRoute={handleRemoveSavedRoute}
-        onLoadSavedRoute={handleLoadSavedRoute}
-        onRenameSavedRoute={handleRenameSavedRoute}
-        onCloseSavedRoute={handleCloseSavedRoute}
-      />
+      {trackingActive ? (
+        <TrackingHud
+          activity={trackingActivity}
+          paused={trackingPaused}
+          elapsedSeconds={trackingElapsedSeconds}
+          coveredMeters={trackingCoveredMeters}
+          remainingMeters={trackingRemainingMeters}
+          progressRatio={trackingProgressRatio}
+          isOffRoute={trackingIsOffRoute}
+          distanceToRouteMeters={trackingDistanceToRouteMeters}
+          followUser={trackingFollowUser}
+          onToggleFollow={handleToggleFollow}
+          onTogglePause={handleTogglePause}
+          onFinish={handleFinishTracking}
+        />
+      ) : (
+        <BottomPanel
+          distance={distance}
+          onDistanceChange={setDistance}
+          direction={direction}
+          onDirectionChange={setDirection}
+          activity={activity}
+          onActivityChange={setActivity}
+          preferGreen={preferGreen}
+          onPreferGreenChange={setPreferGreen}
+          onGenerate={handleGenerate}
+          loading={loading}
+          error={error}
+          onDismissError={handleDismissError}
+          routeDistance={routeInfo?.distanceKm ?? null}
+          routeDuration={routeInfo?.durationMin ?? null}
+          elevationGainM={
+            routeInfo
+              ? (elevationProfile?.gainMeters ?? null)
+              : (selectedSavedRoute?.elevationGainM ?? null)
+          }
+          elevations={
+            routeInfo ? elevationProfile?.elevations : selectedSavedRoute?.elevations
+          }
+          hasActiveRoute={routeCoords.length > 0}
+          onAcceptRoute={handleAcceptRoute}
+          onRejectRoute={handleRejectRoute}
+          onTryAnother={handleTryAnother}
+          onReverseRoute={handleReverseRoute}
+          onShareRoute={handleShareRoute}
+          onStartRoute={handleStartRoute}
+          savedRoutes={savedRoutesInfo}
+          selectedSavedId={selectedSavedId}
+          onClearSavedRoutes={handleClearSavedRoutes}
+          onRemoveSavedRoute={handleRemoveSavedRoute}
+          onLoadSavedRoute={handleLoadSavedRoute}
+          onRenameSavedRoute={handleRenameSavedRoute}
+          onCloseSavedRoute={handleCloseSavedRoute}
+        />
+      )}
 
       <PlaceSearchModal
         visible={searchOpen}

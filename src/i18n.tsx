@@ -87,6 +87,24 @@ export interface Translations {
   defaultCycleRouteName: string;
   startPointLabel: string;
   gpxDataHeader: string;
+
+  startRoute: string;
+  trackingLive: string;
+  trackingPaused: string;
+  elapsedTime: string;
+  remainingDist: string;
+  paceLabel: string;
+  speedLabel: string;
+  offRouteWarning: string;
+  pauseTracking: string;
+  resumeTracking: string;
+  finishTracking: string;
+  finishConfirmTitle: string;
+  finishConfirmMessage: string;
+  activitySummaryTitle: string;
+  coveredDist: string;
+  followCamera: string;
+  done: string;
 }
 
 const translations: Record<Language, Translations> = {
@@ -167,6 +185,24 @@ const translations: Record<Language, Translations> = {
     defaultCycleRouteName: 'Pętla rowerowa',
     startPointLabel: 'Punkt startu',
     gpxDataHeader: 'Dane GPX 1.1',
+
+    startRoute: 'Rozpocznij',
+    trackingLive: 'Aktywna trasa',
+    trackingPaused: 'Wstrzymano',
+    elapsedTime: 'Czas',
+    remainingDist: 'Pozostało',
+    paceLabel: 'Tempo',
+    speedLabel: 'Prędkość',
+    offRouteWarning: 'Zboczyłeś z trasy — wróć na szlak',
+    pauseTracking: 'Pauza',
+    resumeTracking: 'Wznów',
+    finishTracking: 'Zakończ',
+    finishConfirmTitle: 'Zakończyć aktywność?',
+    finishConfirmMessage: 'Zakończyć śledzenie bieżącej trasy?',
+    activitySummaryTitle: 'Trasa zakończona',
+    coveredDist: 'Przebyto',
+    followCamera: 'Śledź pozycję',
+    done: 'Gotowe',
   },
   en: {
     activity: 'Activity',
@@ -245,6 +281,24 @@ const translations: Record<Language, Translations> = {
     defaultCycleRouteName: 'Cycling loop',
     startPointLabel: 'Start point',
     gpxDataHeader: 'GPX 1.1 data',
+
+    startRoute: 'Start',
+    trackingLive: 'Live',
+    trackingPaused: 'Paused',
+    elapsedTime: 'Elapsed',
+    remainingDist: 'Remaining',
+    paceLabel: 'Pace',
+    speedLabel: 'Speed',
+    offRouteWarning: 'Off route — return to the trail',
+    pauseTracking: 'Pause',
+    resumeTracking: 'Resume',
+    finishTracking: 'Finish',
+    finishConfirmTitle: 'Finish activity?',
+    finishConfirmMessage: 'Stop tracking your current route?',
+    activitySummaryTitle: 'Activity finished',
+    coveredDist: 'Covered',
+    followCamera: 'Follow location',
+    done: 'Done',
   },
 };
 
