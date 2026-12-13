@@ -367,3 +367,55 @@ export function computeKmMilestones(
 export function reverseRouteCoordinates(coordinates: LatLng[]): LatLng[] {
   return [...coordinates].reverse();
 }
+
+/**
+ * Generates 0, 1, or 2 gentle lateral arc waypoints perpendicular to the `from -> to`
+ * chord when `targetDistanceKm` exceeds the expected direct street distance (`directKm * 1.25`).
+ */
+export function generateReturnWalkWaypoints(
+  from: LatLng,
+  to: LatLng,
+  targetDistanceKm: number,
+  sideSign: 1 | -1 = 1
+): LatLng[] {
+  const directKm = getDistanceKm(from, to);
+  if (!Number.isFinite(targetDistanceKm) || directKm < 0.05) {
+    return [];
+  }
+
+  if (targetDistanceKm <= directKm * 1.25) {
+    return [];
+  }
+
+  const desiredStraightKm = targetDistanceKm / 1.25;
+  const chordBearing = calculateBearing(from, to);
+  const perpBearing = (chordBearing + sideSign * 90 + 360) % 360;
+
+  if (targetDistanceKm <= directKm * 1.75) {
+    const halfChord = directKm / 2;
+    const halfTarget = desiredStraightKm / 2;
+    const hKm = clamp(
+      Math.sqrt(Math.max(0, halfTarget * halfTarget - halfChord * halfChord)),
+      0.08,
+      desiredStraightKm * 0.45
+    );
+    const midChord = destinationPoint(from, halfChord, chordBearing);
+    return [destinationPoint(midChord, hKm, perpBearing)];
+  }
+
+  const thirdChord = directKm / 3;
+  const legTarget = Math.max(thirdChord, (desiredStraightKm - thirdChord) / 2);
+  const hKm = clamp(
+    Math.sqrt(Math.max(0, legTarget * legTarget - thirdChord * thirdChord)),
+    0.1,
+    desiredStraightKm * 0.4
+  );
+
+  const p1Base = destinationPoint(from, thirdChord, chordBearing);
+  const p2Base = destinationPoint(from, thirdChord * 2, chordBearing);
+
+  return [
+    destinationPoint(p1Base, hKm, perpBearing),
+    destinationPoint(p2Base, hKm, perpBearing),
+  ];
+}

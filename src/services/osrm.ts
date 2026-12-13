@@ -85,9 +85,8 @@ function isTransientRetryableError(error: unknown): boolean {
   );
 }
 
-async function fetchRoutedLoopOnce(
-  start: LatLng,
-  waypoints: LatLng[],
+async function fetchRoutedWaypointsOnce(
+  orderedPoints: LatLng[],
   profile: ActivityProfile,
   bearings?: string,
   externalSignal?: AbortSignal
@@ -96,11 +95,9 @@ async function fetchRoutedLoopOnce(
     throw createAbortError();
   }
 
-  const coords = [
-    `${start.longitude},${start.latitude}`,
-    ...waypoints.map((wp) => `${wp.longitude},${wp.latitude}`),
-    `${start.longitude},${start.latitude}`,
-  ].join(';');
+  const coords = orderedPoints
+    .map((pt) => `${pt.longitude},${pt.latitude}`)
+    .join(';');
 
   const base = profile === 'foot' ? FOOT_ROUTER_BASE : BIKE_ROUTER_BASE;
   let url = `${base}/${coords}?overview=full&geometries=geojson&steps=false&continue_straight=true`;
@@ -253,15 +250,8 @@ async function fetchRoutedLoopOnce(
   }
 }
 
-/**
- * Fetches a closed loop route from OSRM: Start -> ...waypoints -> Start.
- * Retries without `bearings` only when OSRM explicitly returns a non-Ok code.
- * Performs 1 automatic retry after 400ms on TIMEOUT or HTTP 502/503/504 unless cancelled via `signal`.
- * Throws typed `RoutingError` instances (or `AbortError` when cancelled by caller `signal`).
- */
-export async function fetchRoutedLoop(
-  start: LatLng,
-  waypoints: LatLng[],
+async function fetchRoutedWaypoints(
+  orderedPoints: LatLng[],
   profile: ActivityProfile = 'foot',
   bearings?: string,
   signal?: AbortSignal
@@ -272,9 +262,8 @@ export async function fetchRoutedLoop(
 
   while (true) {
     try {
-      const outcome = await fetchRoutedLoopOnce(
-        start,
-        waypoints,
+      const outcome = await fetchRoutedWaypointsOnce(
+        orderedPoints,
         profile,
         currentBearings,
         signal
@@ -303,6 +292,41 @@ export async function fetchRoutedLoop(
       throw error;
     }
   }
+}
+
+/**
+ * Fetches a closed loop route from OSRM: Start -> ...waypoints -> Start.
+ * Retries without `bearings` only when OSRM explicitly returns a non-Ok code.
+ * Performs 1 automatic retry after 400ms on TIMEOUT or HTTP 502/503/504 unless cancelled via `signal`.
+ * Throws typed `RoutingError` instances (or `AbortError` when cancelled by caller `signal`).
+ */
+export async function fetchRoutedLoop(
+  start: LatLng,
+  waypoints: LatLng[],
+  profile: ActivityProfile = 'foot',
+  bearings?: string,
+  signal?: AbortSignal
+): Promise<RouteResult> {
+  return fetchRoutedWaypoints([start, ...waypoints, start], profile, bearings, signal);
+}
+
+/**
+ * Fetches a point-to-point route from OSRM: Start -> ...viaWaypoints -> End.
+ * Uses the same timeout, retry, and typed RoutingError semantics as `fetchRoutedLoop`.
+ */
+export async function fetchRoutedPath(
+  start: LatLng,
+  end: LatLng,
+  viaWaypoints: LatLng[] = [],
+  profile: ActivityProfile = 'foot',
+  signal?: AbortSignal
+): Promise<RouteResult> {
+  return fetchRoutedWaypoints(
+    [start, ...viaWaypoints, end],
+    profile,
+    undefined,
+    signal
+  );
 }
 
 /**
