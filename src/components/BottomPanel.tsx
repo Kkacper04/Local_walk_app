@@ -28,6 +28,7 @@ export interface SavedRouteInfo {
   id: string;
   distanceKm: number;
   durationMin: number;
+  elevationGainM?: number | null;
 }
 
 export interface BottomPanelProps {
@@ -45,9 +46,13 @@ export interface BottomPanelProps {
   onDismissError?: () => void;
   routeDistance: number | null;
   routeDuration: number | null;
+  elevationGainM?: number | null;
+  elevations?: number[];
   hasActiveRoute: boolean;
   onAcceptRoute: () => void;
   onRejectRoute: () => void;
+  onTryAnother?: () => void;
+  onReverseRoute?: () => void;
   savedRoutes: SavedRouteInfo[];
   selectedSavedId?: string | null;
   onClearSavedRoutes: () => void;
@@ -70,9 +75,13 @@ export function BottomPanel({
   onDismissError,
   routeDistance,
   routeDuration,
+  elevationGainM = null,
+  elevations,
   hasActiveRoute,
   onAcceptRoute,
   onRejectRoute,
+  onTryAnother,
+  onReverseRoute,
   savedRoutes,
   selectedSavedId = null,
   onClearSavedRoutes,
@@ -435,7 +444,46 @@ export function BottomPanel({
 
         {hasActiveRoute && routeDistance !== null && routeDuration !== null ? (
           <View>
-            <RouteInfoBanner distanceKm={routeDistance} durationMin={routeDuration} />
+            <RouteInfoBanner
+              distanceKm={routeDistance}
+              durationMin={routeDuration}
+              elevationGainM={elevationGainM}
+              elevations={elevations}
+            />
+            {!loading && (onTryAnother || onReverseRoute) && (
+              <View style={styles.secondaryActions}>
+                {onTryAnother && (
+                  <TouchableOpacity
+                    style={styles.secondaryActionBtn}
+                    onPress={onTryAnother}
+                    activeOpacity={0.75}
+                    hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
+                    accessibilityRole="button"
+                    accessibilityLabel={t.tryAnother}
+                  >
+                    <Feather name="refresh-cw" size={14} color={COLORS.textSecondary} />
+                    <Text style={styles.secondaryActionText} numberOfLines={1}>
+                      {t.tryAnother}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+                {onReverseRoute && (
+                  <TouchableOpacity
+                    style={styles.secondaryActionBtn}
+                    onPress={onReverseRoute}
+                    activeOpacity={0.75}
+                    hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
+                    accessibilityRole="button"
+                    accessibilityLabel={t.reverseLoop}
+                  >
+                    <Feather name="repeat" size={14} color={COLORS.textSecondary} />
+                    <Text style={styles.secondaryActionText} numberOfLines={1}>
+                      {t.reverseLoop}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            )}
             <View style={styles.routeActions}>
               <TouchableOpacity
                 style={styles.rejectBtn}
@@ -465,6 +513,8 @@ export function BottomPanel({
               <RouteInfoBanner
                 distanceKm={selectedSaved.distanceKm}
                 durationMin={selectedSaved.durationMin}
+                elevationGainM={selectedSaved.elevationGainM ?? elevationGainM}
+                elevations={elevations}
                 isSaved
               />
             )}
@@ -890,6 +940,30 @@ const styles = StyleSheet.create({
   quickChipTextActive: {
     color: COLORS.accentLight,
     ...FONTS.semibold,
+  },
+
+  secondaryActions: {
+    flexDirection: 'row',
+    gap: SPACING.sm,
+    marginBottom: SPACING.sm,
+  },
+  secondaryActionBtn: {
+    flex: 1,
+    height: 38,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingHorizontal: SPACING.sm,
+    borderRadius: RADIUS.pill,
+    backgroundColor: COLORS.bgSegmentTrack,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  secondaryActionText: {
+    color: COLORS.textSecondary,
+    fontSize: 13,
+    ...FONTS.medium,
   },
 
   routeActions: {

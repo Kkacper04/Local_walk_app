@@ -71,6 +71,11 @@ export interface Translations {
   searchRateLimited: string;
   clearSearch: string;
   close: string;
+
+  elevationGain: string;
+  tryAnother: string;
+  reverseLoop: string;
+  elevationProfile: string;
 }
 
 const translations: Record<Language, Translations> = {
@@ -135,6 +140,11 @@ const translations: Record<Language, Translations> = {
     searchRateLimited: 'Zbyt wiele zapytań wyszukiwania. Odczekaj chwilę.',
     clearSearch: 'Wyczyść wyszukiwanie',
     close: 'Zamknij',
+
+    elevationGain: 'Przewyższenie',
+    tryAnother: 'Inna trasa',
+    reverseLoop: 'Odwróć',
+    elevationProfile: 'Profil wysokości',
   },
   en: {
     activity: 'Activity',
@@ -197,6 +207,11 @@ const translations: Record<Language, Translations> = {
     searchRateLimited: 'Too many search requests. Please wait a moment.',
     clearSearch: 'Clear search',
     close: 'Close',
+
+    elevationGain: 'Elev. gain',
+    tryAnother: 'Try another',
+    reverseLoop: 'Reverse',
+    elevationProfile: 'Elevation profile',
   },
 };
 

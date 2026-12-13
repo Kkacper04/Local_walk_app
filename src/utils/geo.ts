@@ -300,3 +300,70 @@ export function detectOverlapPercentage(
 
   return totalCompared > 0 ? overlappingPoints / totalCompared : 0;
 }
+
+export interface KmMilestone {
+  km: number;
+  label: string;
+  coordinate: LatLng;
+}
+
+/**
+ * Computes interpolated kilometer milestone markers along a route polyline.
+ * Skips any milestone within 0.15 km (150m) of the route end so it does not
+ * collide with the Start/Finish marker.
+ */
+export function computeKmMilestones(
+  coordinates: LatLng[],
+  stepKm: number = 1
+): KmMilestone[] {
+  if (
+    !Array.isArray(coordinates) ||
+    coordinates.length < 2 ||
+    !Number.isFinite(stepKm) ||
+    stepKm <= 0
+  ) {
+    return [];
+  }
+
+  const rawMilestones: KmMilestone[] = [];
+  let cumDistKm = 0;
+  let nextIndex = 1;
+  let nextTargetKm = stepKm;
+
+  for (let i = 0; i < coordinates.length - 1; i++) {
+    const p1 = coordinates[i];
+    const p2 = coordinates[i + 1];
+    const segLenKm = getDistanceKm(p1, p2);
+    if (segLenKm <= 0) {
+      continue;
+    }
+
+    const segEndKm = cumDistKm + segLenKm;
+    while (nextTargetKm <= segEndKm + 1e-9) {
+      const t = clamp((nextTargetKm - cumDistKm) / segLenKm, 0, 1);
+      const kmValue = Math.round(nextIndex * stepKm * 1000) / 1000;
+      rawMilestones.push({
+        km: kmValue,
+        label: `${kmValue} km`,
+        coordinate: {
+          latitude: p1.latitude + (p2.latitude - p1.latitude) * t,
+          longitude: p1.longitude + (p2.longitude - p1.longitude) * t,
+        },
+      });
+      nextIndex++;
+      nextTargetKm = nextIndex * stepKm;
+    }
+
+    cumDistKm = segEndKm;
+  }
+
+  const END_EXCLUSION_KM = 0.15;
+  return rawMilestones.filter((m) => cumDistKm - m.km >= END_EXCLUSION_KM);
+}
+
+/**
+ * Returns a reversed copy of route coordinates without mutating the input array.
+ */
+export function reverseRouteCoordinates(coordinates: LatLng[]): LatLng[] {
+  return [...coordinates].reverse();
+}

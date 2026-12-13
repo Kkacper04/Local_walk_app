@@ -35,6 +35,8 @@ import {
   LatLng,
   generateLoopWaypoints,
   detectOverlapPercentage,
+  computeKmMilestones,
+  reverseRouteCoordinates,
 } from '../utils/geo';
 import {
   fetchRoutedLoop,
@@ -42,6 +44,11 @@ import {
   ActivityProfile,
   RoutingError,
 } from '../services/osrm';
+import {
+  fetchElevationProfile,
+  reverseElevationProfile,
+  type ElevationProfile,
+} from '../services/elevation';
 import { snapWaypointsBatch } from '../services/overpass';
 import { type PlaceSearchResult } from '../services/nominatim';
 import { BottomPanel } from '../components/BottomPanel';
@@ -232,6 +239,7 @@ export function WalkMapScreen() {
   const [savedRoutes, setSavedRoutes] = useState<SavedRoute[]>([]);
   const [selectedSavedId, setSelectedSavedId] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [elevationProfile, setElevationProfile] = useState<ElevationProfile | null>(null);
 
   const cameraRef = useRef<CameraRef>(null);
   const mapLoadedRef = useRef(false);
@@ -240,8 +248,18 @@ export function WalkMapScreen() {
   const storageLoadedRef = useRef(false);
   const generateSeqRef = useRef(0);
   const generateAbortRef = useRef<AbortController | null>(null);
+  const elevationAbortRef = useRef<AbortController | null>(null);
+  const routeReversedRef = useRef(false);
+  const variantSeedRef = useRef(0);
   const tRef = useRef(t);
   tRef.current = t;
+
+  const clearElevation = useCallback(() => {
+    elevationAbortRef.current?.abort();
+    elevationAbortRef.current = null;
+    setElevationProfile(null);
+    routeReversedRef.current = false;
+  }, []);
 
   const fitBoundsToCoords = useCallback((coords: LatLng[]) => {
     if (!cameraRef.current || coords.length === 0) return;
@@ -384,8 +402,13 @@ export function WalkMapScreen() {
   }, [savedRoutes]);
 
   useEffect(() => {
+    variantSeedRef.current = 0;
+  }, [direction]);
+
+  useEffect(() => {
     return () => {
       generateAbortRef.current?.abort();
+      elevationAbortRef.current?.abort();
     };
   }, []);
 
@@ -422,13 +445,15 @@ export function WalkMapScreen() {
 
       userMovedStartRef.current = true;
       pendingInitialFlyToRef.current = null;
+      variantSeedRef.current = 0;
       setStartPoint({ latitude: lngLat[1], longitude: lngLat[0] });
       setRouteCoords([]);
       setRouteInfo(null);
       setSelectedSavedId(null);
+      clearElevation();
       setError(null);
     },
-    [loading]
+    [loading, clearElevation]
   );
 
   const handleGenerate = useCallback(async () => {
@@ -443,10 +468,11 @@ export function WalkMapScreen() {
 
     setLoading(true);
     setError(null);
+    clearElevation();
 
     try {
       const requestedKm = distance;
-      const baseBearing = resolveBearing(direction);
+      const baseBearing = (resolveBearing(direction) + variantSeedRef.current * 55) % 360;
       const maxSnap = preferGreen ? 300 : 250;
       const dense = preferGreen && activity === 'foot';
       const generationStartedAt = Date.now();
@@ -583,6 +609,7 @@ export function WalkMapScreen() {
       }
 
       setSelectedSavedId(null);
+      routeReversedRef.current = false;
       setRouteCoords(bestCandidate.result.coordinates);
       setRouteInfo({
         distanceKm: bestCandidate.result.distanceKm,
@@ -590,6 +617,22 @@ export function WalkMapScreen() {
       });
 
       fitBoundsToCoords(bestCandidate.result.coordinates);
+
+      const elevController = new AbortController();
+      elevationAbortRef.current = elevController;
+      const genSeq = seq;
+      fetchElevationProfile(bestCandidate.result.coordinates, elevController.signal)
+        .then(profile => {
+          if (elevController.signal.aborted || generateSeqRef.current !== genSeq) return;
+          if (!profile) {
+            setElevationProfile(null);
+            return;
+          }
+          setElevationProfile(
+            routeReversedRef.current ? reverseElevationProfile(profile) : profile
+          );
+        })
+        .catch(() => {});
     } catch (err: unknown) {
       if (isStale()) return;
 
@@ -635,7 +678,21 @@ export function WalkMapScreen() {
         setLoading(false);
       }
     }
-  }, [loading, startPoint, distance, direction, preferGreen, activity, t, fitBoundsToCoords]);
+  }, [loading, startPoint, distance, direction, preferGreen, activity, t, fitBoundsToCoords, clearElevation]);
+
+  const handleTryAnother = useCallback(() => {
+    if (loading) return;
+    variantSeedRef.current += 1;
+    void handleGenerate();
+  }, [loading, handleGenerate]);
+
+  const handleReverseRoute = useCallback(() => {
+    if (loading || routeCoords.length < 2) return;
+    routeReversedRef.current = !routeReversedRef.current;
+    setRouteCoords(prev => reverseRouteCoordinates(prev));
+    setElevationProfile(prev => (prev ? reverseElevationProfile(prev) : null));
+    setError(null);
+  }, [loading, routeCoords.length]);
 
   const handleAcceptRoute = useCallback(() => {
     if (routeCoords.length === 0 || !routeInfo) return;
@@ -645,18 +702,22 @@ export function WalkMapScreen() {
       distanceKm: routeInfo.distanceKm,
       durationMin: routeInfo.durationMin,
     };
+    variantSeedRef.current = 0;
     setSavedRoutes(prev => [...prev, newSaved].slice(-MAX_SAVED_ROUTES));
     setSelectedSavedId(null);
     setRouteCoords([]);
     setRouteInfo(null);
+    clearElevation();
     setError(null);
-  }, [routeCoords, routeInfo]);
+  }, [routeCoords, routeInfo, clearElevation]);
 
   const handleRejectRoute = useCallback(() => {
+    variantSeedRef.current = 0;
     setRouteCoords([]);
     setRouteInfo(null);
+    clearElevation();
     setError(null);
-  }, []);
+  }, [clearElevation]);
 
   const handleClearSavedRoutes = useCallback(() => {
     setSavedRoutes([]);
@@ -678,10 +739,11 @@ export function WalkMapScreen() {
       setSelectedSavedId(routeId);
       setRouteCoords([]);
       setRouteInfo(null);
+      clearElevation();
       setError(null);
       fitBoundsToCoords(target.coordinates);
     },
-    [savedRoutes, fitBoundsToCoords]
+    [savedRoutes, fitBoundsToCoords, clearElevation]
   );
 
   const handleLocateMe = useCallback(async () => {
@@ -712,10 +774,12 @@ export function WalkMapScreen() {
 
       userMovedStartRef.current = true;
       pendingInitialFlyToRef.current = null;
+      variantSeedRef.current = 0;
       setStartPoint(userLoc);
       setRouteCoords([]);
       setRouteInfo(null);
       setSelectedSavedId(null);
+      clearElevation();
 
       try {
         cameraRef.current?.flyTo({
@@ -732,7 +796,7 @@ export function WalkMapScreen() {
     } finally {
       setLocationLoading(false);
     }
-  }, [loading, locationLoading, t]);
+  }, [loading, locationLoading, t, clearElevation]);
 
   const handleDismissError = useCallback(() => {
     setError(null);
@@ -741,10 +805,12 @@ export function WalkMapScreen() {
   const handleSelectPlace = useCallback((place: PlaceSearchResult) => {
     userMovedStartRef.current = true;
     pendingInitialFlyToRef.current = null;
+    variantSeedRef.current = 0;
     setStartPoint(place.coordinate);
     setRouteCoords([]);
     setRouteInfo(null);
     setSelectedSavedId(null);
+    clearElevation();
     setError(null);
     setSearchOpen(false);
 
@@ -757,7 +823,7 @@ export function WalkMapScreen() {
     } catch (camErr) {
       console.warn('Place selection camera flyTo failed:', camErr);
     }
-  }, []);
+  }, [clearElevation]);
 
   const displayedSavedRoute = useMemo(() => {
     if (selectedSavedId) {
@@ -779,6 +845,28 @@ export function WalkMapScreen() {
     () => (routeCoords.length > 0 ? toGeoJSONLine(routeCoords) : null),
     [routeCoords]
   );
+
+  const displayedRouteCoords = useMemo(() => {
+    if (routeCoords.length > 0) return routeCoords;
+    return displayedSavedRoute?.coordinates ?? [];
+  }, [routeCoords, displayedSavedRoute]);
+
+  const milestonesGeoJSON = useMemo<GeoJSON.FeatureCollection<GeoJSON.Point> | null>(() => {
+    if (displayedRouteCoords.length < 2) return null;
+    const milestones = computeKmMilestones(displayedRouteCoords);
+    if (milestones.length === 0) return null;
+    return {
+      type: 'FeatureCollection',
+      features: milestones.map(m => ({
+        type: 'Feature',
+        properties: { label: String(m.km) },
+        geometry: {
+          type: 'Point',
+          coordinates: [m.coordinate.longitude, m.coordinate.latitude],
+        },
+      })),
+    };
+  }, [displayedRouteCoords]);
 
   const startPointGeoJSON = useMemo(() => toGeoJSONPoint(startPoint), [startPoint]);
 
@@ -905,6 +993,34 @@ export function WalkMapScreen() {
           </GeoJSONSource>
         )}
 
+        {milestonesGeoJSON && (
+          <GeoJSONSource id="route-milestones-source" data={milestonesGeoJSON}>
+            <Layer
+              id="route-milestones-circle"
+              type="circle"
+              paint={{
+                'circle-radius': 10,
+                'circle-color': isLightMap ? '#FFFFFF' : '#191C1A',
+                'circle-stroke-width': 2,
+                'circle-stroke-color': routeCoords.length > 0 ? COLORS.route : COLORS.routeSaved,
+              }}
+            />
+            <Layer
+              id="route-milestones-label"
+              type="symbol"
+              layout={{
+                'text-field': ['get', 'label'],
+                'text-font': ['Noto Sans Regular'],
+                'text-size': 10,
+                'text-allow-overlap': false,
+              }}
+              paint={{
+                'text-color': isLightMap ? '#141615' : '#F4F5F3',
+              }}
+            />
+          </GeoJSONSource>
+        )}
+
         <GeoJSONSource id="start-marker-source" data={startPointGeoJSON}>
           <Layer
             id="start-marker-halo"
@@ -1025,9 +1141,13 @@ export function WalkMapScreen() {
         onDismissError={handleDismissError}
         routeDistance={routeInfo?.distanceKm ?? null}
         routeDuration={routeInfo?.durationMin ?? null}
+        elevationGainM={elevationProfile?.gainMeters ?? null}
+        elevations={elevationProfile?.elevations}
         hasActiveRoute={routeCoords.length > 0}
         onAcceptRoute={handleAcceptRoute}
         onRejectRoute={handleRejectRoute}
+        onTryAnother={handleTryAnother}
+        onReverseRoute={handleReverseRoute}
         savedRoutes={savedRoutes}
         selectedSavedId={selectedSavedId}
         onClearSavedRoutes={handleClearSavedRoutes}
