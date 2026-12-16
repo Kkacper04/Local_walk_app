@@ -128,6 +128,15 @@ export interface Translations {
   metroModeReturn: string;
   metroPlanCta: string;
   metroPillLabel: string;
+
+  routeStyleLabel: string;
+  routeStyleStandard: string;
+  routeStyleStandardSub: string;
+  routeStyleGreen: string;
+  routeStyleGreenSub: string;
+  routeStyleRiverside: string;
+  routeStyleRiversideSub: string;
+  riversideFallbackNotice: string;
 }
 
 const translations: Record<Language, Translations> = {
@@ -249,6 +258,15 @@ const translations: Record<Language, Translations> = {
     metroModeReturn: 'Powrót pieszo',
     metroPlanCta: 'Zaplanuj Metro + Spacer',
     metroPillLabel: 'Metro M1 i M2 — status i planer',
+
+    routeStyleLabel: 'Styl trasy',
+    routeStyleStandard: 'Standard',
+    routeStyleStandardSub: 'Zrównoważona pętla po ulicach i ścieżkach',
+    routeStyleGreen: 'Zieleń',
+    routeStyleGreenSub: 'Parki, lasy i tereny zielone',
+    routeStyleRiverside: 'Nad rzeką',
+    routeStyleRiversideSub: 'Bulwary, ścieżki nad wodą i sąsiednie parki',
+    riversideFallbackNotice: 'Brak rozwiniętych ścieżek nad wodą w pobliżu — użyto trasy zielonej',
   },
   en: {
     activity: 'Activity',
@@ -368,6 +386,15 @@ const translations: Record<Language, Translations> = {
     metroModeReturn: 'Walk back',
     metroPlanCta: 'Plan Metro + Walk',
     metroPillLabel: 'Metro M1 & M2 — status and planner',
+
+    routeStyleLabel: 'Route style',
+    routeStyleStandard: 'Standard',
+    routeStyleStandardSub: 'Balanced loop along streets and paths',
+    routeStyleGreen: 'Green',
+    routeStyleGreenSub: 'Parks, woods and green trails',
+    routeStyleRiverside: 'Riverside',
+    routeStyleRiversideSub: 'Promenades, waterfront paths and nearby parks',
+    riversideFallbackNotice: 'No developed waterfront paths nearby — used green route instead',
   },
 };
 

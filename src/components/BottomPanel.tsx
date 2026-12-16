@@ -24,7 +24,7 @@ import { RouteInfoBanner } from './RouteInfoBanner';
 import { ActivityProfile } from '../services/osrm';
 import type { MetroRideSegment } from '../data/warsawMetro';
 import { Feather, Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
-import { formatDistance } from '../utils/geo';
+import { formatDistance, RoutePreference } from '../utils/geo';
 import { useI18n, Language, formatDuration } from '../i18n';
 
 const QUICK_DISTANCES = [3, 5, 10, 15];
@@ -46,6 +46,7 @@ export interface SavedRouteInfo {
   activity?: ActivityProfile;
   createdAt?: number;
   elevationGainM?: number | null;
+  routePreference?: RoutePreference;
 }
 
 export interface BottomPanelProps {
@@ -55,12 +56,17 @@ export interface BottomPanelProps {
   onDirectionChange: (key: DirectionKey) => void;
   activity: ActivityProfile;
   onActivityChange: (profile: ActivityProfile) => void;
-  preferGreen: boolean;
-  onPreferGreenChange: (val: boolean) => void;
+  preferGreen?: boolean;
+  onPreferGreenChange?: (val: boolean) => void;
+  routePreference?: RoutePreference;
+  onRoutePreferenceChange?: (pref: RoutePreference) => void;
+  activeRoutePreference?: RoutePreference;
   onGenerate: () => void;
   loading: boolean;
   error: string | null;
   onDismissError?: () => void;
+  infoNotice?: string | null;
+  onDismissInfoNotice?: () => void;
   routeDistance: number | null;
   routeDuration: number | null;
   elevationGainM?: number | null;
@@ -89,12 +95,17 @@ export function BottomPanel({
   onDirectionChange,
   activity,
   onActivityChange,
-  preferGreen,
+  preferGreen = false,
   onPreferGreenChange,
+  routePreference,
+  onRoutePreferenceChange,
+  activeRoutePreference = 'standard',
   onGenerate,
   loading,
   error,
   onDismissError,
+  infoNotice = null,
+  onDismissInfoNotice,
   routeDistance,
   routeDuration,
   elevationGainM = null,
@@ -131,6 +142,24 @@ export function BottomPanel({
   const selectedSaved = selectedSavedId
     ? savedRoutes.find((r) => r.id === selectedSavedId) ?? null
     : null;
+
+  const effectivePref: RoutePreference =
+    routePreference ?? (preferGreen ? 'green' : 'standard');
+
+  const handleSelectPreference = (next: RoutePreference) => {
+    if (onRoutePreferenceChange) {
+      onRoutePreferenceChange(next);
+    } else if (onPreferGreenChange) {
+      onPreferGreenChange(next !== 'standard');
+    }
+  };
+
+  const prefSubtitle =
+    effectivePref === 'riverside'
+      ? t.routeStyleRiversideSub
+      : effectivePref === 'green'
+        ? t.routeStyleGreenSub
+        : t.routeStyleStandardSub;
 
   const handleClearPress = () => {
     Alert.alert(
@@ -274,30 +303,82 @@ export function BottomPanel({
 
             <View style={styles.hairline} />
 
-            <View style={[styles.toggleRow, paramsDisabled && styles.disabledBlock]}>
-              <View style={styles.toggleIcon}>
-                <Ionicons
-                  name="leaf"
-                  size={17}
-                  color={preferGreen ? COLORS.accentLight : COLORS.textMuted}
-                />
+            <View style={[styles.sectionBlock, paramsDisabled && styles.disabledBlock]}>
+              <Text style={styles.sectionLabel}>{t.routeStyleLabel}</Text>
+              <View style={styles.segmentTrack}>
+                <TouchableOpacity
+                  style={[styles.segmentBtn, effectivePref === 'standard' && styles.segmentBtnActive]}
+                  onPress={() => handleSelectPreference('standard')}
+                  disabled={paramsDisabled}
+                  activeOpacity={0.7}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${t.routeStyleLabel}: ${t.routeStyleStandard}`}
+                  accessibilityState={{ selected: effectivePref === 'standard', disabled: paramsDisabled }}
+                >
+                  <Feather
+                    name="compass"
+                    size={14}
+                    color={effectivePref === 'standard' ? COLORS.textPrimary : COLORS.textMuted}
+                  />
+                  <Text
+                    style={[styles.segmentText, effectivePref === 'standard' && styles.segmentTextActive]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.8}
+                  >
+                    {t.routeStyleStandard}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.segmentBtn, effectivePref === 'green' && styles.segmentBtnActive]}
+                  onPress={() => handleSelectPreference('green')}
+                  disabled={paramsDisabled}
+                  activeOpacity={0.7}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${t.routeStyleLabel}: ${t.routeStyleGreen}`}
+                  accessibilityState={{ selected: effectivePref === 'green', disabled: paramsDisabled }}
+                >
+                  <Ionicons
+                    name="leaf"
+                    size={14}
+                    color={effectivePref === 'green' ? COLORS.accentLight : COLORS.textMuted}
+                  />
+                  <Text
+                    style={[styles.segmentText, effectivePref === 'green' && styles.segmentTextActive]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.8}
+                  >
+                    {t.routeStyleGreen}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.segmentBtn, effectivePref === 'riverside' && styles.segmentBtnActive]}
+                  onPress={() => handleSelectPreference('riverside')}
+                  disabled={paramsDisabled}
+                  activeOpacity={0.7}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${t.routeStyleLabel}: ${t.routeStyleRiverside}`}
+                  accessibilityState={{ selected: effectivePref === 'riverside', disabled: paramsDisabled }}
+                >
+                  <MaterialCommunityIcons
+                    name="waves"
+                    size={15}
+                    color={effectivePref === 'riverside' ? COLORS.water : COLORS.textMuted}
+                  />
+                  <Text
+                    style={[styles.segmentText, effectivePref === 'riverside' && styles.segmentTextActive]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.8}
+                  >
+                    {t.routeStyleRiverside}
+                  </Text>
+                </TouchableOpacity>
               </View>
-              <View style={styles.toggleTextContainer}>
-                <Text style={styles.toggleLabel}>{t.preferGreenLabel}</Text>
-                <Text style={styles.toggleSublabel}>{t.preferGreenSub}</Text>
-              </View>
-              <TouchableOpacity
-                style={[styles.switchTrack, preferGreen ? styles.switchTrackActive : styles.switchTrackInactive]}
-                onPress={() => onPreferGreenChange(!preferGreen)}
-                disabled={paramsDisabled}
-                activeOpacity={0.8}
-                hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
-                accessibilityRole="switch"
-                accessibilityLabel={t.preferGreenLabel}
-                accessibilityState={{ checked: preferGreen, disabled: paramsDisabled }}
-              >
-                <View style={[styles.switchThumb, preferGreen ? styles.switchThumbActive : styles.switchThumbInactive]} />
-              </TouchableOpacity>
+              <Text style={styles.prefSubtitle} numberOfLines={2}>
+                {prefSubtitle}
+              </Text>
             </View>
 
             <View style={styles.hairline} />
@@ -414,9 +495,25 @@ export function BottomPanel({
                                 />
                               </View>
                               <View style={styles.savedItemTextCol}>
-                                <Text style={styles.savedItemName} numberOfLines={1}>
-                                  {displayName}
-                                </Text>
+                                <View style={styles.savedItemNameRow}>
+                                  {route.routePreference === 'riverside' && (
+                                    <MaterialCommunityIcons
+                                      name="waves"
+                                      size={12}
+                                      color={COLORS.water}
+                                    />
+                                  )}
+                                  {route.routePreference === 'green' && (
+                                    <Ionicons
+                                      name="leaf"
+                                      size={12}
+                                      color={COLORS.accentLight}
+                                    />
+                                  )}
+                                  <Text style={styles.savedItemName} numberOfLines={1}>
+                                    {displayName}
+                                  </Text>
+                                </View>
                                 <Text style={styles.savedItemMeta} numberOfLines={1}>
                                   {`${formatDistance(route.distanceKm)} · ${timeStr}${elevText}${dateText}`}
                                 </Text>
@@ -463,6 +560,30 @@ export function BottomPanel({
       )}
 
       <View style={styles.sheetFooter}>
+        {infoNotice && (
+          <View style={styles.infoNoticeBox}>
+            <MaterialCommunityIcons
+              name="waves"
+              size={15}
+              color={COLORS.water}
+              style={styles.infoNoticeIcon}
+            />
+            <Text style={styles.infoNoticeText}>{infoNotice}</Text>
+            {onDismissInfoNotice && (
+              <TouchableOpacity
+                style={styles.errorDismiss}
+                onPress={onDismissInfoNotice}
+                activeOpacity={0.7}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                accessibilityRole="button"
+                accessibilityLabel={t.dismiss}
+              >
+                <Feather name="x" size={15} color={COLORS.water} />
+              </TouchableOpacity>
+            )}
+          </View>
+        )}
+
         {error && (
           <View style={styles.errorBox}>
             <Feather name="alert-circle" size={15} color={COLORS.error} style={styles.errorIcon} />
@@ -531,6 +652,7 @@ export function BottomPanel({
               elevationGainM={elevationGainM}
               elevations={elevations}
               metroLeg={metroLeg}
+              routePreference={activeRoutePreference}
             />
             {loading ? (
               <View style={styles.retryingRow}>
@@ -704,6 +826,7 @@ export function BottomPanel({
                 elevations={elevations}
                 routeName={selectedSaved.name}
                 metroLeg={metroLeg}
+                routePreference={selectedSaved.routePreference}
                 onClose={onCloseSavedRoute}
                 onShare={onShareRoute}
                 isSaved
@@ -986,6 +1109,41 @@ const styles = StyleSheet.create({
     ...FONTS.semibold,
   },
 
+  prefSubtitle: {
+    color: COLORS.textMuted,
+    fontSize: 12,
+    ...FONTS.regular,
+    marginTop: 6,
+  },
+  infoNoticeBox: {
+    backgroundColor: COLORS.waterSoft,
+    borderRadius: RADIUS.md,
+    borderWidth: 1,
+    borderColor: 'rgba(56, 189, 248, 0.3)',
+    paddingVertical: SPACING.sm,
+    paddingHorizontal: SPACING.md,
+    marginTop: SPACING.xs,
+    marginBottom: SPACING.xs,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+  },
+  infoNoticeIcon: {
+    marginRight: SPACING.sm,
+    marginTop: 2,
+  },
+  infoNoticeText: {
+    color: COLORS.textPrimary,
+    fontSize: 12,
+    lineHeight: 17,
+    ...FONTS.medium,
+    flex: 1,
+    flexShrink: 1,
+  },
+  savedItemNameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
   toggleRow: {
     flexDirection: 'row',
     alignItems: 'center',

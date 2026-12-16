@@ -6,8 +6,8 @@
 import React from 'react';
 import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 import { COLORS, SPACING, RADIUS, FONTS } from '../theme';
-import { formatDistance } from '../utils/geo';
-import { Feather } from '@expo/vector-icons';
+import { formatDistance, RoutePreference } from '../utils/geo';
+import { Feather, Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useI18n, formatDuration } from '../i18n';
 import type { MetroRideSegment } from '../data/warsawMetro';
 
@@ -19,6 +19,7 @@ interface Props {
   elevations?: number[];
   routeName?: string;
   metroLeg?: MetroRideSegment | null;
+  routePreference?: RoutePreference;
   onClose?: () => void;
   onShare?: () => void;
 }
@@ -47,6 +48,7 @@ export function RouteInfoBanner({
   elevations,
   routeName,
   metroLeg = null,
+  routePreference = 'standard',
   onClose,
   onShare,
 }: Props) {
@@ -65,7 +67,8 @@ export function RouteInfoBanner({
   const elevSpan = maxElev - minElev;
   const barColor = isSaved ? 'rgba(34, 181, 115, 0.75)' : 'rgba(239, 91, 53, 0.75)';
 
-  const showHeader = isSaved || Boolean(routeName) || Boolean(onClose);
+  const showPrefPill = routePreference === 'green' || routePreference === 'riverside';
+  const showHeader = isSaved || Boolean(routeName) || Boolean(onClose) || showPrefPill;
   const headerTitle = routeName?.trim() ? routeName.trim() : t.savedRouteLabel;
   const metroBadgeColor = metroLeg?.line === 'M2' ? COLORS.metroM2 : COLORS.metroM1;
 
@@ -75,9 +78,34 @@ export function RouteInfoBanner({
         <View style={styles.headerRow}>
           <View style={styles.headerTitleWrap}>
             {isSaved && <View style={styles.savedDot} />}
-            <Text style={styles.headerTitle} numberOfLines={1}>
-              {headerTitle}
-            </Text>
+            {(isSaved || Boolean(routeName)) && (
+              <Text style={styles.headerTitle} numberOfLines={1}>
+                {headerTitle}
+              </Text>
+            )}
+            {showPrefPill && (
+              <View
+                style={[
+                  styles.prefPill,
+                  routePreference === 'riverside' ? styles.prefPillWater : styles.prefPillGreen,
+                ]}
+              >
+                {routePreference === 'riverside' ? (
+                  <MaterialCommunityIcons name="waves" size={12} color={COLORS.water} />
+                ) : (
+                  <Ionicons name="leaf" size={12} color={COLORS.accentLight} />
+                )}
+                <Text
+                  style={[
+                    styles.prefPillText,
+                    { color: routePreference === 'riverside' ? COLORS.water : COLORS.accentLight },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {routePreference === 'riverside' ? t.routeStyleRiverside : t.routeStyleGreen}
+                </Text>
+              </View>
+            )}
           </View>
           {(onShare || onClose) && (
             <View style={styles.headerActions}>
@@ -254,9 +282,27 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.routeSaved,
   },
   headerTitle: {
-    flex: 1,
+    flexShrink: 1,
     color: COLORS.textPrimary,
     fontSize: 13,
+    ...FONTS.semibold,
+  },
+  prefPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: RADIUS.pill,
+  },
+  prefPillGreen: {
+    backgroundColor: COLORS.accentSoft,
+  },
+  prefPillWater: {
+    backgroundColor: COLORS.waterSoft,
+  },
+  prefPillText: {
+    fontSize: 11,
     ...FONTS.semibold,
   },
   headerActions: {

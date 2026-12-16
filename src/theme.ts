@@ -45,6 +45,10 @@ export const COLORS = {
   metroM1Soft: 'rgba(0, 82, 165, 0.18)',
   metroM2Soft: 'rgba(213, 43, 30, 0.18)',
 
+  // Waterfront / Riverside accent
+  water: '#38BDF8',
+  waterSoft: 'rgba(56, 189, 248, 0.14)',
+
   // Semantic status
   error: '#E5534B',
   errorBg: 'rgba(229, 83, 75, 0.12)',

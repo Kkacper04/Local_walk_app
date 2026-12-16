@@ -11,10 +11,10 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Slider from '@react-native-community/slider';
-import { Feather, Ionicons } from '@expo/vector-icons';
+import { Feather, Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { COLORS, SPACING, RADIUS, FONTS } from '../theme';
 import { useI18n } from '../i18n';
-import type { LatLng } from '../utils/geo';
+import type { LatLng, RoutePreference } from '../utils/geo';
 import {
   MetroLineId,
   MetroDirection,
@@ -35,6 +35,7 @@ export interface MetroWalkPlanRequest {
   walkMode: MetroWalkMode;
   walkDistanceKm: number;
   preferGreen: boolean;
+  routePreference: RoutePreference;
 }
 
 export interface MetroPlannerModalProps {
@@ -44,7 +45,8 @@ export interface MetroPlannerModalProps {
   alertsLoading: boolean;
   initialTab?: 'plan' | 'alerts';
   defaultWalkDistanceKm: number;
-  defaultPreferGreen: boolean;
+  defaultPreferGreen?: boolean;
+  defaultRoutePreference?: RoutePreference;
   onRefreshAlerts: () => void;
   onPlanTrip: (req: MetroWalkPlanRequest) => void;
   onClose: () => void;
@@ -80,13 +82,17 @@ export function MetroPlannerModal({
   alertsLoading,
   initialTab = 'plan',
   defaultWalkDistanceKm,
-  defaultPreferGreen,
+  defaultPreferGreen = false,
+  defaultRoutePreference,
   onRefreshAlerts,
   onPlanTrip,
   onClose,
 }: MetroPlannerModalProps) {
   const { t } = useI18n();
   const insets = useSafeAreaInsets();
+
+  const resolvedDefaultPref: RoutePreference =
+    defaultRoutePreference ?? (defaultPreferGreen ? 'green' : 'standard');
 
   const [activeTab, setActiveTab] = useState<'plan' | 'alerts'>(initialTab);
   const [selectedLine, setSelectedLine] = useState<MetroLineId>('M1');
@@ -95,7 +101,7 @@ export function MetroPlannerModal({
   const [stops, setStops] = useState<number>(4);
   const [walkMode, setWalkMode] = useState<MetroWalkMode>('loop');
   const [walkDistanceKm, setWalkDistanceKm] = useState<number>(4);
-  const [preferGreen, setPreferGreen] = useState<boolean>(defaultPreferGreen);
+  const [routePreference, setRoutePreference] = useState<RoutePreference>(resolvedDefaultPref);
 
   useEffect(() => {
     if (!visible) return;
@@ -115,8 +121,8 @@ export function MetroPlannerModal({
     setWalkDistanceKm(
       Math.max(1, Math.min(30, Math.round(defaultWalkDistanceKm * 2) / 2))
     );
-    setPreferGreen(defaultPreferGreen);
-  }, [visible, initialTab, startPoint, defaultWalkDistanceKm, defaultPreferGreen]);
+    setRoutePreference(defaultRoutePreference ?? (defaultPreferGreen ? 'green' : 'standard'));
+  }, [visible, initialTab, startPoint, defaultWalkDistanceKm, defaultPreferGreen, defaultRoutePreference]);
 
   const lineMeta = useMemo(() => getMetroLine(selectedLine), [selectedLine]);
   const nearestOnLine = useMemo(
@@ -178,9 +184,17 @@ export function MetroPlannerModal({
       ride,
       walkMode,
       walkDistanceKm,
-      preferGreen,
+      preferGreen: routePreference !== 'standard',
+      routePreference,
     });
   };
+
+  const routeStyleSubtitle =
+    routePreference === 'riverside'
+      ? t.routeStyleRiversideSub
+      : routePreference === 'green'
+        ? t.routeStyleGreenSub
+        : t.routeStyleStandardSub;
 
   const m1ActiveCount = alerts?.activeByLine.M1.length ?? 0;
   const m2ActiveCount = alerts?.activeByLine.M2.length ?? 0;
@@ -616,33 +630,84 @@ export function MetroPlannerModal({
                   })}
                 </View>
 
-                <View style={styles.toggleRow}>
-                  <Ionicons
-                    name="leaf"
-                    size={16}
-                    color={preferGreen ? COLORS.accentLight : COLORS.textMuted}
-                  />
-                  <Text style={styles.toggleLabel}>{t.preferGreenLabel}</Text>
+                <Text style={styles.sectionLabel}>{t.routeStyleLabel}</Text>
+                <View style={styles.segmentTrack}>
                   <TouchableOpacity
-                    style={[
-                      styles.switchTrack,
-                      preferGreen ? styles.switchTrackActive : styles.switchTrackInactive,
-                    ]}
-                    onPress={() => setPreferGreen(!preferGreen)}
-                    activeOpacity={0.8}
-                    hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
-                    accessibilityRole="switch"
-                    accessibilityLabel={t.preferGreenLabel}
-                    accessibilityState={{ checked: preferGreen }}
+                    style={[styles.segmentBtn, routePreference === 'standard' && styles.segmentBtnActive]}
+                    onPress={() => setRoutePreference('standard')}
+                    activeOpacity={0.75}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${t.routeStyleLabel}: ${t.routeStyleStandard}`}
+                    accessibilityState={{ selected: routePreference === 'standard' }}
                   >
-                    <View
-                      style={[
-                        styles.switchThumb,
-                        preferGreen ? styles.switchThumbActive : styles.switchThumbInactive,
-                      ]}
+                    <Feather
+                      name="compass"
+                      size={14}
+                      color={routePreference === 'standard' ? COLORS.textPrimary : COLORS.textMuted}
                     />
+                    <Text
+                      style={[
+                        styles.segmentText,
+                        routePreference === 'standard' && styles.segmentTextActive,
+                      ]}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.8}
+                    >
+                      {t.routeStyleStandard}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.segmentBtn, routePreference === 'green' && styles.segmentBtnActive]}
+                    onPress={() => setRoutePreference('green')}
+                    activeOpacity={0.75}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${t.routeStyleLabel}: ${t.routeStyleGreen}`}
+                    accessibilityState={{ selected: routePreference === 'green' }}
+                  >
+                    <Ionicons
+                      name="leaf"
+                      size={14}
+                      color={routePreference === 'green' ? COLORS.accentLight : COLORS.textMuted}
+                    />
+                    <Text
+                      style={[styles.segmentText, routePreference === 'green' && styles.segmentTextActive]}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.8}
+                    >
+                      {t.routeStyleGreen}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.segmentBtn, routePreference === 'riverside' && styles.segmentBtnActive]}
+                    onPress={() => setRoutePreference('riverside')}
+                    activeOpacity={0.75}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${t.routeStyleLabel}: ${t.routeStyleRiverside}`}
+                    accessibilityState={{ selected: routePreference === 'riverside' }}
+                  >
+                    <MaterialCommunityIcons
+                      name="waves"
+                      size={15}
+                      color={routePreference === 'riverside' ? COLORS.water : COLORS.textMuted}
+                    />
+                    <Text
+                      style={[
+                        styles.segmentText,
+                        routePreference === 'riverside' && styles.segmentTextActive,
+                      ]}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.8}
+                    >
+                      {t.routeStyleRiverside}
+                    </Text>
                   </TouchableOpacity>
                 </View>
+                <Text style={styles.prefSubtitle} numberOfLines={2}>
+                  {routeStyleSubtitle}
+                </Text>
               </View>
             </ScrollView>
 
@@ -924,7 +989,9 @@ const styles = StyleSheet.create({
   segmentBtn: {
     flex: 1,
     minHeight: 36,
-    paddingHorizontal: SPACING.sm,
+    flexDirection: 'row',
+    gap: 5,
+    paddingHorizontal: SPACING.xs + 2,
     borderRadius: 9,
     borderWidth: 1,
     borderColor: 'transparent',
@@ -1075,6 +1142,12 @@ const styles = StyleSheet.create({
     ...FONTS.semibold,
   },
 
+  prefSubtitle: {
+    color: COLORS.textMuted,
+    fontSize: 12,
+    ...FONTS.regular,
+    marginTop: 6,
+  },
   toggleRow: {
     flexDirection: 'row',
     alignItems: 'center',

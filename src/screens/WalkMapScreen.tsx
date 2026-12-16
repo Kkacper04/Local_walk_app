@@ -37,11 +37,13 @@ import {
   LatLng,
   generateLoopWaypoints,
   generateReturnWalkWaypoints,
+  generateRiversideWaypoints,
   detectOverlapPercentage,
   computeKmMilestones,
   reverseRouteCoordinates,
   getDistanceKm,
   formatDistance,
+  type RoutePreference,
 } from '../utils/geo';
 import {
   fetchRoutedLoop,
@@ -70,7 +72,11 @@ import {
   formatPaceOrSpeed,
   type RouteTrackIndex,
 } from '../utils/tracking';
-import { snapWaypointsBatch } from '../services/overpass';
+import {
+  snapWaypointsBatch,
+  discoverRiversideCorridor,
+  type RiversideCorridor,
+} from '../services/overpass';
 import { type PlaceSearchResult } from '../services/nominatim';
 import { BottomPanel } from '../components/BottomPanel';
 import { DirectionKey, resolveBearing } from '../components/DirectionSelector';
@@ -100,6 +106,7 @@ interface SavedRoute {
   createdAt?: number;
   elevationGainM?: number | null;
   elevations?: number[];
+  routePreference?: RoutePreference;
 }
 
 const DEFAULT_LOCATION: LatLng = {
@@ -230,6 +237,16 @@ function parseStoredSavedRoutes(raw: string): SavedRoute[] {
       }
     }
 
+    if (
+      candidate.routePreference === 'standard' ||
+      candidate.routePreference === 'green' ||
+      candidate.routePreference === 'riverside'
+    ) {
+      itemRoute.routePreference = candidate.routePreference;
+    } else if (candidate.preferGreen === true) {
+      itemRoute.routePreference = 'green';
+    }
+
     valid.push(itemRoute);
   }
 
@@ -302,9 +319,11 @@ export function WalkMapScreen() {
     durationMin: number;
   } | null>(null);
   const [loading, setLoading] = useState(false);
-  const [preferGreen, setPreferGreen] = useState(false);
+  const [routePreference, setRoutePreference] = useState<RoutePreference>('standard');
+  const [activeRoutePreference, setActiveRoutePreference] = useState<RoutePreference>('standard');
   const [activity, setActivity] = useState<ActivityProfile>('foot');
   const [error, setError] = useState<string | null>(null);
+  const [infoNotice, setInfoNotice] = useState<string | null>(null);
   const [locationLoading, setLocationLoading] = useState(true);
   const [locationPermissionGranted, setLocationPermissionGranted] = useState(false);
   const [savedRoutes, setSavedRoutes] = useState<SavedRoute[]>([]);
@@ -614,6 +633,7 @@ export function WalkMapScreen() {
       setRouteInfo(null);
       setSelectedSavedId(null);
       clearElevation();
+      setInfoNotice(null);
       setError(null);
     },
     [loading, trackingActive, clearElevation]
@@ -663,10 +683,14 @@ export function WalkMapScreen() {
     (
       result: RouteResult,
       genSeq: number,
+      resolvedPreference: RoutePreference,
+      usedFallback: boolean,
       boundsCoords?: LatLng[]
     ) => {
       setSelectedSavedId(null);
       routeReversedRef.current = false;
+      setActiveRoutePreference(resolvedPreference);
+      setInfoNotice(usedFallback ? t.riversideFallbackNotice : null);
       setRouteCoords(result.coordinates);
       setRouteInfo({
         distanceKm: result.distanceKm,
@@ -690,7 +714,7 @@ export function WalkMapScreen() {
         })
         .catch(() => {});
     },
-    [fitBoundsToCoords]
+    [fitBoundsToCoords, t.riversideFallbackNotice]
   );
 
   const generateWalkLoopRoute = useCallback(
@@ -698,8 +722,9 @@ export function WalkMapScreen() {
       origin: LatLng,
       requestedKm: number,
       loopActivity: ActivityProfile,
-      loopPreferGreen: boolean,
+      pref: RoutePreference,
       baseBearing: number,
+      variantOffset: number = 0,
       boundsExtraCoords?: LatLng[]
     ) => {
       if (loading) return;
@@ -713,12 +738,28 @@ export function WalkMapScreen() {
 
       setLoading(true);
       setError(null);
+      setInfoNotice(null);
       clearElevation();
 
       try {
-        const maxSnap = loopPreferGreen ? 300 : 250;
-        const dense = loopPreferGreen && loopActivity === 'foot';
         const generationStartedAt = Date.now();
+        let effectivePref: RoutePreference = pref;
+        let usedFallback = false;
+        let corridor: RiversideCorridor | null = null;
+
+        if (pref === 'riverside') {
+          corridor = await discoverRiversideCorridor(
+            origin,
+            requestedKm,
+            loopActivity,
+            controller.signal
+          );
+          if (isStale()) return;
+          if (!corridor) {
+            effectivePref = 'green';
+            usedFallback = true;
+          }
+        }
 
         let currentBearing = baseBearing;
         let shrinkFactor = 0.56;
@@ -741,8 +782,10 @@ export function WalkMapScreen() {
 
         const snapLoopWaypoints = async (
           rawWaypoints: LatLng[],
-          currentShrink: number
+          currentShrink: number,
+          loopPreferGreen: boolean
         ): Promise<LatLng[]> => {
+          const maxSnap = loopPreferGreen ? 300 : 250;
           const safeDist = Math.max(0.4, requestedKm);
           const sideKm = Math.max(0.08, (safeDist / 4) * currentShrink);
           const snapRadius = Math.max(40, Math.min(maxSnap, Math.round(sideKm * 400)));
@@ -768,22 +811,52 @@ export function WalkMapScreen() {
             break;
           }
 
-          const wp = generateLoopWaypoints(
-            origin,
-            requestedKm,
-            currentBearing,
-            45,
-            dense,
-            shrinkFactor
-          );
-          const snappedWaypoints = skipOverpass ? wp : await snapLoopWaypoints(wp, shrinkFactor);
+          let attemptWaypoints: LatLng[];
+          if (effectivePref === 'riverside' && corridor) {
+            const riversideRes = generateRiversideWaypoints(
+              origin,
+              requestedKm,
+              corridor,
+              attempt + variantOffset
+            );
+            if (riversideRes.usedRiverside && riversideRes.waypoints.length > 0) {
+              attemptWaypoints = riversideRes.waypoints;
+            } else {
+              effectivePref = 'green';
+              usedFallback = true;
+              const dense = loopActivity === 'foot';
+              const wp = generateLoopWaypoints(
+                origin,
+                requestedKm,
+                currentBearing,
+                45,
+                dense,
+                shrinkFactor
+              );
+              attemptWaypoints = skipOverpass ? wp : await snapLoopWaypoints(wp, shrinkFactor, true);
+            }
+          } else {
+            const loopPreferGreen = effectivePref !== 'standard';
+            const dense = loopPreferGreen && loopActivity === 'foot';
+            const wp = generateLoopWaypoints(
+              origin,
+              requestedKm,
+              currentBearing,
+              45,
+              dense,
+              shrinkFactor
+            );
+            attemptWaypoints = skipOverpass
+              ? wp
+              : await snapLoopWaypoints(wp, shrinkFactor, loopPreferGreen);
+          }
           if (isStale()) return;
 
           let result: RouteResult;
           try {
             result = await fetchRoutedLoop(
               origin,
-              snappedWaypoints,
+              attemptWaypoints,
               loopActivity,
               undefined,
               controller.signal
@@ -797,6 +870,10 @@ export function WalkMapScreen() {
               lastRecoverableError = routeErr;
               if (routeErr.code === 'TIMEOUT') {
                 skipOverpass = true;
+              }
+              if (routeErr.code === 'NO_ROUTE' && effectivePref === 'riverside') {
+                effectivePref = 'green';
+                usedFallback = true;
               }
               if (
                 attempt < MAX_ROUTE_ATTEMPTS - 1 &&
@@ -851,11 +928,18 @@ export function WalkMapScreen() {
           throw new Error(t.routeDistanceMismatch(actualDistanceKm.toFixed(1), requestedKm));
         }
 
+        const resolvedPreference: RoutePreference = usedFallback ? 'green' : effectivePref;
         const boundsCoords =
           boundsExtraCoords && boundsExtraCoords.length > 0
             ? [...boundsExtraCoords, ...bestCandidate.result.coordinates]
             : bestCandidate.result.coordinates;
-        applyGeneratedRouteResult(bestCandidate.result, seq, boundsCoords);
+        applyGeneratedRouteResult(
+          bestCandidate.result,
+          seq,
+          resolvedPreference,
+          usedFallback,
+          boundsCoords
+        );
       } catch (err: unknown) {
         const message = await mapRoutingErrorToMessage(err, isStale);
         if (message) {
@@ -874,9 +958,25 @@ export function WalkMapScreen() {
     if (loading) return;
     lastMetroRequestRef.current = null;
     setActiveMetroLeg(null);
+    setInfoNotice(null);
     const baseBearing = (resolveBearing(direction) + variantSeedRef.current * 55) % 360;
-    await generateWalkLoopRoute(startPoint, distance, activity, preferGreen, baseBearing);
-  }, [loading, direction, startPoint, distance, activity, preferGreen, generateWalkLoopRoute]);
+    await generateWalkLoopRoute(
+      startPoint,
+      distance,
+      activity,
+      routePreference,
+      baseBearing,
+      variantSeedRef.current
+    );
+  }, [
+    loading,
+    direction,
+    startPoint,
+    distance,
+    activity,
+    routePreference,
+    generateWalkLoopRoute,
+  ]);
 
   const runMetroWalkGeneration = useCallback(
     async (
@@ -886,14 +986,18 @@ export function WalkMapScreen() {
     ) => {
       if (loading || trackingActive) return;
 
+      const reqPref: RoutePreference =
+        req.routePreference ?? (req.preferGreen ? 'green' : 'standard');
+
       if (req.walkMode === 'loop') {
         const baseBearing = (resolveBearing(direction) + variantOffset * 55) % 360;
         await generateWalkLoopRoute(
           req.ride.toStation.coordinate,
           req.walkDistanceKm,
           'foot',
-          req.preferGreen,
+          reqPref,
           baseBearing,
+          variantOffset,
           req.ride.coordinates
         );
         return;
@@ -908,29 +1012,76 @@ export function WalkMapScreen() {
 
       setLoading(true);
       setError(null);
+      setInfoNotice(null);
       clearElevation();
 
       try {
         const fromCoord = req.ride.toStation.coordinate;
         const toCoord = req.ride.fromStation.coordinate;
-        const rawVia = generateReturnWalkWaypoints(
-          fromCoord,
-          toCoord,
-          req.walkDistanceKm,
-          sideSign
-        );
+        const directKm = getDistanceKm(fromCoord, toCoord);
 
-        let viaWaypoints = rawVia;
-        if (req.preferGreen && rawVia.length > 0) {
-          const snappedVia = await snapWaypointsBatch(rawVia, {
-            preferGreen: true,
-            activity: 'foot',
-            radiusMeters: 250,
-            fallbackRadiusMeters: 250,
-            areaCenter: fromCoord,
-          });
+        let effectivePref: RoutePreference = reqPref;
+        let usedFallback = false;
+        let viaWaypoints: LatLng[] = [];
+
+        if (reqPref === 'riverside') {
+          const corridor = await discoverRiversideCorridor(
+            fromCoord,
+            Math.max(req.walkDistanceKm, directKm + 1),
+            'foot',
+            controller.signal
+          );
           if (isStale()) return;
-          viaWaypoints = rawVia.map((pt, idx) => snappedVia[idx] ?? pt);
+
+          if (corridor && corridor.spinePoints.length > 0) {
+            const maxDetourKm = Math.max(req.walkDistanceKm * 1.45, directKm * 1.8);
+            const corridorCandidates = corridor.spinePoints.filter(pt => {
+              const dStart = getDistanceKm(fromCoord, pt);
+              const dEnd = getDistanceKm(pt, toCoord);
+              return dStart >= 0.15 && dEnd >= 0.15 && dStart + dEnd <= maxDetourKm;
+            });
+
+            if (corridorCandidates.length > 0) {
+              if (corridorCandidates.length === 1) {
+                viaWaypoints = [corridorCandidates[0]];
+              } else {
+                const firstIdx = Math.floor(corridorCandidates.length * 0.25);
+                const secondIdx = Math.min(
+                  corridorCandidates.length - 1,
+                  Math.max(firstIdx + 1, Math.floor(corridorCandidates.length * 0.75))
+                );
+                const pair = [corridorCandidates[firstIdx], corridorCandidates[secondIdx]];
+                viaWaypoints = sideSign === 1 ? pair : [pair[1], pair[0]];
+              }
+            }
+          }
+
+          if (viaWaypoints.length === 0) {
+            effectivePref = 'green';
+            usedFallback = true;
+          }
+        }
+
+        if (effectivePref !== 'riverside') {
+          const rawVia = generateReturnWalkWaypoints(
+            fromCoord,
+            toCoord,
+            req.walkDistanceKm,
+            sideSign
+          );
+
+          viaWaypoints = rawVia;
+          if (effectivePref === 'green' && rawVia.length > 0) {
+            const snappedVia = await snapWaypointsBatch(rawVia, {
+              preferGreen: true,
+              activity: 'foot',
+              radiusMeters: 250,
+              fallbackRadiusMeters: 250,
+              areaCenter: fromCoord,
+            });
+            if (isStale()) return;
+            viaWaypoints = rawVia.map((pt, idx) => snappedVia[idx] ?? pt);
+          }
         }
 
         let result: RouteResult;
@@ -949,6 +1100,10 @@ export function WalkMapScreen() {
             pathErr.code === 'NO_ROUTE' &&
             viaWaypoints.length > 0
           ) {
+            if (effectivePref === 'riverside') {
+              effectivePref = 'green';
+              usedFallback = true;
+            }
             result = await fetchRoutedPath(
               fromCoord,
               toCoord,
@@ -966,6 +1121,8 @@ export function WalkMapScreen() {
         applyGeneratedRouteResult(
           result,
           seq,
+          usedFallback ? 'green' : effectivePref,
+          usedFallback,
           [...req.ride.coordinates, ...result.coordinates]
         );
       } catch (err: unknown) {
@@ -994,7 +1151,14 @@ export function WalkMapScreen() {
     (req: MetroWalkPlanRequest) => {
       if (loading || trackingActive) return;
 
-      lastMetroRequestRef.current = req;
+      const reqPref: RoutePreference =
+        req.routePreference ?? (req.preferGreen ? 'green' : 'standard');
+
+      lastMetroRequestRef.current = {
+        ...req,
+        routePreference: reqPref,
+        preferGreen: reqPref !== 'standard',
+      };
       metroSideSignRef.current = 1;
       variantSeedRef.current = 0;
       userMovedStartRef.current = true;
@@ -1003,13 +1167,14 @@ export function WalkMapScreen() {
       setMetroModalOpen(false);
       setActivity('foot');
       setDistance(req.walkDistanceKm);
-      setPreferGreen(req.preferGreen);
+      setRoutePreference(reqPref);
       setSelectedSavedId(null);
+      setInfoNotice(null);
       setError(null);
       setActiveMetroLeg(req.ride);
       setStartPoint(req.ride.toStation.coordinate);
 
-      void runMetroWalkGeneration(req, 0, 1);
+      void runMetroWalkGeneration(lastMetroRequestRef.current, 0, 1);
     },
     [loading, trackingActive, runMetroWalkGeneration]
   );
@@ -1049,6 +1214,7 @@ export function WalkMapScreen() {
       createdAt: Date.now(),
       elevationGainM: elevationProfile?.gainMeters ?? null,
       elevations: elevationProfile?.elevations ? [...elevationProfile.elevations] : undefined,
+      routePreference: activeRoutePreference,
     };
     variantSeedRef.current = 0;
     lastMetroRequestRef.current = null;
@@ -1058,8 +1224,17 @@ export function WalkMapScreen() {
     setRouteCoords([]);
     setRouteInfo(null);
     clearElevation();
+    setInfoNotice(null);
     setError(null);
-  }, [loading, routeCoords, routeInfo, activity, elevationProfile, clearElevation]);
+  }, [
+    loading,
+    routeCoords,
+    routeInfo,
+    activity,
+    elevationProfile,
+    activeRoutePreference,
+    clearElevation,
+  ]);
 
   const handleRejectRoute = useCallback(() => {
     if (loading) return;
@@ -1069,6 +1244,7 @@ export function WalkMapScreen() {
     setRouteCoords([]);
     setRouteInfo(null);
     clearElevation();
+    setInfoNotice(null);
     setError(null);
   }, [loading, clearElevation]);
 
@@ -1118,6 +1294,7 @@ export function WalkMapScreen() {
       setRouteCoords([]);
       setRouteInfo(null);
       clearElevation();
+      setInfoNotice(null);
       setError(null);
       fitBoundsToCoords(target.coordinates);
     },
@@ -1160,6 +1337,7 @@ export function WalkMapScreen() {
       setRouteInfo(null);
       setSelectedSavedId(null);
       clearElevation();
+      setInfoNotice(null);
 
       try {
         cameraRef.current?.flyTo({
@@ -1182,6 +1360,10 @@ export function WalkMapScreen() {
     setError(null);
   }, []);
 
+  const handleDismissInfoNotice = useCallback(() => {
+    setInfoNotice(null);
+  }, []);
+
   const handleSelectPlace = useCallback((place: PlaceSearchResult) => {
     userMovedStartRef.current = true;
     pendingInitialFlyToRef.current = null;
@@ -1193,6 +1375,7 @@ export function WalkMapScreen() {
     setRouteInfo(null);
     setSelectedSavedId(null);
     clearElevation();
+    setInfoNotice(null);
     setError(null);
     setSearchOpen(false);
 
@@ -1230,6 +1413,7 @@ export function WalkMapScreen() {
         activity: r.activity,
         createdAt: r.createdAt,
         elevationGainM: r.elevationGainM,
+        routePreference: r.routePreference,
       })),
     [savedRoutes]
   );
@@ -1972,12 +2156,15 @@ export function WalkMapScreen() {
           onDirectionChange={setDirection}
           activity={activity}
           onActivityChange={setActivity}
-          preferGreen={preferGreen}
-          onPreferGreenChange={setPreferGreen}
+          routePreference={routePreference}
+          onRoutePreferenceChange={setRoutePreference}
+          activeRoutePreference={activeRoutePreference}
           onGenerate={handleGenerate}
           loading={loading}
           error={error}
           onDismissError={handleDismissError}
+          infoNotice={infoNotice}
+          onDismissInfoNotice={handleDismissInfoNotice}
           routeDistance={routeInfo?.distanceKm ?? null}
           routeDuration={routeInfo?.durationMin ?? null}
           elevationGainM={
@@ -2019,7 +2206,7 @@ export function WalkMapScreen() {
         alerts={metroAlerts}
         alertsLoading={metroAlertsLoading}
         defaultWalkDistanceKm={distance}
-        defaultPreferGreen={preferGreen}
+        defaultRoutePreference={routePreference}
         onRefreshAlerts={handleRefreshMetroAlerts}
         onPlanTrip={handlePlanMetroWalk}
         onClose={() => setMetroModalOpen(false)}
