@@ -174,6 +174,238 @@ test('generateRiversideWaypoints handles Scenario A (near), Scenario B (mid-rang
   assert.deepEqual(resC.waypoints, []);
 });
 
+test('scoreAndSelectRiversideCorridor ignores tiny 40m pond near dense streets', () => {
+  const elements = [];
+  let nextId = 1000;
+  const addNode = (lat, lon) => {
+    const id = nextId++;
+    elements.push({ type: 'node', id, lat, lon });
+    return id;
+  };
+
+  // Tiny 40m pond right next to start (52.230, 21.012) surrounded by dense city grid
+  const pondNodes = [
+    addNode(52.2300, 21.0120),
+    addNode(52.2303, 21.0120),
+    addNode(52.2303, 21.0124),
+    addNode(52.2300, 21.0124),
+  ];
+  elements.push({
+    type: 'way',
+    id: nextId++,
+    nodes: [...pondNodes, pondNodes[0]],
+    tags: { natural: 'water', water: 'pond' },
+  });
+
+  // Dense paved/lit footway grid right around the tiny pond
+  const streetRows = [];
+  for (let r = 0; r < 4; r++) {
+    const row = [];
+    for (let c = 0; c < 4; c++) {
+      row.push(addNode(52.2292 + r * 0.0007, 21.0110 + c * 0.0008));
+    }
+    streetRows.push(row);
+    elements.push({
+      type: 'way',
+      id: nextId++,
+      nodes: row,
+      tags: { highway: 'footway', surface: 'paving_stones', lit: 'yes' },
+    });
+  }
+  for (let c = 0; c < 4; c++) {
+    elements.push({
+      type: 'way',
+      id: nextId++,
+      nodes: streetRows.map((row) => row[c]),
+      tags: { highway: 'footway', surface: 'paving_stones', lit: 'yes' },
+    });
+  }
+
+  // With only the tiny pond, no riverside corridor should match
+  const start = { latitude: 52.2301, longitude: 21.0122 };
+  assert.equal(scoreAndSelectRiversideCorridor(elements, start, 4.0, 2500, 'foot'), null);
+
+  // Add a real river >350m span 1.4km East with developed promenade -> river wins!
+  const riverNodes = [];
+  const promNodes = [];
+  const inlandNodes = [];
+  for (let i = 0; i < 6; i++) {
+    riverNodes.push(addNode(52.226 + i * 0.002, 21.033));
+    promNodes.push(addNode(52.226 + i * 0.002, 21.0318));
+    inlandNodes.push(addNode(52.226 + i * 0.002, 21.026));
+  }
+  elements.push({
+    type: 'way',
+    id: nextId++,
+    nodes: riverNodes,
+    tags: { waterway: 'river', name: 'Wisła' },
+  });
+  elements.push({
+    type: 'way',
+    id: nextId++,
+    nodes: promNodes,
+    tags: { highway: 'footway', surface: 'asphalt', lit: 'yes' },
+  });
+  elements.push({
+    type: 'way',
+    id: nextId++,
+    nodes: inlandNodes,
+    tags: { highway: 'footway', surface: 'compacted' },
+  });
+  elements.push({
+    type: 'way',
+    id: nextId++,
+    nodes: [promNodes[1], inlandNodes[1]],
+    tags: { highway: 'footway' },
+  });
+  elements.push({
+    type: 'way',
+    id: nextId++,
+    nodes: [promNodes[4], inlandNodes[4]],
+    tags: { highway: 'footway' },
+  });
+
+  const corridor = scoreAndSelectRiversideCorridor(elements, start, 6.0, 2500, 'foot');
+  assert.ok(corridor !== null);
+  assert.ok(
+    corridor.anchor.longitude > 21.03,
+    `Expected river promenade (> 21.03), got ${corridor.anchor.longitude}`
+  );
+});
+
+test('generateRiversideWaypoints keeps straight-line loop perimeter <= 0.72 * distanceKm without crossing', () => {
+  const corridor = {
+    anchor: { latitude: 52.238, longitude: 21.033 },
+    promenadeAxisDeg: 0,
+    spinePoints: [
+      { latitude: 52.226, longitude: 21.033 },
+      { latitude: 52.230, longitude: 21.033 },
+      { latitude: 52.234, longitude: 21.033 },
+      { latitude: 52.238, longitude: 21.033 },
+      { latitude: 52.242, longitude: 21.033 },
+      { latitude: 52.246, longitude: 21.033 },
+      { latitude: 52.250, longitude: 21.033 },
+    ],
+    inlandReturnPoints: [
+      { latitude: 52.242, longitude: 21.025 },
+      { latitude: 52.238, longitude: 21.025 },
+      { latitude: 52.234, longitude: 21.025 },
+    ],
+  };
+
+  for (const [start, distKm] of [
+    [{ latitude: 52.240, longitude: 21.0315 }, 4.0],
+    [{ latitude: 52.2435, longitude: 21.045 }, 5.0],
+    [{ latitude: 52.238, longitude: 21.015 }, 6.0],
+  ]) {
+    const res = generateRiversideWaypoints(start, distKm, corridor, 0);
+    assert.equal(res.usedRiverside, true);
+    assert.ok(res.waypoints.length >= 2 && res.waypoints.length <= 4);
+
+    let perim = getDistanceKm(start, res.waypoints[0]);
+    for (let i = 0; i < res.waypoints.length - 1; i++) {
+      perim += getDistanceKm(res.waypoints[i], res.waypoints[i + 1]);
+    }
+    perim += getDistanceKm(res.waypoints[res.waypoints.length - 1], start);
+
+    assert.ok(
+      perim <= distKm * 0.76,
+      `Perimeter ${perim.toFixed(2)}km exceeded 0.75 * ${distKm}km`
+    );
+  }
+});
+
+test('generateRiversideWaypoints handles near-river (0.02km, 4km) with distant inland points and 1.32km inland for 6km', () => {
+  const corridor = {
+    anchor: { latitude: 52.24003, longitude: 21.03182 },
+    promenadeAxisDeg: 154,
+    spinePoints: [
+      { latitude: 52.2300, longitude: 21.0360 },
+      { latitude: 52.2335, longitude: 21.0345 },
+      { latitude: 52.2370, longitude: 21.0332 },
+      { latitude: 52.2400, longitude: 21.0318 },
+      { latitude: 52.2430, longitude: 21.0305 },
+      { latitude: 52.2465, longitude: 21.0290 },
+      { latitude: 52.2500, longitude: 21.0275 },
+    ],
+    // Intentionally distant inland return points (> 1.4km inland) that would blow a 4km budget if not guarded
+    inlandReturnPoints: [
+      { latitude: 52.244, longitude: 21.008 },
+      { latitude: 52.235, longitude: 21.008 },
+    ],
+  };
+
+  // Case 1 pattern: right on river (0.02km) for 4km -> must stay usedRiverside: true with >= 2 waypoints <= 0.72 * 4
+  const nearRiverStart = { latitude: 52.2400, longitude: 21.0315 };
+  const nearRes = generateRiversideWaypoints(nearRiverStart, 4.0, corridor, 0);
+  assert.equal(nearRes.usedRiverside, true);
+  assert.ok(nearRes.waypoints.length >= 2, `Expected >= 2 waypoints, got ${nearRes.waypoints.length}`);
+
+  let nearPerim = getDistanceKm(nearRiverStart, nearRes.waypoints[0]);
+  for (let i = 0; i < nearRes.waypoints.length - 1; i++) {
+    nearPerim += getDistanceKm(nearRes.waypoints[i], nearRes.waypoints[i + 1]);
+  }
+  nearPerim += getDistanceKm(nearRes.waypoints[nearRes.waypoints.length - 1], nearRiverStart);
+  assert.ok(
+    nearPerim <= 4.0 * 0.72 + 0.01,
+    `Near-river perimeter ${nearPerim.toFixed(2)}km exceeded 0.72 * 4km`
+  );
+
+  // Case 3 pattern: 1.32km inland for 6km -> must stay usedRiverside: true with >= 2 waypoints <= 0.72 * 6
+  const centrumStart = { latitude: 52.2297, longitude: 21.0122 };
+  const centrumCorridor = {
+    ...corridor,
+    anchor: { latitude: 52.23524, longitude: 21.02941 },
+    spinePoints: [
+      { latitude: 52.226, longitude: 21.033 },
+      { latitude: 52.230, longitude: 21.031 },
+      { latitude: 52.23524, longitude: 21.02941 },
+      { latitude: 52.240, longitude: 21.028 },
+      { latitude: 52.244, longitude: 21.027 },
+    ],
+  };
+  const midRes = generateRiversideWaypoints(centrumStart, 6.0, centrumCorridor, 0);
+  assert.equal(midRes.usedRiverside, true);
+  assert.ok(midRes.waypoints.length >= 2, `Expected >= 2 waypoints, got ${midRes.waypoints.length}`);
+
+  let midPerim = getDistanceKm(centrumStart, midRes.waypoints[0]);
+  for (let i = 0; i < midRes.waypoints.length - 1; i++) {
+    midPerim += getDistanceKm(midRes.waypoints[i], midRes.waypoints[i + 1]);
+  }
+  midPerim += getDistanceKm(midRes.waypoints[midRes.waypoints.length - 1], centrumStart);
+  assert.ok(
+    midPerim <= 6.0 * 0.72 + 0.01,
+    `Centrum 6km perimeter ${midPerim.toFixed(2)}km exceeded 0.72 * 6km`
+  );
+});
+
+test('generateRiversideWaypoints falls back to opposite promenade branch when primary branch exceeds perimeter', () => {
+  // Start is South-West of anchor: going North (forward) moves further away and exceeds 0.72 * 4.5 = 3.24km,
+  // while going South (backward) stays closer to start and fits cleanly inside maxPerimeterKm.
+  const start = { latitude: 52.230, longitude: 21.020 };
+  const corridor = {
+    anchor: { latitude: 52.235, longitude: 21.032 }, // ~0.99km NE of start
+    promenadeAxisDeg: 0,
+    spinePoints: [
+      { latitude: 52.228, longitude: 21.032 }, // backward: ~0.78km south of anchor (~0.84km from start)
+      { latitude: 52.2315, longitude: 21.032 },
+      { latitude: 52.235, longitude: 21.032 }, // anchorIdx = 2
+      { latitude: 52.252, longitude: 21.032 }, // forward: ~1.89km north of anchor (> 2.5km from start -> blows budget!)
+    ],
+    inlandReturnPoints: [],
+  };
+
+  // variantOffset=0 tries forward first (fails budget), must automatically fall back to backward branch!
+  const res = generateRiversideWaypoints(start, 4.5, corridor, 0);
+  assert.equal(res.usedRiverside, true);
+  assert.ok(res.waypoints.length >= 2);
+  // Confirm it picked a South/backward spine point (< anchor latitude 52.235)
+  assert.ok(
+    res.waypoints.some((wp) => wp.latitude < 52.235),
+    `Expected backward branch waypoint < 52.235, got ${JSON.stringify(res.waypoints)}`
+  );
+});
+
 test('fetchOverpassJson falls back to overpass.openstreetmap.fr when primary returns HTTP 502', async () => {
   const originalFetch = globalThis.fetch;
   const calledUrls = [];

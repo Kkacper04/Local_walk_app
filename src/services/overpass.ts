@@ -42,8 +42,8 @@ const UNPAVED_SURFACES = new Set([
   'earth',
 ]);
 const WATER_WAYS = new Set(['river', 'canal']);
-const QUAY_TYPES = new Set(['quay', 'embankment']);
-const NATURAL_WATER_TYPES = new Set(['river', 'canal', 'lake', 'pond', 'reservoir']);
+const NATURAL_WATER_TYPES = new Set(['river', 'canal']);
+const MIN_RIVER_WATER_SPAN_METERS = 350;
 const PARK_LEISURE_TYPES = new Set([
   'park',
   'garden',
@@ -419,7 +419,10 @@ function buildRoadGraph(
       const isBridge = Boolean(elem.tags?.bridge && elem.tags.bridge !== 'no');
       const isWaterfrontPath =
         activity === 'bicycle'
-          ? highwayTag === 'cycleway' || highwayTag === 'path'
+          ? highwayTag === 'cycleway' ||
+            highwayTag === 'path' ||
+            (PEDESTRIAN_ONLY_HIGHWAYS.has(highwayTag) &&
+              BICYCLE_ALLOWED_VALUES.has(elem.tags?.bicycle || ''))
           : WATERFRONT_HIGHWAYS.has(highwayTag);
       const surfaceTag = elem.tags?.surface || '';
       const isPaved = PAVED_SURFACES.has(surfaceTag);
@@ -682,11 +685,17 @@ function findBestCandidateInGraph(
   return bestCandidate ? bestCandidate.coords : null;
 }
 
-function buildWayFilterClause(activity: OverpassActivity): string {
+function buildWayFilterClauses(
+  activity: OverpassActivity,
+  aroundArgs: string
+): string {
   if (activity === 'bicycle') {
-    return 'way["highway"~"residential|living_street|tertiary|secondary|cycleway|path|track"]["bicycle"!="no"]';
+    return [
+      `way["highway"~"residential|living_street|tertiary|secondary|cycleway|path|track"]["bicycle"!="no"](around:${aroundArgs});`,
+      `way["highway"~"footway|pedestrian"]["bicycle"~"yes|designated|permissive"](around:${aroundArgs});`,
+    ].join('\n    ');
   }
-  return `way["highway"~"${HIGHWAY_REGEX}"]`;
+  return `way["highway"~"${HIGHWAY_REGEX}"](around:${aroundArgs});`;
 }
 
 async function fetchSingleCenterGraph(
@@ -694,10 +703,15 @@ async function fetchSingleCenterGraph(
   downloadRadius: number,
   activity: OverpassActivity = 'foot'
 ): Promise<RoadGraph | null> {
-  const wayClause = buildWayFilterClause(activity);
+  const wayClauses = buildWayFilterClauses(
+    activity,
+    `${Math.round(downloadRadius)},${center.latitude},${center.longitude}`
+  );
   const query = `
     [out:json][timeout:6];
-    ${wayClause}(around:${Math.round(downloadRadius)},${center.latitude},${center.longitude});
+    (
+      ${wayClauses}
+    );
     out body;
     >;
     out skel qt;
@@ -810,11 +824,12 @@ export async function snapWaypointsBatch(
         };
       }
     } else {
-      const wayClause = buildWayFilterClause(activity);
       const aroundClauses = waypoints
-        .map(
-          (wp) =>
-            `${wayClause}(around:${Math.round(patchDownloadRadius)},${wp.latitude},${wp.longitude});`
+        .map((wp) =>
+          buildWayFilterClauses(
+            activity,
+            `${Math.round(patchDownloadRadius)},${wp.latitude},${wp.longitude}`
+          )
         )
         .join('\n      ');
       const query = `
@@ -977,19 +992,22 @@ export function scoreAndSelectRiversideCorridor(
   }
 
   const waterPoints: LatLng[] = [];
+  const embankmentPoints: LatLng[] = [];
   const parkPoints: LatLng[] = [];
 
   for (const elem of elements) {
     if (elem.type !== 'way' || !elem.tags) continue;
     const tags = elem.tags;
 
-    const isWaterFeature =
+    const isCoreWaterFeature =
       (tags.waterway && WATER_WAYS.has(tags.waterway)) ||
-      (tags.man_made && QUAY_TYPES.has(tags.man_made)) ||
+      tags.man_made === 'quay' ||
       (tags.natural === 'water' &&
-        (!tags.water || NATURAL_WATER_TYPES.has(tags.water)));
+        Boolean(tags.water && NATURAL_WATER_TYPES.has(tags.water)));
+    const isEmbankmentFeature = !isCoreWaterFeature && tags.man_made === 'embankment';
 
-    if (isWaterFeature) {
+    if (isCoreWaterFeature || isEmbankmentFeature) {
+      const targetList = isCoreWaterFeature ? waterPoints : embankmentPoints;
       if (Array.isArray(elem.nodes) && elem.nodes.length > 0) {
         let prevCoord: LatLng | null = null;
         for (const nId of elem.nodes) {
@@ -1001,18 +1019,18 @@ export function scoreAndSelectRiversideCorridor(
               const steps = Math.min(25, Math.ceil(segMeters / 60));
               for (let s = 1; s < steps; s++) {
                 const t = s / steps;
-                waterPoints.push({
+                targetList.push({
                   latitude: prevCoord.latitude + (coord.latitude - prevCoord.latitude) * t,
                   longitude: prevCoord.longitude + (coord.longitude - prevCoord.longitude) * t,
                 });
               }
             }
           }
-          waterPoints.push(coord);
+          targetList.push(coord);
           prevCoord = coord;
         }
       } else if (elem.center) {
-        waterPoints.push({ latitude: elem.center.lat, longitude: elem.center.lon });
+        targetList.push({ latitude: elem.center.lat, longitude: elem.center.lon });
       }
       continue;
     }
@@ -1049,6 +1067,23 @@ export function scoreAndSelectRiversideCorridor(
 
   const graph = buildRoadGraph(elements, [start], queryRadiusMeters, activity);
   const CELL_SIZE_M = 180;
+  const coreWaterGrid = buildSpatialGrid(
+    waterPoints,
+    start.latitude,
+    start.longitude,
+    CELL_SIZE_M
+  );
+  const metersPerDegLon = METERS_PER_DEG_LAT * Math.cos(degToRad(start.latitude));
+  if (embankmentPoints.length > 0) {
+    for (const emb of embankmentPoints) {
+      const ex = (emb.longitude - start.longitude) * metersPerDegLon;
+      const ey = (emb.latitude - start.latitude) * METERS_PER_DEG_LAT;
+      const nearCore = findNearestInGrid(coreWaterGrid, ex, ey, CELL_SIZE_M, 2);
+      if (nearCore.distanceMeters <= 300) {
+        waterPoints.push(emb);
+      }
+    }
+  }
   const waterGrid = buildSpatialGrid(
     waterPoints,
     start.latitude,
@@ -1061,8 +1096,6 @@ export function scoreAndSelectRiversideCorridor(
     start.longitude,
     CELL_SIZE_M
   );
-
-  const metersPerDegLon = METERS_PER_DEG_LAT * Math.cos(degToRad(start.latitude));
 
   interface ScoredNode {
     nodeId: number;
@@ -1196,7 +1229,28 @@ export function scoreAndSelectRiversideCorridor(
     }
 
     if (clusterNodes.length >= 4 && totalScore >= 12) {
-      clusters.push({ nodes: clusterNodes, totalScore, minStartDistKm });
+      // Ensure the water feature(s) adjacent to this cluster span >= 350m
+      // so tiny decorative pools/basins/embankments never qualify.
+      let minWaterLat = Infinity;
+      let maxWaterLat = -Infinity;
+      let minWaterLon = Infinity;
+      let maxWaterLon = -Infinity;
+      for (const n of clusterNodes) {
+        const w = n.nearestWaterCoord;
+        if (w.latitude < minWaterLat) minWaterLat = w.latitude;
+        if (w.latitude > maxWaterLat) maxWaterLat = w.latitude;
+        if (w.longitude < minWaterLon) minWaterLon = w.longitude;
+        if (w.longitude > maxWaterLon) maxWaterLon = w.longitude;
+      }
+      const waterSpanMeters =
+        getDistanceKm(
+          { latitude: minWaterLat, longitude: minWaterLon },
+          { latitude: maxWaterLat, longitude: maxWaterLon }
+        ) * 1000;
+
+      if (waterSpanMeters >= MIN_RIVER_WATER_SPAN_METERS) {
+        clusters.push({ nodes: clusterNodes, totalScore, minStartDistKm });
+      }
     }
   }
 
@@ -1361,7 +1415,7 @@ export async function discoverRiversideCorridor(
     return null;
   }
 
-  const radius = Math.round(clamp(requestedKm * 650, 1800, 3200));
+  const radius = Math.round(clamp(requestedKm * 650, 2000, 3500));
   const roundedLat = Math.round(start.latitude * 200) / 200;
   const roundedLon = Math.round(start.longitude * 200) / 200;
   const cacheKey = `${activity}:${roundedLat}:${roundedLon}:${radius}`;
@@ -1375,14 +1429,17 @@ export async function discoverRiversideCorridor(
     return cachedRiversideCorridor.corridor;
   }
 
-  const wayClause = buildWayFilterClause(activity);
+  const wayClauses = buildWayFilterClauses(
+    activity,
+    `${radius},${start.latitude},${start.longitude}`
+  );
   const query = `
     [out:json][timeout:8];
     (
-      ${wayClause}(around:${radius},${start.latitude},${start.longitude});
+      ${wayClauses}
       way["waterway"~"river|canal"](around:${radius},${start.latitude},${start.longitude});
       way["man_made"~"quay|embankment"](around:${radius},${start.latitude},${start.longitude});
-      way["natural"="water"]["water"~"river|canal|lake|pond|reservoir"](around:${radius},${start.latitude},${start.longitude});
+      way["natural"="water"]["water"~"river|canal"](around:${radius},${start.latitude},${start.longitude});
     );
     out body;
     >;
