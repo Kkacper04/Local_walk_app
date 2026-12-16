@@ -419,3 +419,181 @@ export function generateReturnWalkWaypoints(
     destinationPoint(p2Base, hKm, perpBearing),
   ];
 }
+
+export type RoutePreference = 'standard' | 'green' | 'riverside';
+
+export interface RiversideCorridorInput {
+  anchor: LatLng;
+  promenadeAxisDeg: number;
+  spinePoints: LatLng[];
+  inlandReturnPoints: LatLng[];
+}
+
+/**
+ * Generates riverside + green loop waypoints from a discovered waterfront corridor.
+ * Returns `{ waypoints: [], usedRiverside: false }` when the river is too far for
+ * `distanceKm` (Scenario C) or when no spine points are available.
+ */
+export function generateRiversideWaypoints(
+  start: LatLng,
+  distanceKm: number,
+  corridor: RiversideCorridorInput,
+  variantOffset: number = 0
+): { waypoints: LatLng[]; usedRiverside: boolean } {
+  if (
+    !Number.isFinite(distanceKm) ||
+    distanceKm <= 0 ||
+    !corridor ||
+    !Array.isArray(corridor.spinePoints) ||
+    corridor.spinePoints.length === 0
+  ) {
+    return { waypoints: [], usedRiverside: false };
+  }
+
+  const distToAnchorKm = getDistanceKm(start, corridor.anchor);
+  if (distToAnchorKm * 2.3 > Math.max(distanceKm, 1.5)) {
+    return { waypoints: [], usedRiverside: false };
+  }
+
+  const spine = corridor.spinePoints;
+  let anchorIdx = 0;
+  let minAnchorDist = Infinity;
+  for (let i = 0; i < spine.length; i++) {
+    const d = getDistanceKm(corridor.anchor, spine[i]);
+    if (d < minAnchorDist) {
+      minAnchorDist = d;
+      anchorIdx = i;
+    }
+  }
+
+  const targetWaterfrontKm = clamp(
+    (distanceKm - distToAnchorKm * 1.8) * 0.55,
+    0.3,
+    distanceKm * 0.5
+  );
+
+  const forwardLen = (() => {
+    let acc = 0;
+    for (let i = anchorIdx; i < spine.length - 1; i++) {
+      acc += getDistanceKm(spine[i], spine[i + 1]);
+    }
+    return acc;
+  })();
+
+  const backwardLen = (() => {
+    let acc = 0;
+    for (let i = anchorIdx; i > 0; i--) {
+      acc += getDistanceKm(spine[i], spine[i - 1]);
+    }
+    return acc;
+  })();
+
+  let goForward = variantOffset % 2 === 0;
+  if (goForward && forwardLen < targetWaterfrontKm * 0.45 && backwardLen > forwardLen) {
+    goForward = false;
+  } else if (!goForward && backwardLen < targetWaterfrontKm * 0.45 && forwardLen > backwardLen) {
+    goForward = true;
+  }
+
+  const orderedBranch: LatLng[] = [];
+  if (goForward) {
+    for (let i = anchorIdx; i < spine.length; i++) {
+      orderedBranch.push(spine[i]);
+    }
+  } else {
+    for (let i = anchorIdx; i >= 0; i--) {
+      orderedBranch.push(spine[i]);
+    }
+  }
+
+  const selectedSpine: LatLng[] = [];
+  let walkedKm = 0;
+  for (let i = 0; i < orderedBranch.length; i++) {
+    const pt = orderedBranch[i];
+    if (i > 0) {
+      walkedKm += getDistanceKm(orderedBranch[i - 1], pt);
+    }
+    if (walkedKm > targetWaterfrontKm && selectedSpine.length >= 2) {
+      break;
+    }
+    const lastSelected = selectedSpine[selectedSpine.length - 1];
+    if (!lastSelected || getDistanceKm(lastSelected, pt) >= 0.14) {
+      selectedSpine.push(pt);
+    }
+    if (selectedSpine.length >= 3 && walkedKm >= targetWaterfrontKm * 0.75) {
+      break;
+    }
+  }
+
+  if (selectedSpine.length === 0) {
+    selectedSpine.push(corridor.anchor);
+  }
+
+  const waypoints: LatLng[] = [];
+  const pushIfSeparated = (pt: LatLng, minKm = 0.12) => {
+    if (getDistanceKm(start, pt) < 0.08) return;
+    const prev = waypoints[waypoints.length - 1];
+    if (!prev || getDistanceKm(prev, pt) >= minKm) {
+      waypoints.push(pt);
+    }
+  };
+
+  if (distToAnchorKm > 0.35) {
+    pushIfSeparated(corridor.anchor, 0.1);
+  }
+
+  for (const pt of selectedSpine) {
+    pushIfSeparated(pt, 0.12);
+  }
+
+  const lastWaterfront = waypoints[waypoints.length - 1] ?? corridor.anchor;
+
+  const inlandPool = Array.isArray(corridor.inlandReturnPoints)
+    ? corridor.inlandReturnPoints.filter(
+        (pt) =>
+          getDistanceKm(start, pt) >= 0.15 &&
+          getDistanceKm(lastWaterfront, pt) >= 0.15
+      )
+    : [];
+
+  if (inlandPool.length > 0) {
+    const midReturn = {
+      latitude: (lastWaterfront.latitude + start.latitude) / 2,
+      longitude: (lastWaterfront.longitude + start.longitude) / 2,
+    };
+    const sortedInland = [...inlandPool].sort(
+      (a, b) => getDistanceKm(a, midReturn) - getDistanceKm(b, midReturn)
+    );
+    const chosenIdx = Math.abs(variantOffset) % Math.min(sortedInland.length, 3);
+    const firstInland = sortedInland[chosenIdx];
+    pushIfSeparated(firstInland, 0.15);
+
+    if (distanceKm >= 4.5 && sortedInland.length > 1) {
+      const secondInland = sortedInland.find(
+        (pt) => getDistanceKm(pt, firstInland) >= 0.35
+      );
+      if (secondInland) {
+        pushIfSeparated(secondInland, 0.15);
+      }
+    }
+  } else {
+    const chordDist = getDistanceKm(lastWaterfront, start);
+    const chordBearing = calculateBearing(lastWaterfront, start);
+    const perpSign = variantOffset % 2 === 0 ? 1 : -1;
+    const fallbackInland =
+      distToAnchorKm > 0.25 && chordDist > 0.25
+        ? destinationPoint(lastWaterfront, chordDist * 0.5, chordBearing)
+        : destinationPoint(
+            lastWaterfront,
+            clamp(distanceKm * 0.12, 0.15, 0.6),
+            (corridor.promenadeAxisDeg + perpSign * 90 + 360) % 360
+          );
+    pushIfSeparated(fallbackInland, 0.12);
+  }
+
+  if (waypoints.length === 0) {
+    waypoints.push(corridor.anchor);
+  }
+
+  return { waypoints, usedRiverside: true };
+}

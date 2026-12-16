@@ -1,12 +1,19 @@
-import { LatLng, getDistanceKm } from '../utils/geo';
+import type { LatLng } from '../utils/geo';
 
-const OVERPASS_URL = 'https://overpass-api.de/api/interpreter';
+const OVERPASS_ENDPOINTS = [
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.openstreetmap.fr/api/interpreter',
+];
 const OVERPASS_TIMEOUT_MS = 7000;
+const RIVERSIDE_TIMEOUT_MS = 8000;
 const TRANSIENT_COOLDOWN_MS = 20000;
 const GRAPH_CACHE_TTL_MS = 30000;
+const RIVERSIDE_CACHE_TTL_MS = 45000;
 const SINGLE_AREA_MAX_RADIUS_METERS = 2200;
 const MAX_CANDIDATE_BFS = 120;
 const MAX_BFS_VISITED = 400;
+const EARTH_RADIUS_KM = 6371;
+const METERS_PER_DEG_LAT = 111320;
 
 const HIGHWAY_REGEX =
   'residential|living_street|tertiary|secondary|cycleway|footway|path|track|pedestrian';
@@ -14,12 +21,42 @@ const FOOT_GREEN_HIGHWAYS = new Set(['footway', 'path', 'track', 'pedestrian']);
 const BICYCLE_GREEN_HIGHWAYS = new Set(['cycleway', 'path', 'track']);
 const PEDESTRIAN_ONLY_HIGHWAYS = new Set(['footway', 'pedestrian']);
 const BICYCLE_ALLOWED_VALUES = new Set(['yes', 'designated', 'permissive']);
+const WATERFRONT_HIGHWAYS = new Set(['footway', 'pedestrian', 'cycleway']);
+const PAVED_SURFACES = new Set([
+  'paved',
+  'asphalt',
+  'paving_stones',
+  'concrete',
+  'concrete:plates',
+  'sett',
+  'cobblestone',
+  'compacted',
+]);
+const UNPAVED_SURFACES = new Set([
+  'sand',
+  'mud',
+  'ground',
+  'dirt',
+  'grass',
+  'unpaved',
+  'earth',
+]);
+const WATER_WAYS = new Set(['river', 'canal']);
+const QUAY_TYPES = new Set(['quay', 'embankment']);
+const NATURAL_WATER_TYPES = new Set(['river', 'canal', 'lake', 'pond', 'reservoir']);
+const PARK_LEISURE_TYPES = new Set([
+  'park',
+  'garden',
+  'nature_reserve',
+  'recreation_ground',
+]);
+const PARK_LANDUSE_TYPES = new Set(['forest', 'meadow']);
 
 let overpassCooldownUntil = 0;
 
 export type OverpassActivity = 'foot' | 'bicycle';
 
-interface OverpassElement {
+export interface OverpassElement {
   type: string;
   id: number;
   lat?: number;
@@ -33,6 +70,13 @@ interface OverpassElement {
     name?: string;
     highway?: string;
     bicycle?: string;
+    surface?: string;
+    lit?: string;
+    bridge?: string;
+    waterway?: string;
+    man_made?: string;
+    natural?: string;
+    water?: string;
     leisure?: string;
     landuse?: string;
   };
@@ -44,6 +88,11 @@ interface NodeInfo {
   ways: Set<number>;
   isTerminalOf: Set<number>;
   hasGreenWay: boolean;
+  hasWaterfrontPath: boolean;
+  hasPavedSurface: boolean;
+  hasUnpavedSurface: boolean;
+  isLit: boolean;
+  hasNonBridgeWay: boolean;
   distToNearestCenterMeters: number;
 }
 
@@ -51,12 +100,14 @@ interface WayInfo {
   id: number;
   isClosed: boolean;
   type: 'green' | 'street';
+  isBridge: boolean;
   nodes: number[];
 }
 
 interface RoadGraph {
   nodesMap: Map<number, NodeInfo>;
   adjacency: Map<number, Set<number>>;
+  nonBridgeAdjacency: Map<number, Set<number>>;
   prunedDeadEnds: Set<number>;
   queryRadiusMeters: number;
 }
@@ -69,7 +120,24 @@ interface CachedAreaGraph {
   graph: RoadGraph;
 }
 
+export interface RiversideCorridor {
+  anchor: LatLng;
+  promenadeAxisDeg: number;
+  spinePoints: LatLng[];
+  inlandReturnPoints: LatLng[];
+  waterCenter: LatLng;
+  score: number;
+}
+
+interface CachedRiversideCorridor {
+  key: string;
+  center: LatLng;
+  expiresAt: number;
+  corridor: RiversideCorridor | null;
+}
+
 let cachedAreaGraph: CachedAreaGraph | null = null;
+let cachedRiversideCorridor: CachedRiversideCorridor | null = null;
 
 export interface SnapBatchOptions {
   /** Prefer green ways (footway/path/track/pedestrian for foot; cycleway/path/track for bicycle) */
@@ -86,68 +154,137 @@ export interface SnapBatchOptions {
   areaRadiusMeters?: number;
 }
 
+function degToRad(deg: number): number {
+  return (deg * Math.PI) / 180;
+}
+
+function radToDeg(rad: number): number {
+  return (rad * 180) / Math.PI;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+function getDistanceKm(p1: LatLng, p2: LatLng): number {
+  const dLat = degToRad(p2.latitude - p1.latitude);
+  const dLon = degToRad(p2.longitude - p1.longitude);
+  const sinLat = Math.sin(dLat / 2);
+  const sinLon = Math.sin(dLon / 2);
+  const a = clamp(
+    sinLat * sinLat +
+      Math.cos(degToRad(p1.latitude)) *
+        Math.cos(degToRad(p2.latitude)) *
+        sinLon *
+        sinLon,
+    0,
+    1
+  );
+  return EARTH_RADIUS_KM * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function calculateBearing(p1: LatLng, p2: LatLng): number {
+  const φ1 = degToRad(p1.latitude);
+  const λ1 = degToRad(p1.longitude);
+  const φ2 = degToRad(p2.latitude);
+  const λ2 = degToRad(p2.longitude);
+
+  const y = Math.sin(λ2 - λ1) * Math.cos(φ2);
+  const x =
+    Math.cos(φ1) * Math.sin(φ2) -
+    Math.sin(φ1) * Math.cos(φ2) * Math.cos(λ2 - λ1);
+
+  return (radToDeg(Math.atan2(y, x)) + 360) % 360;
+}
+
 function isTransientOverpassStatus(status: number): boolean {
   return status === 429 || status === 502 || status === 503 || status === 504;
 }
 
+export function resetOverpassCooldown(): void {
+  overpassCooldownUntil = 0;
+}
+
 /**
- * Executes an Overpass POST query with a client-side AbortController timeout
- * and short cooldown on HTTP 429, 502/503/504, or timeouts so retries fail fast.
+ * Executes an Overpass POST query with automatic fallback across `OVERPASS_ENDPOINTS`,
+ * client-side `AbortController` timeouts, and a 20s cooldown triggered only when all mirrors fail.
  */
-async function fetchOverpassJson(
+export async function fetchOverpassJson(
   query: string,
-  timeoutMs: number = OVERPASS_TIMEOUT_MS
+  timeoutMs: number = OVERPASS_TIMEOUT_MS,
+  externalSignal?: AbortSignal
 ): Promise<{ elements?: OverpassElement[] } | null> {
-  if (Date.now() < overpassCooldownUntil) {
+  if (externalSignal?.aborted || Date.now() < overpassCooldownUntil) {
     return null;
   }
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  let sawTransientFailure = false;
 
-  try {
-    const response = await fetch(OVERPASS_URL, {
-      method: 'POST',
-      signal: controller.signal,
-      body: `data=${encodeURIComponent(query)}`,
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        'User-Agent': 'WalkLoopApp/1.0',
-      },
-    });
-
-    if (isTransientOverpassStatus(response.status)) {
-      overpassCooldownUntil = Date.now() + TRANSIENT_COOLDOWN_MS;
-      console.warn(
-        `Overpass API transient error (HTTP ${response.status}); cooling down for ${TRANSIENT_COOLDOWN_MS / 1000}s.`
-      );
+  for (const endpoint of OVERPASS_ENDPOINTS) {
+    if (externalSignal?.aborted) {
       return null;
     }
 
-    if (response.status >= 500) {
-      console.warn(`Overpass API server error (HTTP ${response.status}).`);
-      return null;
-    }
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    const onExternalAbort = () => controller.abort();
+    externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
 
-    if (!response.ok) {
-      console.warn(`Overpass API HTTP ${response.status}: ${response.statusText}`);
-      return null;
-    }
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        signal: controller.signal,
+        body: `data=${encodeURIComponent(query)}`,
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'User-Agent': 'LocalWalkApp/1.0',
+        },
+      });
 
-    return await response.json();
-  } catch (error: any) {
-    if (error?.name === 'AbortError') {
-      overpassCooldownUntil = Date.now() + TRANSIENT_COOLDOWN_MS;
-      console.warn(
-        `Overpass API request timed out after ${timeoutMs}ms; cooling down for ${TRANSIENT_COOLDOWN_MS / 1000}s.`
-      );
-    } else {
-      console.warn('Overpass API fetch failed:', error);
+      if (isTransientOverpassStatus(response.status)) {
+        sawTransientFailure = true;
+        console.warn(
+          `Overpass transient HTTP ${response.status} from ${endpoint}; trying fallback mirror if available.`
+        );
+        continue;
+      }
+
+      if (response.status >= 500) {
+        sawTransientFailure = true;
+        console.warn(`Overpass server error (HTTP ${response.status}) from ${endpoint}.`);
+        continue;
+      }
+
+      if (!response.ok) {
+        console.warn(`Overpass API HTTP ${response.status}: ${response.statusText}`);
+        return null;
+      }
+
+      return await response.json();
+    } catch (error: any) {
+      if (externalSignal?.aborted) {
+        return null;
+      }
+      sawTransientFailure = true;
+      if (error?.name === 'AbortError') {
+        console.warn(`Overpass request timed out after ${timeoutMs}ms on ${endpoint}.`);
+      } else {
+        console.warn(`Overpass fetch failed on ${endpoint}:`, error);
+      }
+    } finally {
+      clearTimeout(timeoutId);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
     }
-    return null;
-  } finally {
-    clearTimeout(timeoutId);
   }
+
+  if (sawTransientFailure && !externalSignal?.aborted) {
+    overpassCooldownUntil = Date.now() + TRANSIENT_COOLDOWN_MS;
+    console.warn(
+      `All Overpass mirrors failed; cooling down for ${TRANSIENT_COOLDOWN_MS / 1000}s.`
+    );
+  }
+
+  return null;
 }
 
 export async function findNearestGreenArea(
@@ -203,6 +340,9 @@ function isWayAllowedForActivity(
   bicycleTag: string | undefined,
   activity: OverpassActivity
 ): boolean {
+  if (!highwayTag) {
+    return false;
+  }
   if (activity !== 'bicycle') {
     return true;
   }
@@ -220,7 +360,7 @@ function isWayAllowedForActivity(
 
 /**
  * Builds an adjacency graph from Overpass elements and prunes interior dead-ends
- * while preserving boundary exit nodes.
+ * while preserving boundary exit nodes and keeping non-bridge edges separated.
  */
 function buildRoadGraph(
   elements: OverpassElement[],
@@ -255,6 +395,11 @@ function buildRoadGraph(
         ways: new Set<number>(),
         isTerminalOf: new Set<number>(),
         hasGreenWay: false,
+        hasWaterfrontPath: false,
+        hasPavedSurface: false,
+        hasUnpavedSurface: false,
+        isLit: false,
+        hasNonBridgeWay: false,
         distToNearestCenterMeters: minCenterDistMeters,
       });
     }
@@ -271,12 +416,21 @@ function buildRoadGraph(
       const nodes = elem.nodes;
       const isClosed = nodes[0] === nodes[nodes.length - 1];
       const isGreen = greenSet.has(highwayTag);
-      const type = isGreen ? 'green' : 'street';
+      const isBridge = Boolean(elem.tags?.bridge && elem.tags.bridge !== 'no');
+      const isWaterfrontPath =
+        activity === 'bicycle'
+          ? highwayTag === 'cycleway' || highwayTag === 'path'
+          : WATERFRONT_HIGHWAYS.has(highwayTag);
+      const surfaceTag = elem.tags?.surface || '';
+      const isPaved = PAVED_SURFACES.has(surfaceTag);
+      const isUnpaved = UNPAVED_SURFACES.has(surfaceTag);
+      const isLit = elem.tags?.lit === 'yes';
 
       waysMap.set(wayId, {
         id: wayId,
         isClosed,
-        type,
+        type: isGreen ? 'green' : 'street',
+        isBridge,
         nodes,
       });
 
@@ -285,8 +439,13 @@ function buildRoadGraph(
         const nodeEntry = nodesMap.get(nodeId);
         if (nodeEntry) {
           nodeEntry.ways.add(wayId);
-          if (isGreen) {
-            nodeEntry.hasGreenWay = true;
+          if (isGreen) nodeEntry.hasGreenWay = true;
+          if (!isBridge) {
+            nodeEntry.hasNonBridgeWay = true;
+            if (isWaterfrontPath) nodeEntry.hasWaterfrontPath = true;
+            if (isPaved) nodeEntry.hasPavedSurface = true;
+            if (isUnpaved) nodeEntry.hasUnpavedSurface = true;
+            if (isLit) nodeEntry.isLit = true;
           }
           if (i === 0 || i === nodes.length - 1) {
             nodeEntry.isTerminalOf.add(wayId);
@@ -297,8 +456,10 @@ function buildRoadGraph(
   }
 
   const adjacency = new Map<number, Set<number>>();
+  const nonBridgeAdjacency = new Map<number, Set<number>>();
   nodesMap.forEach((_, id) => {
     adjacency.set(id, new Set<number>());
+    nonBridgeAdjacency.set(id, new Set<number>());
   });
 
   waysMap.forEach((way) => {
@@ -309,6 +470,10 @@ function buildRoadGraph(
       if (n1 !== n2 && nodesMap.has(n1) && nodesMap.has(n2)) {
         adjacency.get(n1)!.add(n2);
         adjacency.get(n2)!.add(n1);
+        if (!way.isBridge) {
+          nonBridgeAdjacency.get(n1)!.add(n2);
+          nonBridgeAdjacency.get(n2)!.add(n1);
+        }
       }
     }
   });
@@ -343,13 +508,16 @@ function buildRoadGraph(
           }
         }
       }
+      nonBridgeAdjacency.get(v)?.delete(u);
     }
     neighbors.clear();
+    nonBridgeAdjacency.get(u)?.clear();
   }
 
   return {
     nodesMap,
     adjacency,
+    nonBridgeAdjacency,
     prunedDeadEnds,
     queryRadiusMeters,
   };
@@ -589,7 +757,6 @@ export async function snapWaypointsBatch(
   const maxSnapRadius = Math.max(radiusMeters, fallbackRadiusMeters);
   const patchDownloadRadius = Math.max(maxSnapRadius + 450, 750);
 
-  // Check if a recently fetched area graph already covers every waypoint + download pad
   let graph: RoadGraph | null = null;
   if (
     cachedAreaGraph &&
@@ -677,4 +844,575 @@ export async function snapWaypointsBatch(
     }
     return findBestCandidateInGraph(graph!, wp, fallbackRadiusMeters, false);
   });
+}
+
+interface SpatialPoint {
+  x: number;
+  y: number;
+  coord: LatLng;
+}
+
+function buildSpatialGrid(
+  points: LatLng[],
+  refLat: number,
+  refLon: number,
+  cellSizeMeters: number
+): Map<string, SpatialPoint[]> {
+  const metersPerDegLon = METERS_PER_DEG_LAT * Math.cos(degToRad(refLat));
+  const grid = new Map<string, SpatialPoint[]>();
+
+  for (const coord of points) {
+    const x = (coord.longitude - refLon) * metersPerDegLon;
+    const y = (coord.latitude - refLat) * METERS_PER_DEG_LAT;
+    const cx = Math.floor(x / cellSizeMeters);
+    const cy = Math.floor(y / cellSizeMeters);
+    const key = `${cx},${cy}`;
+    let bucket = grid.get(key);
+    if (!bucket) {
+      bucket = [];
+      grid.set(key, bucket);
+    }
+    bucket.push({ x, y, coord });
+  }
+
+  return grid;
+}
+
+function findNearestInGrid(
+  grid: Map<string, SpatialPoint[]>,
+  x: number,
+  y: number,
+  cellSizeMeters: number,
+  cellRadius: number
+): { distanceMeters: number; point: SpatialPoint | null } {
+  const cx = Math.floor(x / cellSizeMeters);
+  const cy = Math.floor(y / cellSizeMeters);
+  let bestDistSq = Infinity;
+  let bestPoint: SpatialPoint | null = null;
+
+  for (let dx = -cellRadius; dx <= cellRadius; dx++) {
+    for (let dy = -cellRadius; dy <= cellRadius; dy++) {
+      const bucket = grid.get(`${cx + dx},${cy + dy}`);
+      if (!bucket) continue;
+      for (const pt of bucket) {
+        const ddx = pt.x - x;
+        const ddy = pt.y - y;
+        const distSq = ddx * ddx + ddy * ddy;
+        if (distSq < bestDistSq) {
+          bestDistSq = distSq;
+          bestPoint = pt;
+        }
+      }
+    }
+  }
+
+  return {
+    distanceMeters: bestPoint ? Math.sqrt(bestDistSq) : Infinity,
+    point: bestPoint,
+  };
+}
+
+function computePrincipalAxisDeg(points: LatLng[], refLat: number, refLon: number): number {
+  if (points.length < 2) return 0;
+  const metersPerDegLon = METERS_PER_DEG_LAT * Math.cos(degToRad(refLat));
+  let meanX = 0;
+  let meanY = 0;
+  const coordsXY = points.map((p) => {
+    const x = (p.longitude - refLon) * metersPerDegLon;
+    const y = (p.latitude - refLat) * METERS_PER_DEG_LAT;
+    meanX += x;
+    meanY += y;
+    return { x, y };
+  });
+  meanX /= points.length;
+  meanY /= points.length;
+
+  let sxx = 0;
+  let syy = 0;
+  let sxy = 0;
+  for (const p of coordsXY) {
+    const dx = p.x - meanX;
+    const dy = p.y - meanY;
+    sxx += dx * dx;
+    syy += dy * dy;
+    sxy += dx * dy;
+  }
+
+  if (sxx + syy < 1) {
+    return calculateBearing(points[0], points[points.length - 1]);
+  }
+
+  // Principal eigenvector angle in (East=x, North=y) plane -> compass bearing (0=N, 90=E)
+  const theta = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+  const vx = Math.cos(theta);
+  const vy = Math.sin(theta);
+  return (radToDeg(Math.atan2(vx, vy)) + 360) % 360;
+}
+
+/**
+ * Pure scoring & clustering algorithm that isolates the most developed waterfront bank
+ * (e.g. paved/lit promenades + adjacent parks) from sparse opposite banks and bridges.
+ */
+export function scoreAndSelectRiversideCorridor(
+  elements: OverpassElement[],
+  start: LatLng,
+  requestedKm: number,
+  queryRadiusMeters: number,
+  activity: OverpassActivity = 'foot'
+): RiversideCorridor | null {
+  if (!Array.isArray(elements) || elements.length === 0) {
+    return null;
+  }
+
+  const rawNodesById = new Map<number, LatLng>();
+  for (const elem of elements) {
+    if (
+      elem.type === 'node' &&
+      elem.id &&
+      elem.lat !== undefined &&
+      elem.lon !== undefined
+    ) {
+      rawNodesById.set(elem.id, { latitude: elem.lat, longitude: elem.lon });
+    }
+  }
+
+  const waterPoints: LatLng[] = [];
+  const parkPoints: LatLng[] = [];
+
+  for (const elem of elements) {
+    if (elem.type !== 'way' || !elem.tags) continue;
+    const tags = elem.tags;
+
+    const isWaterFeature =
+      (tags.waterway && WATER_WAYS.has(tags.waterway)) ||
+      (tags.man_made && QUAY_TYPES.has(tags.man_made)) ||
+      (tags.natural === 'water' &&
+        (!tags.water || NATURAL_WATER_TYPES.has(tags.water)));
+
+    if (isWaterFeature) {
+      if (Array.isArray(elem.nodes) && elem.nodes.length > 0) {
+        let prevCoord: LatLng | null = null;
+        for (const nId of elem.nodes) {
+          const coord = rawNodesById.get(nId);
+          if (!coord) continue;
+          if (prevCoord) {
+            const segMeters = getDistanceKm(prevCoord, coord) * 1000;
+            if (segMeters > 80) {
+              const steps = Math.min(25, Math.ceil(segMeters / 60));
+              for (let s = 1; s < steps; s++) {
+                const t = s / steps;
+                waterPoints.push({
+                  latitude: prevCoord.latitude + (coord.latitude - prevCoord.latitude) * t,
+                  longitude: prevCoord.longitude + (coord.longitude - prevCoord.longitude) * t,
+                });
+              }
+            }
+          }
+          waterPoints.push(coord);
+          prevCoord = coord;
+        }
+      } else if (elem.center) {
+        waterPoints.push({ latitude: elem.center.lat, longitude: elem.center.lon });
+      }
+      continue;
+    }
+
+    const isParkFeature =
+      (tags.leisure && PARK_LEISURE_TYPES.has(tags.leisure)) ||
+      (tags.landuse && PARK_LANDUSE_TYPES.has(tags.landuse));
+
+    if (isParkFeature) {
+      if (elem.center) {
+        parkPoints.push({ latitude: elem.center.lat, longitude: elem.center.lon });
+      } else if (Array.isArray(elem.nodes) && elem.nodes.length > 0) {
+        let sumLat = 0;
+        let sumLon = 0;
+        let count = 0;
+        for (const nId of elem.nodes) {
+          const coord = rawNodesById.get(nId);
+          if (coord) {
+            sumLat += coord.latitude;
+            sumLon += coord.longitude;
+            count++;
+          }
+        }
+        if (count > 0) {
+          parkPoints.push({ latitude: sumLat / count, longitude: sumLon / count });
+        }
+      }
+    }
+  }
+
+  if (waterPoints.length === 0) {
+    return null;
+  }
+
+  const graph = buildRoadGraph(elements, [start], queryRadiusMeters, activity);
+  const CELL_SIZE_M = 180;
+  const waterGrid = buildSpatialGrid(
+    waterPoints,
+    start.latitude,
+    start.longitude,
+    CELL_SIZE_M
+  );
+  const parkGrid = buildSpatialGrid(
+    parkPoints,
+    start.latitude,
+    start.longitude,
+    CELL_SIZE_M
+  );
+
+  const metersPerDegLon = METERS_PER_DEG_LAT * Math.cos(degToRad(start.latitude));
+
+  interface ScoredNode {
+    nodeId: number;
+    nodeEntry: NodeInfo;
+    score: number;
+    distToWaterMeters: number;
+    distToParkMeters: number;
+    nearestWaterCoord: LatLng;
+    x: number;
+    y: number;
+  }
+
+  const waterfrontScored = new Map<number, ScoredNode>();
+  const allUnprunedNonBridge: {
+    nodeId: number;
+    coord: LatLng;
+    distToWaterMeters: number;
+    distToParkMeters: number;
+    hasGreenWay: boolean;
+    x: number;
+    y: number;
+  }[] = [];
+
+  for (const [nodeId, nodeEntry] of graph.nodesMap.entries()) {
+    if (graph.prunedDeadEnds.has(nodeId) || !nodeEntry.hasNonBridgeWay) {
+      continue;
+    }
+    const degree = graph.nonBridgeAdjacency.get(nodeId)?.size ?? 0;
+    if (degree < 2) {
+      continue;
+    }
+
+    const x = (nodeEntry.longitude - start.longitude) * metersPerDegLon;
+    const y = (nodeEntry.latitude - start.latitude) * METERS_PER_DEG_LAT;
+    const waterHit = findNearestInGrid(waterGrid, x, y, CELL_SIZE_M, 2);
+    const parkHit =
+      parkPoints.length > 0
+        ? findNearestInGrid(parkGrid, x, y, CELL_SIZE_M, 2)
+        : { distanceMeters: Infinity, point: null };
+
+    const coord: LatLng = {
+      latitude: nodeEntry.latitude,
+      longitude: nodeEntry.longitude,
+    };
+
+    allUnprunedNonBridge.push({
+      nodeId,
+      coord,
+      distToWaterMeters: waterHit.distanceMeters,
+      distToParkMeters: parkHit.distanceMeters,
+      hasGreenWay: nodeEntry.hasGreenWay,
+      x,
+      y,
+    });
+
+    if (waterHit.distanceMeters > 340 || !waterHit.point) {
+      continue;
+    }
+
+    let score = waterHit.distanceMeters <= 200 ? 3 : 1;
+    if (nodeEntry.hasWaterfrontPath) score += 3;
+    if (nodeEntry.hasPavedSurface) score += 2;
+    if (nodeEntry.hasUnpavedSurface && !nodeEntry.hasPavedSurface) score -= 3;
+    if (nodeEntry.isLit) score += 2;
+    if (degree >= 3) score += 2;
+    if (parkHit.distanceMeters <= 250) score += 2;
+
+    if (score > 0) {
+      waterfrontScored.set(nodeId, {
+        nodeId,
+        nodeEntry,
+        score,
+        distToWaterMeters: waterHit.distanceMeters,
+        distToParkMeters: parkHit.distanceMeters,
+        nearestWaterCoord: waterHit.point.coord,
+        x,
+        y,
+      });
+    }
+  }
+
+  if (waterfrontScored.size < 4) {
+    return null;
+  }
+
+  // Cluster connected waterfront nodes strictly along non-bridge edges
+  const visited = new Set<number>();
+  interface Cluster {
+    nodes: ScoredNode[];
+    totalScore: number;
+    minStartDistKm: number;
+  }
+
+  const clusters: Cluster[] = [];
+
+  for (const startId of waterfrontScored.keys()) {
+    if (visited.has(startId)) continue;
+    visited.add(startId);
+
+    const queue = [startId];
+    let head = 0;
+    const clusterNodes: ScoredNode[] = [];
+    let totalScore = 0;
+    let minStartDistKm = Infinity;
+
+    while (head < queue.length) {
+      const currId = queue[head++];
+      const scored = waterfrontScored.get(currId);
+      if (!scored) continue;
+
+      clusterNodes.push(scored);
+      totalScore += scored.score;
+
+      const dStart = getDistanceKm(start, {
+        latitude: scored.nodeEntry.latitude,
+        longitude: scored.nodeEntry.longitude,
+      });
+      if (dStart < minStartDistKm) {
+        minStartDistKm = dStart;
+      }
+
+      const neighbors = graph.nonBridgeAdjacency.get(currId);
+      if (!neighbors) continue;
+
+      for (const nId of neighbors) {
+        if (!visited.has(nId) && waterfrontScored.has(nId)) {
+          visited.add(nId);
+          queue.push(nId);
+        }
+      }
+    }
+
+    if (clusterNodes.length >= 4 && totalScore >= 12) {
+      clusters.push({ nodes: clusterNodes, totalScore, minStartDistKm });
+    }
+  }
+
+  if (clusters.length === 0) {
+    return null;
+  }
+
+  clusters.sort((a, b) => {
+    const scoreDiff = b.totalScore - a.totalScore;
+    if (Math.abs(scoreDiff) > 4) return scoreDiff;
+    return a.minStartDistKm - b.minStartDistKm;
+  });
+
+  const winner = clusters[0];
+
+  // Pick anchor: high-scoring waterfront node closest to start
+  let anchorNode = winner.nodes[0];
+  let bestAnchorUtility = -Infinity;
+  for (const n of winner.nodes) {
+    const dStartKm = getDistanceKm(start, {
+      latitude: n.nodeEntry.latitude,
+      longitude: n.nodeEntry.longitude,
+    });
+    const utility = n.score * 0.25 - dStartKm * 4;
+    if (utility > bestAnchorUtility) {
+      bestAnchorUtility = utility;
+      anchorNode = n;
+    }
+  }
+
+  const anchor: LatLng = {
+    latitude: anchorNode.nodeEntry.latitude,
+    longitude: anchorNode.nodeEntry.longitude,
+  };
+
+  // Water center adjacent to the winning cluster
+  let sumWaterLat = 0;
+  let sumWaterLon = 0;
+  for (const n of winner.nodes) {
+    sumWaterLat += n.nearestWaterCoord.latitude;
+    sumWaterLon += n.nearestWaterCoord.longitude;
+  }
+  const waterCenter: LatLng = {
+    latitude: sumWaterLat / winner.nodes.length,
+    longitude: sumWaterLon / winner.nodes.length,
+  };
+
+  const clusterCoords = winner.nodes.map((n) => ({
+    latitude: n.nodeEntry.latitude,
+    longitude: n.nodeEntry.longitude,
+  }));
+  const promenadeAxisDeg = computePrincipalAxisDeg(
+    clusterCoords,
+    start.latitude,
+    start.longitude
+  );
+
+  // Order spinePoints along promenadeAxisDeg and sample every ~200m (up to 16 points)
+  const axisRad = degToRad(promenadeAxisDeg);
+  const axisUx = Math.sin(axisRad);
+  const axisUy = Math.cos(axisRad);
+
+  const sortedAlongAxis = [...winner.nodes].sort((a, b) => {
+    const projA = a.x * axisUx + a.y * axisUy;
+    const projB = b.x * axisUx + b.y * axisUy;
+    return projA - projB;
+  });
+
+  const spinePoints: LatLng[] = [];
+  for (const n of sortedAlongAxis) {
+    const coord: LatLng = {
+      latitude: n.nodeEntry.latitude,
+      longitude: n.nodeEntry.longitude,
+    };
+    const prev = spinePoints[spinePoints.length - 1];
+    if (!prev || getDistanceKm(prev, coord) * 1000 >= 180) {
+      spinePoints.push(coord);
+    }
+  }
+  const lastClusterPt = sortedAlongAxis[sortedAlongAxis.length - 1];
+  const lastSpineCoord: LatLng = {
+    latitude: lastClusterPt.nodeEntry.latitude,
+    longitude: lastClusterPt.nodeEntry.longitude,
+  };
+  if (
+    spinePoints.length > 0 &&
+    getDistanceKm(spinePoints[spinePoints.length - 1], lastSpineCoord) * 1000 >= 80
+  ) {
+    spinePoints.push(lastSpineCoord);
+  }
+
+  // Cap spinePoints evenly to <= 16 points
+  const finalSpinePoints =
+    spinePoints.length <= 16
+      ? spinePoints
+      : Array.from({ length: 16 }, (_, i) => {
+          const idx = Math.round((i / 15) * (spinePoints.length - 1));
+          return spinePoints[idx];
+        });
+
+  // Same-bank vector from waterCenter to anchor
+  const waterCenterX = (waterCenter.longitude - start.longitude) * metersPerDegLon;
+  const waterCenterY = (waterCenter.latitude - start.latitude) * METERS_PER_DEG_LAT;
+  const anchorX = (anchor.longitude - start.longitude) * metersPerDegLon;
+  const anchorY = (anchor.latitude - start.latitude) * METERS_PER_DEG_LAT;
+  const bankDirX = anchorX - waterCenterX;
+  const bankDirY = anchorY - waterCenterY;
+
+  // Select inland park/green return points on the SAME bank side (400-1400m from anchor)
+  const inlandCandidates = allUnprunedNonBridge
+    .filter((cand) => {
+      const distFromAnchorM = getDistanceKm(anchor, cand.coord) * 1000;
+      if (distFromAnchorM < 350 || distFromAnchorM > Math.max(1400, requestedKm * 350)) {
+        return false;
+      }
+      if (cand.distToWaterMeters < 180) {
+        return false;
+      }
+      const dot =
+        (cand.x - waterCenterX) * bankDirX + (cand.y - waterCenterY) * bankDirY;
+      return dot > 0;
+    })
+    .sort((a, b) => {
+      const aPark = a.distToParkMeters <= 250 || a.hasGreenWay ? 1 : 0;
+      const bPark = b.distToParkMeters <= 250 || b.hasGreenWay ? 1 : 0;
+      if (aPark !== bPark) return bPark - aPark;
+      return a.distToParkMeters - b.distToParkMeters;
+    });
+
+  const inlandReturnPoints: LatLng[] = [];
+  for (const cand of inlandCandidates) {
+    const tooClose = inlandReturnPoints.some(
+      (existing) => getDistanceKm(existing, cand.coord) * 1000 < 250
+    );
+    if (!tooClose) {
+      inlandReturnPoints.push(cand.coord);
+      if (inlandReturnPoints.length >= 6) break;
+    }
+  }
+
+  return {
+    anchor,
+    promenadeAxisDeg,
+    spinePoints: finalSpinePoints,
+    inlandReturnPoints,
+    waterCenter,
+    score: winner.totalScore,
+  };
+}
+
+/**
+ * Queries Overpass once for walkable/cyclable ways, rivers/quays, and nearby parks
+ * around `start` and extracts the best developed `RiversideCorridor` (45s cached).
+ */
+export async function discoverRiversideCorridor(
+  start: LatLng,
+  requestedKm: number,
+  activity: OverpassActivity = 'foot',
+  signal?: AbortSignal
+): Promise<RiversideCorridor | null> {
+  if (signal?.aborted) {
+    return null;
+  }
+
+  const radius = Math.round(clamp(requestedKm * 650, 1800, 3200));
+  const roundedLat = Math.round(start.latitude * 200) / 200;
+  const roundedLon = Math.round(start.longitude * 200) / 200;
+  const cacheKey = `${activity}:${roundedLat}:${roundedLon}:${radius}`;
+
+  if (
+    cachedRiversideCorridor &&
+    cachedRiversideCorridor.key === cacheKey &&
+    Date.now() < cachedRiversideCorridor.expiresAt &&
+    getDistanceKm(cachedRiversideCorridor.center, start) * 1000 <= 350
+  ) {
+    return cachedRiversideCorridor.corridor;
+  }
+
+  const wayClause = buildWayFilterClause(activity);
+  const query = `
+    [out:json][timeout:8];
+    (
+      ${wayClause}(around:${radius},${start.latitude},${start.longitude});
+      way["waterway"~"river|canal"](around:${radius},${start.latitude},${start.longitude});
+      way["man_made"~"quay|embankment"](around:${radius},${start.latitude},${start.longitude});
+      way["natural"="water"]["water"~"river|canal|lake|pond|reservoir"](around:${radius},${start.latitude},${start.longitude});
+    );
+    out body;
+    >;
+    out skel qt;
+    (
+      way["leisure"~"park|garden|nature_reserve|recreation_ground"](around:${radius},${start.latitude},${start.longitude});
+      way["landuse"~"forest|meadow"](around:${radius},${start.latitude},${start.longitude});
+    );
+    out center;
+  `;
+
+  const data = await fetchOverpassJson(query, RIVERSIDE_TIMEOUT_MS, signal);
+  if (!data?.elements) {
+    return null;
+  }
+
+  const corridor = scoreAndSelectRiversideCorridor(
+    data.elements,
+    start,
+    requestedKm,
+    radius,
+    activity
+  );
+
+  cachedRiversideCorridor = {
+    key: cacheKey,
+    center: start,
+    expiresAt: Date.now() + RIVERSIDE_CACHE_TTL_MS,
+    corridor,
+  };
+
+  return corridor;
 }
