@@ -91,7 +91,7 @@ export function generateLoopWaypoints(
 ): LatLng[] {
   const safeDistanceKm = Math.max(0.4, distanceKm);
   const safeSpreadAngle = clamp(spreadAngle, 15, 75);
-  const safeShrink = clamp(shrinkFactor, 0.25, 0.9);
+  const safeShrink = clamp(shrinkFactor, 0.2, 1.05);
   const sideKm = Math.max(0.08, (safeDistanceKm / 4) * safeShrink);
 
   const bearingP1 = (directionDeg - safeSpreadAngle + 360) % 360;
@@ -439,9 +439,18 @@ function computeLoopPerimeterKm(start: LatLng, waypoints: LatLng[]): number {
   return total;
 }
 
+function computePathLengthKm(start: LatLng, waypoints: LatLng[]): number {
+  if (waypoints.length === 0) return 0;
+  let total = getDistanceKm(start, waypoints[0]);
+  for (let i = 0; i < waypoints.length - 1; i++) {
+    total += getDistanceKm(waypoints[i], waypoints[i + 1]);
+  }
+  return total;
+}
+
 /**
  * Generates non-crossing riverside + green loop waypoints from a discovered waterfront
- * corridor within a strict straight-line perimeter budget (`<= 0.72 * distanceKm`).
+ * corridor within a strict straight-line perimeter budget (`<= 0.72 * distanceKm * shrinkFactor`).
  * Returns `{ waypoints: [], usedRiverside: false }` when the river is too far for
  * `distanceKm` (Scenario C) or when no spine points are available.
  */
@@ -467,13 +476,15 @@ export function generateRiversideWaypoints(
     return { waypoints: [], usedRiverside: false };
   }
 
-  const safeShrink = clamp(Number.isFinite(shrinkFactor) ? shrinkFactor : 1, 0.4, 1.3);
+  const safeShrink = clamp(Number.isFinite(shrinkFactor) ? shrinkFactor : 1, 0.4, 1.45);
   const budgetPerimeterKm = distanceKm * 0.68 * safeShrink;
   const maxPerimeterKm = distanceKm * 0.72 * safeShrink;
-  const spineSpanKm = (budgetPerimeterKm - 2 * distToAnchorKm) * 0.6;
-  if (spineSpanKm < 0.22) {
+  const rawSpineSpanKm = (budgetPerimeterKm - 2 * distToAnchorKm) * 0.6;
+  const extraBudgetKm = maxPerimeterKm - 2 * distToAnchorKm;
+  if (rawSpineSpanKm < 0.16 && extraBudgetKm < 0.28) {
     return { waypoints: [], usedRiverside: false };
   }
+  const spineSpanKm = Math.max(0.16, rawSpineSpanKm);
 
   const spine = corridor.spinePoints;
   let anchorIdx = 0;
@@ -516,7 +527,8 @@ export function generateRiversideWaypoints(
     branchOrder.push(secondaryIndices.map((idx) => spine[idx]));
   }
 
-  // Helper to select at most 1 non-crossing inland return point on the return side of start -> spineEnd
+  // Helper to select 1 (or 2 when riverside spine ends early on a long walk)
+  // non-crossing inland return point(s) on the return side of start -> spineEnd
   const metersPerDegLon = METERS_PER_DEG_LAT * Math.cos(degToRad(start.latitude));
   const toXY = (pt: LatLng) => ({
     x: (pt.longitude - start.longitude) * metersPerDegLon,
@@ -528,14 +540,18 @@ export function generateRiversideWaypoints(
     spineEnd: LatLng,
     waterfrontWps: LatLng[],
     budgetKm: number
-  ): LatLng | null => {
+  ): LatLng[] => {
     const endXY = toXY(spineEnd);
     const anchorXY = toXY(anchorPt);
     const chordLenSq = endXY.x * endXY.x + endXY.y * endXY.y;
-    if (chordLenSq < 100 * 100) return null;
+    if (chordLenSq < 100 * 100) return [];
 
     const chordLenM = Math.sqrt(chordLenSq);
+    const chordLenKm = chordLenM / 1000;
     const anchorCross = endXY.x * anchorXY.y - endXY.y * anchorXY.x;
+    const waterfrontPathKm = computePathLengthKm(start, waterfrontWps);
+    const desiredPerimKm = Math.min(budgetKm, budgetPerimeterKm);
+    const desiredReturnKm = Math.max(chordLenKm, desiredPerimKm - waterfrontPathKm);
 
     const inlandPool = Array.isArray(corridor.inlandReturnPoints)
       ? corridor.inlandReturnPoints
@@ -565,23 +581,34 @@ export function generateRiversideWaypoints(
         continue;
       }
 
-      if (computeLoopPerimeterKm(start, [...waterfrontWps, cand]) > budgetKm) {
+      const totalWithCand = computeLoopPerimeterKm(start, [...waterfrontWps, cand]);
+      if (totalWithCand > budgetKm) {
         continue;
       }
 
-      const midDistPenalty = Math.abs(u - 0.52);
+      const candReturnKm = getDistanceKm(spineEnd, cand) + getDistanceKm(cand, start);
+      const returnMatchPenalty =
+        desiredReturnKm > chordLenKm * 1.15
+          ? Math.abs(candReturnKm - desiredReturnKm) / Math.max(0.5, desiredReturnKm)
+          : 0;
+      const midDistPenalty = Math.abs(u - 0.52) + returnMatchPenalty * 1.5;
       validCandidates.push({ pt: cand, score: midDistPenalty });
     }
 
     if (validCandidates.length > 0) {
       validCandidates.sort((a, b) => a.score - b.score);
       const pickIdx = Math.abs(variantOffset) % Math.min(validCandidates.length, 2);
-      return validCandidates[pickIdx].pt;
+      const bestReal = validCandidates[pickIdx].pt;
+      const realPerim = computeLoopPerimeterKm(start, [...waterfrontWps, bestReal]);
+      // Accept real OSM inland point only when it covers >= 75% of budget
+      if (realPerim >= desiredPerimKm * 0.75) {
+        return [bestReal];
+      }
     }
 
-    // Compact perpendicular geometric fallback sized to remaining loop budget
+    // Geometric perpendicular fallback sized to match remaining loop budget
     const chordBearing = calculateBearing(start, spineEnd);
-    const midChord = destinationPoint(start, (chordLenM / 1000) * 0.5, chordBearing);
+    const midChord = destinationPoint(start, chordLenKm * 0.5, chordBearing);
     let sideSign: 1 | -1 = variantOffset % 2 === 0 ? 1 : -1;
     if (Math.abs(anchorCross) / chordLenM > 60) {
       sideSign = anchorCross > 0 ? 1 : -1;
@@ -593,31 +620,59 @@ export function generateRiversideWaypoints(
       }
     }
 
-    const basePerimWithoutReturn = computeLoopPerimeterKm(start, waterfrontWps);
-    const remainingBudgetKm = Math.max(0.2, budgetKm - basePerimWithoutReturn);
+    const perpBearing = (chordBearing + sideSign * 90 + 360) % 360;
+    const halfReturnKm = desiredReturnKm / 2;
+    const halfChordKm = chordLenKm / 2;
+    const exactPerpKm = Math.sqrt(
+      Math.max(0, halfReturnKm * halfReturnKm - halfChordKm * halfChordKm)
+    );
     const targetPerpKm = clamp(
-      Math.min(distanceKm * 0.16, remainingBudgetKm * 0.45),
+      exactPerpKm,
       0.14,
-      0.5
+      Math.min(distanceKm * 0.35, 3.0)
     );
-    const geoPt = destinationPoint(
-      midChord,
-      targetPerpKm,
-      (chordBearing + sideSign * 90 + 360) % 360
-    );
-    if (computeLoopPerimeterKm(start, [...waterfrontWps, geoPt]) <= budgetKm) {
-      return geoPt;
+
+    const geoPt = destinationPoint(midChord, targetPerpKm, perpBearing);
+    const singleGeoPerim = computeLoopPerimeterKm(start, [...waterfrontWps, geoPt]);
+
+    // If spine was shorter than target (long route) and we have room for 2 return points (<= 4 total),
+    // try a 2-point wide inland return arc to avoid under-shooting target distance.
+    if (
+      waterfrontWps.length <= 2 &&
+      singleGeoPerim < desiredPerimKm * 0.85 &&
+      desiredReturnKm > chordLenKm + 0.8
+    ) {
+      const legBaseKm = chordLenKm / 3;
+      const sideLegKm = Math.max(legBaseKm, (desiredReturnKm - legBaseKm) / 2);
+      const arcPerpKm = clamp(
+        Math.sqrt(Math.max(0, sideLegKm * sideLegKm - legBaseKm * legBaseKm)),
+        0.2,
+        Math.min(distanceKm * 0.32, 2.8)
+      );
+      const pNear = destinationPoint(start, legBaseKm, chordBearing);
+      const pFar = destinationPoint(start, legBaseKm * 2, chordBearing);
+      const retFar = destinationPoint(pFar, arcPerpKm, perpBearing);
+      const retNear = destinationPoint(pNear, arcPerpKm, perpBearing);
+      if (computeLoopPerimeterKm(start, [...waterfrontWps, retFar, retNear]) <= budgetKm) {
+        return [retFar, retNear];
+      }
     }
 
-    // Try a tighter 0.14km perpendicular offset if budget is tight
-    const tightGeoPt = destinationPoint(
-      midChord,
-      0.14,
-      (chordBearing + sideSign * 90 + 360) % 360
-    );
+    if (singleGeoPerim <= budgetKm) {
+      return [geoPt];
+    }
+
+    // Scale perpendicular offset down linearly to fit strictly inside budgetKm
+    const scaledPerpKm = Math.max(0.14, targetPerpKm * 0.65);
+    const scaledGeoPt = destinationPoint(midChord, scaledPerpKm, perpBearing);
+    if (computeLoopPerimeterKm(start, [...waterfrontWps, scaledGeoPt]) <= budgetKm) {
+      return [scaledGeoPt];
+    }
+
+    const tightGeoPt = destinationPoint(midChord, 0.14, perpBearing);
     return computeLoopPerimeterKm(start, [...waterfrontWps, tightGeoPt]) <= budgetKm
-      ? tightGeoPt
-      : null;
+      ? [tightGeoPt]
+      : [];
   };
 
   const tryBranch = (branch: LatLng[]): LatLng[] | null => {
@@ -733,9 +788,9 @@ export function generateRiversideWaypoints(
         waterfrontWps.push(spineEnd);
       }
 
-      const returnPt = selectInlandReturn(anchorRefPt, spineEnd, waterfrontWps, maxPerimeterKm);
-      if (returnPt) {
-        const withReturn = [...waterfrontWps, returnPt];
+      const returnPts = selectInlandReturn(anchorRefPt, spineEnd, waterfrontWps, maxPerimeterKm);
+      if (returnPts.length > 0) {
+        const withReturn = [...waterfrontWps, ...returnPts];
         if (computeLoopPerimeterKm(start, withReturn) <= maxPerimeterKm) {
           return withReturn;
         }
@@ -743,14 +798,14 @@ export function generateRiversideWaypoints(
 
       if (spineMid) {
         const noMidWaterfront = waterfrontWps.filter((wp) => wp !== spineMid);
-        const noMidReturn = selectInlandReturn(
+        const noMidReturns = selectInlandReturn(
           anchorRefPt,
           spineEnd,
           noMidWaterfront,
           maxPerimeterKm
         );
-        if (noMidReturn) {
-          const trimmed = [...noMidWaterfront, noMidReturn];
+        if (noMidReturns.length > 0) {
+          const trimmed = [...noMidWaterfront, ...noMidReturns];
           if (computeLoopPerimeterKm(start, trimmed) <= maxPerimeterKm) {
             return trimmed;
           }
@@ -780,9 +835,9 @@ export function generateRiversideWaypoints(
       const desiredSpineKm = clamp(distanceKm * 0.24, 0.22, maxPerimeterKm * 0.4);
       const { spineEnd } = pickPointAtSpan(desiredSpineKm);
       if (getDistanceKm(start, spineEnd) >= 0.14) {
-        const returnPt = selectInlandReturn(branch[0], spineEnd, [spineEnd], maxPerimeterKm);
-        if (returnPt) {
-          return [spineEnd, returnPt];
+        const returnPts = selectInlandReturn(branch[0], spineEnd, [spineEnd], maxPerimeterKm);
+        if (returnPts.length > 0) {
+          return [spineEnd, ...returnPts];
         }
         const chordBearing = calculateBearing(start, spineEnd);
         const chordDistKm = getDistanceKm(start, spineEnd);
