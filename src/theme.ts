@@ -2,9 +2,6 @@ export const COLORS = {
   // Outdoor Cartographic surfaces
   bgPrimary: '#111312',
   bgSecondary: '#191C1A',
-  bgPanel: '#191C1A',
-  bgPanelBorder: 'rgba(255, 255, 255, 0.08)',
-  bgCard: '#222623',
   bgSegmentTrack: 'rgba(255, 255, 255, 0.06)',
   bgSegmentActive: '#2D322F',
 
@@ -20,23 +17,17 @@ export const COLORS = {
   // Primary accent (Alpine Emerald)
   accent: '#1E9E68',
   accentLight: '#34C786',
-  accentDark: '#178054',
   accentSoft: 'rgba(30, 158, 104, 0.15)',
-  accentGlow: 'rgba(30, 158, 104, 0.15)',
 
   // Map routes & markers (Trail Coral / Terracotta + Saved Emerald)
   route: '#EF5B35',
-  routePrimary: '#EF5B35',
-  routeCasing: 'rgba(12, 14, 13, 0.88)',
   routeCasingDark: 'rgba(12, 14, 13, 0.88)',
   routeCasingLight: 'rgba(255, 255, 255, 0.92)',
   routeOutline: 'rgba(239, 91, 53, 0.18)',
 
   routeSaved: '#22B573',
-  routeSavedCasing: 'rgba(12, 14, 13, 0.88)',
   routeSavedOutline: 'rgba(34, 181, 115, 0.16)',
 
-  markerStart: '#EF5B35',
   markerWaypoint: '#F59E0B',
 
   // Warsaw Metro M1 / M2
@@ -52,15 +43,7 @@ export const COLORS = {
   // Semantic status
   error: '#E5534B',
   errorBg: 'rgba(229, 83, 75, 0.12)',
-  danger: '#E5534B',
   success: '#22B573',
-  green: '#22B573',
-
-  // Backward-compatible segmented control aliases
-  dirActive: '#2D322F',
-  dirInactive: 'transparent',
-  dirText: '#F4F5F3',
-  dirTextInactive: '#B5BBB6',
 } as const;
 
 export const FONTS = {

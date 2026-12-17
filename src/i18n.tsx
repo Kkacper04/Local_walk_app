@@ -15,8 +15,6 @@ export interface Translations {
   activity: string;
   walk: string;
   bicycle: string;
-  preferGreenLabel: string;
-  preferGreenSub: string;
   savedRoutes: string;
   clearAll: string;
   hint: string;
@@ -137,6 +135,28 @@ export interface Translations {
   routeStyleRiverside: string;
   routeStyleRiversideSub: string;
   riversideFallbackNotice: string;
+
+  turnLeft: string;
+  turnRight: string;
+  turnSlightLeft: string;
+  turnSlightRight: string;
+  turnUTurn: string;
+  continueStraight: string;
+  arriveDestination: string;
+  ontoStreet: string;
+  nextTurn: string;
+
+  savedAndHistoryTitle: string;
+  tabSaved: string;
+  tabHistory: string;
+  historyEmpty: string;
+  historyEmptySub: string;
+  totalSessions: string;
+  totalDistance: string;
+  totalDuration: string;
+  clearHistory: string;
+  clearHistoryConfirm: string;
+  savedShort: string;
 }
 
 const translations: Record<Language, Translations> = {
@@ -144,8 +164,6 @@ const translations: Record<Language, Translations> = {
     activity: 'Aktywność',
     walk: 'Pieszo',
     bicycle: 'Rower',
-    preferGreenLabel: 'Tereny zielone',
-    preferGreenSub: 'Prowadź przez parki, lasy i ścieżki',
     savedRoutes: 'Zapisane trasy',
     clearAll: 'Wyczyść',
     hint: 'Przytrzymaj mapę, aby przesunąć punkt startowy',
@@ -267,13 +285,33 @@ const translations: Record<Language, Translations> = {
     routeStyleRiverside: 'Nad rzeką',
     routeStyleRiversideSub: 'Bulwary, ścieżki nad wodą i sąsiednie parki',
     riversideFallbackNotice: 'Brak rozwiniętych ścieżek nad wodą w pobliżu — użyto trasy zielonej',
+
+    turnLeft: 'Skręć w lewo',
+    turnRight: 'Skręć w prawo',
+    turnSlightLeft: 'Lekko w lewo',
+    turnSlightRight: 'Lekko w prawo',
+    turnUTurn: 'Zawróć',
+    continueStraight: 'Idź prosto',
+    arriveDestination: 'Cel trasy',
+    ontoStreet: 'w',
+    nextTurn: 'Następny manewr',
+
+    savedAndHistoryTitle: 'Trasy i historia',
+    tabSaved: 'Zapisane',
+    tabHistory: 'Historia',
+    historyEmpty: 'Brak ukończonych aktywności',
+    historyEmptySub: 'Ukończ spacer lub przejazd w trybie na żywo, aby zapisać statystyki.',
+    totalSessions: 'Sesje',
+    totalDistance: 'Łącznie',
+    totalDuration: 'Czas łączny',
+    clearHistory: 'Wyczyść historię',
+    clearHistoryConfirm: 'Wszystkie zapisane sesje historii zostaną trwale usunięte.',
+    savedShort: 'Zapisane',
   },
   en: {
     activity: 'Activity',
     walk: 'Walk',
     bicycle: 'Cycle',
-    preferGreenLabel: 'Green routes',
-    preferGreenSub: 'Favor parks, woods and footpaths',
     savedRoutes: 'Saved routes',
     clearAll: 'Clear all',
     hint: 'Long-press the map to move the start point',
@@ -395,6 +433,28 @@ const translations: Record<Language, Translations> = {
     routeStyleRiverside: 'Riverside',
     routeStyleRiversideSub: 'Promenades, waterfront paths and nearby parks',
     riversideFallbackNotice: 'No developed waterfront paths nearby — used green route instead',
+
+    turnLeft: 'Turn left',
+    turnRight: 'Turn right',
+    turnSlightLeft: 'Slight left',
+    turnSlightRight: 'Slight right',
+    turnUTurn: 'Make a U-turn',
+    continueStraight: 'Continue straight',
+    arriveDestination: 'Arrive at finish',
+    ontoStreet: 'onto',
+    nextTurn: 'Next turn',
+
+    savedAndHistoryTitle: 'Routes & History',
+    tabSaved: 'Saved',
+    tabHistory: 'History',
+    historyEmpty: 'No completed activities yet',
+    historyEmptySub: 'Finish a tracked walk or ride to record your stats.',
+    totalSessions: 'Sessions',
+    totalDistance: 'Total dist.',
+    totalDuration: 'Total time',
+    clearHistory: 'Clear history',
+    clearHistoryConfirm: 'All recorded activity history entries will be permanently deleted.',
+    savedShort: 'Saved',
   },
 };
 

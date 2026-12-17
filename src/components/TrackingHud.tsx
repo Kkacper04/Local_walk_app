@@ -9,10 +9,14 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import { COLORS, SPACING, RADIUS, FONTS } from '../theme';
-import { useI18n } from '../i18n';
+import { useI18n, type Translations } from '../i18n';
 import { ActivityProfile } from '../services/osrm';
 import { formatDistance } from '../utils/geo';
-import { formatElapsedTime, formatPaceOrSpeed } from '../utils/tracking';
+import {
+  formatElapsedTime,
+  formatPaceOrSpeed,
+  type NextRouteCue,
+} from '../utils/tracking';
 
 export interface TrackingHudProps {
   activity: ActivityProfile;
@@ -24,9 +28,46 @@ export interface TrackingHudProps {
   isOffRoute: boolean;
   distanceToRouteMeters: number;
   followUser: boolean;
+  nextCue?: NextRouteCue | null;
   onToggleFollow: () => void;
   onTogglePause: () => void;
   onFinish: () => void;
+}
+
+function resolveCueDisplay(
+  cue: NextRouteCue,
+  t: Translations
+): { icon: keyof typeof Feather.glyphMap; text: string; distanceLabel: string } {
+  const { maneuverType, modifier, streetName } = cue.step;
+  let icon: keyof typeof Feather.glyphMap = 'arrow-up';
+  let actionText = t.continueStraight;
+
+  if (maneuverType === 'arrive') {
+    icon = 'flag';
+    actionText = t.arriveDestination;
+  } else if (modifier === 'uturn') {
+    icon = 'rotate-ccw';
+    actionText = t.turnUTurn;
+  } else if (modifier === 'left' || modifier === 'sharp left') {
+    icon = 'corner-up-left';
+    actionText = t.turnLeft;
+  } else if (modifier === 'slight left') {
+    icon = 'corner-up-left';
+    actionText = t.turnSlightLeft;
+  } else if (modifier === 'right' || modifier === 'sharp right') {
+    icon = 'corner-up-right';
+    actionText = t.turnRight;
+  } else if (modifier === 'slight right') {
+    icon = 'corner-up-right';
+    actionText = t.turnSlightRight;
+  }
+
+  const cleanStreet = streetName.trim();
+  const text = cleanStreet ? `${actionText} ${t.ontoStreet} ${cleanStreet}` : actionText;
+  const distM = Math.max(0, cue.distanceToTurnMeters);
+  const distanceLabel = distM < 1000 ? `${Math.round(distM)} m` : formatDistance(distM / 1000);
+
+  return { icon, text, distanceLabel };
 }
 
 export function TrackingHud({
@@ -39,6 +80,7 @@ export function TrackingHud({
   isOffRoute,
   distanceToRouteMeters,
   followUser,
+  nextCue = null,
   onToggleFollow,
   onTogglePause,
   onFinish,
@@ -55,6 +97,7 @@ export function TrackingHud({
       : formatDistance(safeRemaining / 1000);
   const paceOrSpeedValue = formatPaceOrSpeed(coveredMeters, elapsedSeconds, activity);
   const paceOrSpeedLabel = activity === 'bicycle' ? t.speedLabel : t.paceLabel;
+  const cueDisplay = nextCue ? resolveCueDisplay(nextCue, t) : null;
 
   const handleFinishPress = () => {
     Alert.alert(
@@ -113,6 +156,24 @@ export function TrackingHud({
           <Feather name="alert-triangle" size={15} color={COLORS.markerWaypoint} />
           <Text style={styles.offRouteText} numberOfLines={2}>
             {t.offRouteWarning} ({Math.round(distanceToRouteMeters)} m)
+          </Text>
+        </View>
+      )}
+
+      {cueDisplay && (
+        <View
+          style={styles.cueStrip}
+          accessible
+          accessibilityLabel={`${t.nextTurn}: ${cueDisplay.text}, ${cueDisplay.distanceLabel}`}
+        >
+          <View style={styles.cueIconBadge}>
+            <Feather name={cueDisplay.icon} size={15} color={COLORS.accentLight} />
+          </View>
+          <Text style={styles.cueText} numberOfLines={1}>
+            {cueDisplay.text}
+          </Text>
+          <Text style={styles.cueDistance} numberOfLines={1}>
+            {cueDisplay.distanceLabel}
           </Text>
         </View>
       )}
@@ -279,6 +340,39 @@ const styles = StyleSheet.create({
     color: '#FCD34D',
     fontSize: 12,
     ...FONTS.semibold,
+    fontVariant: ['tabular-nums'],
+  },
+  cueStrip: {
+    minHeight: 38,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+    backgroundColor: COLORS.bgSegmentTrack,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: RADIUS.md,
+    paddingHorizontal: SPACING.sm,
+    paddingVertical: 6,
+    marginBottom: SPACING.sm,
+  },
+  cueIconBadge: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: COLORS.accentSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cueText: {
+    flex: 1,
+    color: COLORS.textPrimary,
+    fontSize: 13,
+    ...FONTS.semibold,
+  },
+  cueDistance: {
+    color: COLORS.accentLight,
+    fontSize: 13,
+    ...FONTS.bold,
     fontVariant: ['tabular-nums'],
   },
   progressTrack: {

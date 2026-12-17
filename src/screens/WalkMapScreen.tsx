@@ -51,6 +51,7 @@ import {
   RouteResult,
   ActivityProfile,
   RoutingError,
+  type RouteStep,
 } from '../services/osrm';
 import {
   fetchElevationProfile,
@@ -64,14 +65,20 @@ import {
 import { type MetroRideSegment } from '../data/warsawMetro';
 import { buildShareRouteText } from '../utils/gpx';
 import {
-  buildRouteTrackIndex,
-  computeRouteProgress,
-  splitRouteAtDistance,
-  updateOffRouteState,
   formatElapsedTime,
   formatPaceOrSpeed,
-  type RouteTrackIndex,
 } from '../utils/tracking';
+import {
+  SAVED_ROUTES_KEY,
+  ACTIVITY_HISTORY_KEY,
+  MAX_SAVED_ROUTES,
+  MAX_ACTIVITY_HISTORY,
+  parseStoredSavedRoutes,
+  parseStoredActivityHistory,
+  type SavedRoute,
+  type ActivityEntry,
+} from '../utils/storage';
+import { useRouteTracking } from '../hooks/useRouteTracking';
 import {
   snapWaypointsBatch,
   discoverRiversideCorridor,
@@ -96,31 +103,11 @@ const MAP_STYLES: Record<MapTheme, string> = {
   light: 'https://tiles.openfreemap.org/styles/liberty',
 };
 
-interface SavedRoute {
-  id: string;
-  coordinates: LatLng[];
-  distanceKm: number;
-  durationMin: number;
-  name?: string;
-  activity?: ActivityProfile;
-  createdAt?: number;
-  elevationGainM?: number | null;
-  elevations?: number[];
-  routePreference?: RoutePreference;
-}
-
-const DEFAULT_LOCATION: LatLng = {
-  latitude: 52.2297,
-  longitude: 21.0122,
-};
-
-const SAVED_ROUTES_STORAGE_KEY = '@WalkLoop_savedRoutes';
 const MAP_THEME_STORAGE_KEY = '@WalkLoop_mapTheme';
 const GPS_TIMEOUT_MS = 10000;
 const INTERNET_CHECK_TIMEOUT_MS = 5000;
 const MAX_ROUTE_ATTEMPTS = 5;
 const ROUTE_GENERATION_BUDGET_MS = 28000;
-const MAX_SAVED_ROUTES = 50;
 const DIRECTION_RETRY_OFFSETS = [15, -15, 25, -25, 35, -35, 45];
 
 function toLngLat(pt: LatLng): [number, number] {
@@ -149,109 +136,10 @@ function toGeoJSONLine(coords: LatLng[]): GeoJSON.Feature<GeoJSON.LineString> {
   };
 }
 
-function isValidLatLng(value: unknown): value is LatLng {
-  if (!value || typeof value !== 'object') return false;
-  const pt = value as Record<string, unknown>;
-  return (
-    typeof pt.latitude === 'number' &&
-    Number.isFinite(pt.latitude) &&
-    pt.latitude >= -90 &&
-    pt.latitude <= 90 &&
-    typeof pt.longitude === 'number' &&
-    Number.isFinite(pt.longitude) &&
-    pt.longitude >= -180 &&
-    pt.longitude <= 180
-  );
-}
-
-function parseStoredSavedRoutes(raw: string): SavedRoute[] {
-  const parsed: unknown = JSON.parse(raw);
-  if (!Array.isArray(parsed)) return [];
-
-  const valid: SavedRoute[] = [];
-  for (const item of parsed) {
-    if (!item || typeof item !== 'object') continue;
-    const candidate = item as Record<string, unknown>;
-    if (
-      typeof candidate.id !== 'string' ||
-      candidate.id.length === 0 ||
-      typeof candidate.distanceKm !== 'number' ||
-      !Number.isFinite(candidate.distanceKm) ||
-      candidate.distanceKm <= 0 ||
-      typeof candidate.durationMin !== 'number' ||
-      !Number.isFinite(candidate.durationMin) ||
-      candidate.durationMin < 0 ||
-      !Array.isArray(candidate.coordinates)
-    ) {
-      continue;
-    }
-
-    const coordinates = candidate.coordinates
-      .filter(isValidLatLng)
-      .map(c => ({ latitude: c.latitude, longitude: c.longitude }));
-
-    if (coordinates.length < 2) continue;
-
-    const itemRoute: SavedRoute = {
-      id: candidate.id,
-      coordinates,
-      distanceKm: candidate.distanceKm,
-      durationMin: candidate.durationMin,
-    };
-
-    if (typeof candidate.name === 'string') {
-      const cleanName = candidate.name.trim().slice(0, 60);
-      if (cleanName.length > 0) {
-        itemRoute.name = cleanName;
-      }
-    }
-
-    if (candidate.activity === 'foot' || candidate.activity === 'bicycle') {
-      itemRoute.activity = candidate.activity;
-    }
-
-    if (
-      typeof candidate.createdAt === 'number' &&
-      Number.isFinite(candidate.createdAt) &&
-      candidate.createdAt > 0
-    ) {
-      itemRoute.createdAt = candidate.createdAt;
-    }
-
-    if (candidate.elevationGainM === null) {
-      itemRoute.elevationGainM = null;
-    } else if (
-      typeof candidate.elevationGainM === 'number' &&
-      Number.isFinite(candidate.elevationGainM)
-    ) {
-      itemRoute.elevationGainM = candidate.elevationGainM;
-    }
-
-    if (Array.isArray(candidate.elevations)) {
-      const validElevations = candidate.elevations.filter(
-        (v): v is number =>
-          typeof v === 'number' && Number.isFinite(v) && v >= -500 && v <= 9000
-      );
-      if (validElevations.length >= 2) {
-        itemRoute.elevations = validElevations;
-      }
-    }
-
-    if (
-      candidate.routePreference === 'standard' ||
-      candidate.routePreference === 'green' ||
-      candidate.routePreference === 'riverside'
-    ) {
-      itemRoute.routePreference = candidate.routePreference;
-    } else if (candidate.preferGreen === true) {
-      itemRoute.routePreference = 'green';
-    }
-
-    valid.push(itemRoute);
-  }
-
-  return valid.slice(-MAX_SAVED_ROUTES);
-}
+const DEFAULT_LOCATION: LatLng = {
+  latitude: 52.2297,
+  longitude: 21.0122,
+};
 
 async function getGpsPositionWithFallback(): Promise<LatLng | null> {
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -327,6 +215,7 @@ export function WalkMapScreen() {
   const [locationLoading, setLocationLoading] = useState(true);
   const [locationPermissionGranted, setLocationPermissionGranted] = useState(false);
   const [savedRoutes, setSavedRoutes] = useState<SavedRoute[]>([]);
+  const [activityHistory, setActivityHistory] = useState<ActivityEntry[]>([]);
   const [selectedSavedId, setSelectedSavedId] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [metroAlerts, setMetroAlerts] = useState<MetroAlertsSnapshot | null>(null);
@@ -334,23 +223,14 @@ export function WalkMapScreen() {
   const [metroModalOpen, setMetroModalOpen] = useState(false);
   const [activeMetroLeg, setActiveMetroLeg] = useState<MetroRideSegment | null>(null);
   const [elevationProfile, setElevationProfile] = useState<ElevationProfile | null>(null);
-  const [trackingActive, setTrackingActive] = useState(false);
-  const [trackingPaused, setTrackingPaused] = useState(false);
-  const [trackingActivity, setTrackingActivity] = useState<ActivityProfile>('foot');
-  const [trackingElapsedSeconds, setTrackingElapsedSeconds] = useState(0);
-  const [trackingCoveredMeters, setTrackingCoveredMeters] = useState(0);
-  const [trackingMatchedDistMeters, setTrackingMatchedDistMeters] = useState(0);
-  const [trackingRemainingMeters, setTrackingRemainingMeters] = useState(0);
-  const [trackingProgressRatio, setTrackingProgressRatio] = useState(0);
-  const [trackingIsOffRoute, setTrackingIsOffRoute] = useState(false);
-  const [trackingDistanceToRouteMeters, setTrackingDistanceToRouteMeters] = useState(0);
-  const [trackingFollowUser, setTrackingFollowUser] = useState(true);
+  const [routeSteps, setRouteSteps] = useState<RouteStep[] | null>(null);
 
   const cameraRef = useRef<CameraRef>(null);
   const mapLoadedRef = useRef(false);
   const pendingInitialFlyToRef = useRef<LatLng | null>(null);
   const userMovedStartRef = useRef(false);
   const storageLoadedRef = useRef(false);
+  const historyLoadedRef = useRef(false);
   const generateSeqRef = useRef(0);
   const generateAbortRef = useRef<AbortController | null>(null);
   const elevationAbortRef = useRef<AbortController | null>(null);
@@ -359,41 +239,38 @@ export function WalkMapScreen() {
   const lastMetroRequestRef = useRef<MetroWalkPlanRequest | null>(null);
   const metroSideSignRef = useRef<1 | -1>(1);
   const metroAlertsAbortRef = useRef<AbortController | null>(null);
-  const trackIndexRef = useRef<RouteTrackIndex | null>(null);
-  const trackingWatchRef = useRef<Location.LocationSubscription | null>(null);
-  const trackingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const trackingSessionRef = useRef(0);
-  const trackingPausedRef = useRef(false);
-  const trackingFollowRef = useRef(true);
-  const accumulatedMsRef = useRef(0);
-  const resumedAtRef = useRef(0);
-  const lastFixRef = useRef<LatLng | null>(null);
-  const coveredMetersRef = useRef(0);
-  const matchedDistMetersRef = useRef(0);
-  const offRouteRef = useRef(false);
-  const consecutiveFarFixesRef = useRef(0);
-  const trackingActivityRef = useRef<ActivityProfile>('foot');
   const tRef = useRef(t);
   tRef.current = t;
+
+  const {
+    trackingActive,
+    trackingPaused,
+    trackingActivity,
+    trackingElapsedSeconds,
+    trackingCoveredMeters,
+    trackingRemainingMeters,
+    trackingProgressRatio,
+    trackingIsOffRoute,
+    trackingDistanceToRouteMeters,
+    trackingFollowUser,
+    nextCue,
+    completedTrailGeoJSON,
+    startTracking,
+    togglePause: handleTogglePause,
+    toggleFollow: handleToggleFollow,
+    finishTracking,
+  } = useRouteTracking({
+    cameraRef,
+    t,
+    onPermissionChange: setLocationPermissionGranted,
+    onError: setError,
+  });
 
   const clearElevation = useCallback(() => {
     elevationAbortRef.current?.abort();
     elevationAbortRef.current = null;
     setElevationProfile(null);
     routeReversedRef.current = false;
-  }, []);
-
-  const stopTrackingResources = useCallback(() => {
-    trackingSessionRef.current += 1;
-    trackIndexRef.current = null;
-    if (trackingWatchRef.current) {
-      trackingWatchRef.current.remove();
-      trackingWatchRef.current = null;
-    }
-    if (trackingTimerRef.current) {
-      clearInterval(trackingTimerRef.current);
-      trackingTimerRef.current = null;
-    }
   }, []);
 
   const fitBoundsToCoords = useCallback((coords: LatLng[]) => {
@@ -496,7 +373,7 @@ export function WalkMapScreen() {
   useEffect(() => {
     let active = true;
 
-    AsyncStorage.getItem(SAVED_ROUTES_STORAGE_KEY)
+    AsyncStorage.getItem(SAVED_ROUTES_KEY)
       .then(stored => {
         if (!active || !stored) return;
         const validated = parseStoredSavedRoutes(stored);
@@ -507,6 +384,19 @@ export function WalkMapScreen() {
       .catch(err => console.warn('Failed to load saved routes from storage:', err))
       .finally(() => {
         storageLoadedRef.current = true;
+      });
+
+    AsyncStorage.getItem(ACTIVITY_HISTORY_KEY)
+      .then(stored => {
+        if (!active || !stored) return;
+        const validated = parseStoredActivityHistory(stored);
+        if (validated.length > 0) {
+          setActivityHistory(prev => (prev.length > 0 ? prev : validated));
+        }
+      })
+      .catch(err => console.warn('Failed to load activity history from storage:', err))
+      .finally(() => {
+        historyLoadedRef.current = true;
       });
 
     AsyncStorage.getItem(MAP_THEME_STORAGE_KEY)
@@ -525,16 +415,30 @@ export function WalkMapScreen() {
   useEffect(() => {
     if (!storageLoadedRef.current) return;
     if (savedRoutes.length === 0) {
-      AsyncStorage.removeItem(SAVED_ROUTES_STORAGE_KEY).catch(err =>
+      AsyncStorage.removeItem(SAVED_ROUTES_KEY).catch(err =>
         console.warn('Failed to remove saved routes from storage:', err)
       );
     } else {
       const capped = savedRoutes.slice(-MAX_SAVED_ROUTES);
-      AsyncStorage.setItem(SAVED_ROUTES_STORAGE_KEY, JSON.stringify(capped)).catch(err =>
+      AsyncStorage.setItem(SAVED_ROUTES_KEY, JSON.stringify(capped)).catch(err =>
         console.warn('Failed to persist saved routes to storage:', err)
       );
     }
   }, [savedRoutes]);
+
+  useEffect(() => {
+    if (!historyLoadedRef.current) return;
+    if (activityHistory.length === 0) {
+      AsyncStorage.removeItem(ACTIVITY_HISTORY_KEY).catch(err =>
+        console.warn('Failed to remove activity history from storage:', err)
+      );
+    } else {
+      const capped = activityHistory.slice(0, MAX_ACTIVITY_HISTORY);
+      AsyncStorage.setItem(ACTIVITY_HISTORY_KEY, JSON.stringify(capped)).catch(err =>
+        console.warn('Failed to persist activity history to storage:', err)
+      );
+    }
+  }, [activityHistory]);
 
   useEffect(() => {
     variantSeedRef.current = 0;
@@ -568,9 +472,8 @@ export function WalkMapScreen() {
       generateAbortRef.current?.abort();
       elevationAbortRef.current?.abort();
       metroAlertsAbortRef.current?.abort();
-      stopTrackingResources();
     };
-  }, [stopTrackingResources]);
+  }, []);
 
   const handleRefreshMetroAlerts = useCallback(() => {
     metroAlertsAbortRef.current?.abort();
@@ -631,6 +534,7 @@ export function WalkMapScreen() {
       setStartPoint({ latitude: lngLat[1], longitude: lngLat[0] });
       setRouteCoords([]);
       setRouteInfo(null);
+      setRouteSteps(null);
       setSelectedSavedId(null);
       clearElevation();
       setInfoNotice(null);
@@ -692,6 +596,7 @@ export function WalkMapScreen() {
       setActiveRoutePreference(resolvedPreference);
       setInfoNotice(usedFallback ? t.riversideFallbackNotice : null);
       setRouteCoords(result.coordinates);
+      setRouteSteps(result.steps ?? null);
       setRouteInfo({
         distanceKm: result.distanceKm,
         durationMin: result.durationMin,
@@ -739,6 +644,7 @@ export function WalkMapScreen() {
       setLoading(true);
       setError(null);
       setInfoNotice(null);
+      setRouteSteps(null);
       clearElevation();
 
       try {
@@ -763,6 +669,7 @@ export function WalkMapScreen() {
 
         let currentBearing = baseBearing;
         let shrinkFactor = 0.56;
+        let riversideShrink = 1.0;
         let skipOverpass = false;
 
         let bestCandidate: {
@@ -817,7 +724,8 @@ export function WalkMapScreen() {
               origin,
               requestedKm,
               corridor,
-              attempt + variantOffset
+              attempt + variantOffset,
+              riversideShrink
             );
             if (riversideRes.usedRiverside && riversideRes.waypoints.length > 0) {
               attemptWaypoints = riversideRes.waypoints;
@@ -908,10 +816,17 @@ export function WalkMapScreen() {
             Date.now() - generationStartedAt < ROUTE_GENERATION_BUDGET_MS
           ) {
             if (result.distanceKm > 0 && !isDistanceInBand) {
-              shrinkFactor = Math.max(
-                0.25,
-                Math.min(0.9, shrinkFactor * (requestedKm / result.distanceKm))
-              );
+              if (effectivePref === 'riverside') {
+                riversideShrink = Math.max(
+                  0.4,
+                  Math.min(1.3, riversideShrink * (requestedKm / result.distanceKm))
+                );
+              } else {
+                shrinkFactor = Math.max(
+                  0.25,
+                  Math.min(0.9, shrinkFactor * (requestedKm / result.distanceKm))
+                );
+              }
             }
             currentBearing = advanceRetryBearing(attempt);
           }
@@ -986,8 +901,7 @@ export function WalkMapScreen() {
     ) => {
       if (loading || trackingActive) return;
 
-      const reqPref: RoutePreference =
-        req.routePreference ?? (req.preferGreen ? 'green' : 'standard');
+      const reqPref: RoutePreference = req.routePreference;
 
       if (req.walkMode === 'loop') {
         const baseBearing = (resolveBearing(direction) + variantOffset * 55) % 360;
@@ -1013,6 +927,7 @@ export function WalkMapScreen() {
       setLoading(true);
       setError(null);
       setInfoNotice(null);
+      setRouteSteps(null);
       clearElevation();
 
       try {
@@ -1151,14 +1066,7 @@ export function WalkMapScreen() {
     (req: MetroWalkPlanRequest) => {
       if (loading || trackingActive) return;
 
-      const reqPref: RoutePreference =
-        req.routePreference ?? (req.preferGreen ? 'green' : 'standard');
-
-      lastMetroRequestRef.current = {
-        ...req,
-        routePreference: reqPref,
-        preferGreen: reqPref !== 'standard',
-      };
+      lastMetroRequestRef.current = req;
       metroSideSignRef.current = 1;
       variantSeedRef.current = 0;
       userMovedStartRef.current = true;
@@ -1167,14 +1075,14 @@ export function WalkMapScreen() {
       setMetroModalOpen(false);
       setActivity('foot');
       setDistance(req.walkDistanceKm);
-      setRoutePreference(reqPref);
+      setRoutePreference(req.routePreference);
       setSelectedSavedId(null);
       setInfoNotice(null);
       setError(null);
       setActiveMetroLeg(req.ride);
       setStartPoint(req.ride.toStation.coordinate);
 
-      void runMetroWalkGeneration(lastMetroRequestRef.current, 0, 1);
+      void runMetroWalkGeneration(req, 0, 1);
     },
     [loading, trackingActive, runMetroWalkGeneration]
   );
@@ -1199,6 +1107,7 @@ export function WalkMapScreen() {
     if (loading || routeCoords.length < 2) return;
     routeReversedRef.current = !routeReversedRef.current;
     setRouteCoords(prev => reverseRouteCoordinates(prev));
+    setRouteSteps(null);
     setElevationProfile(prev => (prev ? reverseElevationProfile(prev) : null));
     setError(null);
   }, [loading, routeCoords.length]);
@@ -1223,6 +1132,7 @@ export function WalkMapScreen() {
     setActiveMetroLeg(null);
     setRouteCoords([]);
     setRouteInfo(null);
+    setRouteSteps(null);
     clearElevation();
     setInfoNotice(null);
     setError(null);
@@ -1243,6 +1153,7 @@ export function WalkMapScreen() {
     setActiveMetroLeg(null);
     setRouteCoords([]);
     setRouteInfo(null);
+    setRouteSteps(null);
     clearElevation();
     setInfoNotice(null);
     setError(null);
@@ -1293,6 +1204,7 @@ export function WalkMapScreen() {
       setActiveMetroLeg(null);
       setRouteCoords([]);
       setRouteInfo(null);
+      setRouteSteps(null);
       clearElevation();
       setInfoNotice(null);
       setError(null);
@@ -1335,6 +1247,7 @@ export function WalkMapScreen() {
       setStartPoint(userLoc);
       setRouteCoords([]);
       setRouteInfo(null);
+      setRouteSteps(null);
       setSelectedSavedId(null);
       clearElevation();
       setInfoNotice(null);
@@ -1373,6 +1286,7 @@ export function WalkMapScreen() {
     setStartPoint(place.coordinate);
     setRouteCoords([]);
     setRouteInfo(null);
+    setRouteSteps(null);
     setSelectedSavedId(null);
     clearElevation();
     setInfoNotice(null);
@@ -1466,220 +1380,81 @@ export function WalkMapScreen() {
     }
   }, [routeCoords, routeInfo, activity, elevationProfile, selectedSavedRoute, t]);
 
+  const handleClearActivityHistory = useCallback(() => {
+    setActivityHistory([]);
+  }, []);
+
   const handleStartRoute = useCallback(async () => {
     if (loading || trackingActive) return;
 
-    let coords: LatLng[] = [];
-    let trackAct: ActivityProfile = activity;
-
     if (routeCoords.length >= 2) {
-      coords = routeCoords;
-      trackAct = activity;
-    } else if (selectedSavedRoute && selectedSavedRoute.coordinates.length >= 2) {
-      coords = selectedSavedRoute.coordinates;
-      trackAct = selectedSavedRoute.activity ?? activity;
-    } else {
+      const metroName = activeMetroLeg
+        ? `${activeMetroLeg.line}: ${activeMetroLeg.fromStation.name} → ${activeMetroLeg.toStation.name}`
+        : undefined;
+      await startTracking({
+        coordinates: routeCoords,
+        activity,
+        routePreference: activeRoutePreference,
+        routeName: metroName,
+        steps: routeSteps,
+      });
       return;
     }
 
-    try {
-      const servicesEnabled = await Location.hasServicesEnabledAsync();
-      if (!servicesEnabled) {
-        setError(t.locationDisabled);
-        return;
-      }
-
-      const { status } = await Location.requestForegroundPermissionsAsync();
-      if (status !== 'granted') {
-        setLocationPermissionGranted(false);
-        setError(t.noLocationPermissionShort);
-        return;
-      }
-      setLocationPermissionGranted(true);
-    } catch {
-      setError(t.locationFailed);
-      return;
+    if (selectedSavedRoute && selectedSavedRoute.coordinates.length >= 2) {
+      await startTracking({
+        coordinates: selectedSavedRoute.coordinates,
+        activity: selectedSavedRoute.activity ?? activity,
+        routePreference: selectedSavedRoute.routePreference ?? 'standard',
+        routeName: selectedSavedRoute.name,
+        steps: null,
+      });
     }
-
-    stopTrackingResources();
-    const sessionId = ++trackingSessionRef.current;
-    const index = buildRouteTrackIndex(coords);
-
-    trackIndexRef.current = index;
-    trackingActivityRef.current = trackAct;
-    trackingPausedRef.current = false;
-    trackingFollowRef.current = true;
-    accumulatedMsRef.current = 0;
-    resumedAtRef.current = Date.now();
-    lastFixRef.current = null;
-    coveredMetersRef.current = 0;
-    matchedDistMetersRef.current = 0;
-    offRouteRef.current = false;
-    consecutiveFarFixesRef.current = 0;
-
-    setError(null);
-    setTrackingActivity(trackAct);
-    setTrackingPaused(false);
-    setTrackingFollowUser(true);
-    setTrackingElapsedSeconds(0);
-    setTrackingCoveredMeters(0);
-    setTrackingMatchedDistMeters(0);
-    setTrackingRemainingMeters(index.totalDistMeters);
-    setTrackingProgressRatio(0);
-    setTrackingIsOffRoute(false);
-    setTrackingDistanceToRouteMeters(0);
-    setTrackingActive(true);
-
-    trackingTimerRef.current = setInterval(() => {
-      const totalMs =
-        accumulatedMsRef.current +
-        (trackingPausedRef.current ? 0 : Date.now() - resumedAtRef.current);
-      setTrackingElapsedSeconds(Math.floor(totalMs / 1000));
-    }, 1000);
-
-    try {
-      const subscription = await Location.watchPositionAsync(
-        {
-          accuracy: Location.Accuracy.BestForNavigation,
-          timeInterval: 2000,
-          distanceInterval: 5,
-        },
-        loc => {
-          if (trackingSessionRef.current !== sessionId || trackingPausedRef.current) {
-            return;
-          }
-          const accuracy = loc.coords.accuracy;
-          if (accuracy != null && accuracy > 40) {
-            return;
-          }
-
-          const currentFix: LatLng = {
-            latitude: loc.coords.latitude,
-            longitude: loc.coords.longitude,
-          };
-
-          if (lastFixRef.current) {
-            const stepMeters = getDistanceKm(lastFixRef.current, currentFix) * 1000;
-            if (stepMeters <= 120) {
-              coveredMetersRef.current += stepMeters;
-              setTrackingCoveredMeters(coveredMetersRef.current);
-            }
-          }
-          lastFixRef.current = currentFix;
-
-          const activeIndex = trackIndexRef.current;
-          if (activeIndex) {
-            const progress = computeRouteProgress(
-              activeIndex,
-              currentFix,
-              matchedDistMetersRef.current
-            );
-            matchedDistMetersRef.current = progress.matchedDistMeters;
-            setTrackingMatchedDistMeters(progress.matchedDistMeters);
-            setTrackingRemainingMeters(progress.remainingMeters);
-            setTrackingProgressRatio(progress.progressRatio);
-            setTrackingDistanceToRouteMeters(progress.distanceToRouteMeters);
-
-            const offRouteNext = updateOffRouteState(
-              offRouteRef.current,
-              consecutiveFarFixesRef.current,
-              progress.distanceToRouteMeters
-            );
-            offRouteRef.current = offRouteNext.isOffRoute;
-            consecutiveFarFixesRef.current = offRouteNext.consecutiveFarFixes;
-            setTrackingIsOffRoute(offRouteNext.isOffRoute);
-          }
-
-          if (trackingFollowRef.current && cameraRef.current) {
-            try {
-              cameraRef.current.flyTo({
-                center: toLngLat(currentFix),
-                zoom: 16,
-                duration: 500,
-              });
-            } catch {
-              // Ignore transient camera errors during tracking
-            }
-          }
-        }
-      );
-
-      if (trackingSessionRef.current !== sessionId || !trackIndexRef.current) {
-        subscription.remove();
-        return;
-      }
-      trackingWatchRef.current = subscription;
-    } catch (err) {
-      console.warn('Tracking watchPositionAsync failed:', err);
-      if (trackingSessionRef.current === sessionId) {
-        stopTrackingResources();
-        trackIndexRef.current = null;
-        setTrackingActive(false);
-        setError(t.locationFailed);
-      }
-    }
-  }, [loading, trackingActive, activity, routeCoords, selectedSavedRoute, stopTrackingResources, t]);
-
-  const handleTogglePause = useCallback(() => {
-    if (!trackingActive) return;
-    if (trackingPausedRef.current) {
-      resumedAtRef.current = Date.now();
-      trackingPausedRef.current = false;
-      setTrackingPaused(false);
-    } else {
-      accumulatedMsRef.current += Date.now() - resumedAtRef.current;
-      trackingPausedRef.current = true;
-      setTrackingPaused(true);
-    }
-  }, [trackingActive]);
-
-  const handleToggleFollow = useCallback(() => {
-    setTrackingFollowUser(prev => {
-      const next = !prev;
-      trackingFollowRef.current = next;
-      return next;
-    });
-  }, []);
+  }, [
+    loading,
+    trackingActive,
+    routeCoords,
+    activeMetroLeg,
+    activity,
+    activeRoutePreference,
+    routeSteps,
+    selectedSavedRoute,
+    startTracking,
+  ]);
 
   const handleFinishTracking = useCallback(() => {
-    if (!trackingActive) return;
-    const finalMs =
-      accumulatedMsRef.current +
-      (trackingPausedRef.current ? 0 : Date.now() - resumedAtRef.current);
-    const finalSeconds = Math.max(0, Math.floor(finalMs / 1000));
-    const finalCoveredMeters = coveredMetersRef.current;
-    const finalActivity = trackingActivityRef.current;
+    const summary = finishTracking();
+    if (!summary) return;
 
-    stopTrackingResources();
-    setTrackingActive(false);
-    setTrackingPaused(false);
-    setTrackingMatchedDistMeters(0);
+    const newEntry: ActivityEntry = {
+      id: `activity_${Date.now()}`,
+      completedAt: Date.now(),
+      activity: summary.activity,
+      routePreference: summary.routePreference,
+      routeName: summary.routeName,
+      coveredMeters: summary.coveredMeters,
+      elapsedSeconds: summary.elapsedSeconds,
+    };
+    setActivityHistory(prev => [newEntry, ...prev].slice(0, MAX_ACTIVITY_HISTORY));
 
     const coveredStr =
-      finalCoveredMeters < 1000
-        ? `${Math.round(finalCoveredMeters)} m`
-        : formatDistance(finalCoveredMeters / 1000);
-    const elapsedStr = formatElapsedTime(finalSeconds);
-    const paceStr = formatPaceOrSpeed(finalCoveredMeters, finalSeconds, finalActivity);
-    const paceLabel = finalActivity === 'bicycle' ? t.speedLabel : t.paceLabel;
+      summary.coveredMeters < 1000
+        ? `${Math.round(summary.coveredMeters)} m`
+        : formatDistance(summary.coveredMeters / 1000);
+    const elapsedStr = formatElapsedTime(summary.elapsedSeconds);
+    const paceStr = formatPaceOrSpeed(
+      summary.coveredMeters,
+      summary.elapsedSeconds,
+      summary.activity
+    );
+    const paceLabel = summary.activity === 'bicycle' ? t.speedLabel : t.paceLabel;
 
     Alert.alert(
       t.activitySummaryTitle,
       `${t.coveredDist}: ${coveredStr}\n${t.elapsedTime}: ${elapsedStr}\n${paceLabel}: ${paceStr}`,
       [{ text: t.done }]
     );
-  }, [trackingActive, stopTrackingResources, t]);
-
-  const completedTrailGeoJSON = useMemo(() => {
-    if (!trackingActive || trackingMatchedDistMeters <= 0 || !trackIndexRef.current) {
-      return null;
-    }
-    const { completed } = splitRouteAtDistance(
-      trackIndexRef.current,
-      trackingMatchedDistMeters
-    );
-    return completed.length >= 2 ? toGeoJSONLine(completed) : null;
-  }, [trackingActive, trackingMatchedDistMeters]);
+  }, [finishTracking, t]);
 
   const savedRouteGeoJSON = useMemo(
     () =>
@@ -2144,6 +1919,7 @@ export function WalkMapScreen() {
           isOffRoute={trackingIsOffRoute}
           distanceToRouteMeters={trackingDistanceToRouteMeters}
           followUser={trackingFollowUser}
+          nextCue={nextCue}
           onToggleFollow={handleToggleFollow}
           onTogglePause={handleTogglePause}
           onFinish={handleFinishTracking}
@@ -2190,6 +1966,8 @@ export function WalkMapScreen() {
           onLoadSavedRoute={handleLoadSavedRoute}
           onRenameSavedRoute={handleRenameSavedRoute}
           onCloseSavedRoute={handleCloseSavedRoute}
+          activityHistory={activityHistory}
+          onClearActivityHistory={handleClearActivityHistory}
         />
       )}
 

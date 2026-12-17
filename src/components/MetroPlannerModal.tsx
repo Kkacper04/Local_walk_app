@@ -26,7 +26,11 @@ import {
   getMaxStopsInDirection,
   computeMetroRide,
 } from '../data/warsawMetro';
-import type { MetroAlert, MetroAlertsSnapshot } from '../services/metroAlerts';
+import {
+  isSafeHttpsUrl,
+  type MetroAlert,
+  type MetroAlertsSnapshot,
+} from '../services/metroAlerts';
 
 const WALK_QUICK_DISTANCES = [2, 4, 6, 10];
 
@@ -34,7 +38,6 @@ export interface MetroWalkPlanRequest {
   ride: MetroRideSegment;
   walkMode: MetroWalkMode;
   walkDistanceKm: number;
-  preferGreen: boolean;
   routePreference: RoutePreference;
 }
 
@@ -45,7 +48,6 @@ export interface MetroPlannerModalProps {
   alertsLoading: boolean;
   initialTab?: 'plan' | 'alerts';
   defaultWalkDistanceKm: number;
-  defaultPreferGreen?: boolean;
   defaultRoutePreference?: RoutePreference;
   onRefreshAlerts: () => void;
   onPlanTrip: (req: MetroWalkPlanRequest) => void;
@@ -64,11 +66,12 @@ function formatAlertDate(iso: string): string {
 }
 
 async function openWtpUrl(url: string): Promise<void> {
-  if (!url) return;
+  if (!isSafeHttpsUrl(url)) return;
   try {
-    const supported = await Linking.canOpenURL(url);
+    const cleanUrl = url.trim();
+    const supported = await Linking.canOpenURL(cleanUrl);
     if (supported) {
-      await Linking.openURL(url);
+      await Linking.openURL(cleanUrl);
     }
   } catch {
     // Ignore unsupported or failed external links
@@ -82,17 +85,13 @@ export function MetroPlannerModal({
   alertsLoading,
   initialTab = 'plan',
   defaultWalkDistanceKm,
-  defaultPreferGreen = false,
-  defaultRoutePreference,
+  defaultRoutePreference = 'standard',
   onRefreshAlerts,
   onPlanTrip,
   onClose,
 }: MetroPlannerModalProps) {
   const { t } = useI18n();
   const insets = useSafeAreaInsets();
-
-  const resolvedDefaultPref: RoutePreference =
-    defaultRoutePreference ?? (defaultPreferGreen ? 'green' : 'standard');
 
   const [activeTab, setActiveTab] = useState<'plan' | 'alerts'>(initialTab);
   const [selectedLine, setSelectedLine] = useState<MetroLineId>('M1');
@@ -101,7 +100,7 @@ export function MetroPlannerModal({
   const [stops, setStops] = useState<number>(4);
   const [walkMode, setWalkMode] = useState<MetroWalkMode>('loop');
   const [walkDistanceKm, setWalkDistanceKm] = useState<number>(4);
-  const [routePreference, setRoutePreference] = useState<RoutePreference>(resolvedDefaultPref);
+  const [routePreference, setRoutePreference] = useState<RoutePreference>(defaultRoutePreference);
 
   useEffect(() => {
     if (!visible) return;
@@ -121,8 +120,8 @@ export function MetroPlannerModal({
     setWalkDistanceKm(
       Math.max(1, Math.min(30, Math.round(defaultWalkDistanceKm * 2) / 2))
     );
-    setRoutePreference(defaultRoutePreference ?? (defaultPreferGreen ? 'green' : 'standard'));
-  }, [visible, initialTab, startPoint, defaultWalkDistanceKm, defaultPreferGreen, defaultRoutePreference]);
+    setRoutePreference(defaultRoutePreference);
+  }, [visible, initialTab, startPoint, defaultWalkDistanceKm, defaultRoutePreference]);
 
   const lineMeta = useMemo(() => getMetroLine(selectedLine), [selectedLine]);
   const nearestOnLine = useMemo(
@@ -184,7 +183,6 @@ export function MetroPlannerModal({
       ride,
       walkMode,
       walkDistanceKm,
-      preferGreen: routePreference !== 'standard',
       routePreference,
     });
   };
@@ -260,7 +258,7 @@ export function MetroPlannerModal({
             ) : null}
             <View style={styles.alertItemFooter}>
               <Text style={styles.alertItemDate}>{formatAlertDate(alert.updatedAt)}</Text>
-              {alert.url ? (
+              {isSafeHttpsUrl(alert.url) ? (
                 <TouchableOpacity
                   style={styles.wtpLinkBtn}
                   onPress={() => openWtpUrl(alert.url)}
@@ -780,7 +778,7 @@ export function MetroPlannerModal({
                       </Text>
                     </View>
                     <Text style={styles.recentTitle}>{item.title}</Text>
-                    {item.url ? (
+                    {isSafeHttpsUrl(item.url) ? (
                       <TouchableOpacity
                         style={styles.wtpLinkBtn}
                         onPress={() => openWtpUrl(item.url)}
@@ -1147,44 +1145,6 @@ const styles = StyleSheet.create({
     fontSize: 12,
     ...FONTS.regular,
     marginTop: 6,
-  },
-  toggleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: SPACING.sm,
-    paddingVertical: SPACING.xs,
-  },
-  toggleLabel: {
-    flex: 1,
-    color: COLORS.textPrimary,
-    fontSize: 14,
-    ...FONTS.medium,
-  },
-  switchTrack: {
-    width: 46,
-    height: 26,
-    borderRadius: 13,
-    padding: 3,
-    justifyContent: 'center',
-  },
-  switchTrackActive: {
-    backgroundColor: COLORS.accent,
-  },
-  switchTrackInactive: {
-    backgroundColor: 'rgba(255, 255, 255, 0.14)',
-  },
-  switchThumb: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    backgroundColor: '#FFFFFF',
-  },
-  switchThumbActive: {
-    alignSelf: 'flex-end',
-  },
-  switchThumbInactive: {
-    alignSelf: 'flex-start',
-    backgroundColor: COLORS.textSecondary,
   },
 
   footerCtaWrap: {
