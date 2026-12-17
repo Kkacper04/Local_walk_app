@@ -927,7 +927,7 @@ const styles = StyleSheet.create({
     gap: SPACING.sm,
     backgroundColor: COLORS.errorBg,
     borderWidth: 1,
-    borderColor: 'rgba(229, 83, 75, 0.35)',
+    borderColor: 'rgba(214, 90, 82, 0.35)',
     borderRadius: RADIUS.md,
     padding: SPACING.md,
     marginBottom: SPACING.md,

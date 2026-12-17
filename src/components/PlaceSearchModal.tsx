@@ -329,7 +329,7 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.errorBg,
     borderRadius: RADIUS.md,
     borderWidth: 1,
-    borderColor: 'rgba(229, 83, 75, 0.3)',
+    borderColor: 'rgba(214, 90, 82, 0.3)',
     padding: SPACING.md,
   },
   errorIcon: {

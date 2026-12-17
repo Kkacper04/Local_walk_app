@@ -1133,7 +1133,7 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.waterSoft,
     borderRadius: RADIUS.md,
     borderWidth: 1,
-    borderColor: 'rgba(56, 189, 248, 0.3)',
+    borderColor: 'rgba(91, 164, 201, 0.32)',
     paddingVertical: SPACING.sm,
     paddingHorizontal: SPACING.md,
     marginTop: SPACING.xs,
@@ -1158,7 +1158,7 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.errorBg,
     borderRadius: RADIUS.md,
     borderWidth: 1,
-    borderColor: 'rgba(229, 83, 75, 0.3)',
+    borderColor: 'rgba(214, 90, 82, 0.3)',
     paddingVertical: SPACING.sm,
     paddingHorizontal: SPACING.md,
     marginTop: SPACING.xs,
@@ -1267,7 +1267,7 @@ const styles = StyleSheet.create({
   },
   secondaryActionBtnDanger: {
     backgroundColor: COLORS.errorBg,
-    borderColor: 'rgba(229, 83, 75, 0.25)',
+    borderColor: 'rgba(214, 90, 82, 0.25)',
   },
   secondaryActionText: {
     color: COLORS.textSecondary,

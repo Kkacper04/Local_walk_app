@@ -1,49 +1,49 @@
 export const COLORS = {
-  // Outdoor Cartographic surfaces
-  bgPrimary: '#111312',
-  bgSecondary: '#191C1A',
+  // Outdoor Cartographic surfaces (warm basalt / charcoal)
+  bgPrimary: '#121412',
+  bgSecondary: '#1A1D1B',
   bgSegmentTrack: 'rgba(255, 255, 255, 0.06)',
-  bgSegmentActive: '#2D322F',
+  bgSegmentActive: '#2C312D',
 
   // Hairlines & borders
   border: 'rgba(255, 255, 255, 0.08)',
   borderStrong: 'rgba(255, 255, 255, 0.15)',
 
   // Typography
-  textPrimary: '#F4F5F3',
-  textSecondary: '#B5BBB6',
-  textMuted: '#7E8580',
+  textPrimary: '#F3F4F1',
+  textSecondary: '#B3B8B2',
+  textMuted: '#7E847E',
 
-  // Primary accent (Alpine Emerald)
-  accent: '#1E9E68',
-  accentLight: '#34C786',
-  accentSoft: 'rgba(30, 158, 104, 0.15)',
+  // Primary accent (Forest Moss / Pine Sage)
+  accent: '#3D7A52',
+  accentLight: '#63A676',
+  accentSoft: 'rgba(61, 122, 82, 0.18)',
 
-  // Map routes & markers (Trail Coral / Terracotta + Saved Emerald)
-  route: '#EF5B35',
+  // Map routes & markers (Warm Trail Terracotta + Moss Saved)
+  route: '#E3643B',
   routeCasingDark: 'rgba(12, 14, 13, 0.88)',
   routeCasingLight: 'rgba(255, 255, 255, 0.92)',
-  routeOutline: 'rgba(239, 91, 53, 0.18)',
+  routeOutline: 'rgba(227, 100, 59, 0.18)',
 
-  routeSaved: '#22B573',
-  routeSavedOutline: 'rgba(34, 181, 115, 0.16)',
+  routeSaved: '#4E9465',
+  routeSavedOutline: 'rgba(78, 148, 101, 0.18)',
 
-  markerWaypoint: '#F59E0B',
+  markerWaypoint: '#E5A037',
 
-  // Warsaw Metro M1 / M2
+  // Warsaw Metro M1 / M2 (official Warsaw Metro colors)
   metroM1: '#0052A5',
   metroM2: '#D52B1E',
   metroM1Soft: 'rgba(0, 82, 165, 0.18)',
   metroM2Soft: 'rgba(213, 43, 30, 0.18)',
 
-  // Waterfront / Riverside accent
-  water: '#38BDF8',
-  waterSoft: 'rgba(56, 189, 248, 0.14)',
+  // Waterfront / Riverside accent (Natural River Slate Blue)
+  water: '#5BA4C9',
+  waterSoft: 'rgba(91, 164, 201, 0.16)',
 
   // Semantic status
-  error: '#E5534B',
-  errorBg: 'rgba(229, 83, 75, 0.12)',
-  success: '#22B573',
+  error: '#D65A52',
+  errorBg: 'rgba(214, 90, 82, 0.14)',
+  success: '#4E9465',
 } as const;
 
 export const FONTS = {
