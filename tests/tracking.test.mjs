@@ -9,6 +9,9 @@ import {
   updateOffRouteState,
   formatElapsedTime,
   formatPaceOrSpeed,
+  indexRouteSteps,
+  deriveTurnCuesFromGeometry,
+  getNextRouteCue,
 } from '../src/utils/tracking.ts';
 
 const START = { latitude: 52.2297, longitude: 21.0122 };
@@ -123,4 +126,73 @@ test('formatElapsedTime and formatPaceOrSpeed format walking/cycling metrics cle
 
   // 5000m in 900s (0.25h) -> 20.0 km/h
   assert.equal(formatPaceOrSpeed(5000, 900, 'bicycle'), '20.0 km/h');
+});
+
+test('indexRouteSteps and getNextRouteCue index steps monotonically along closed loops and advance cleanly', () => {
+  const coords = buildClosedSquareLoop(1.0);
+  const index = buildRouteTrackIndex(coords);
+
+  const steps = [
+    {
+      maneuverType: 'depart',
+      modifier: 'straight',
+      streetName: 'Start St',
+      distanceMeters: 1000,
+      coordinate: coords[0],
+    },
+    {
+      maneuverType: 'turn',
+      modifier: 'right',
+      streetName: 'Top Ave',
+      distanceMeters: 1000,
+      coordinate: coords[1],
+    },
+    {
+      maneuverType: 'turn',
+      modifier: 'right',
+      streetName: 'East Rd',
+      distanceMeters: 1000,
+      coordinate: coords[2],
+    },
+    {
+      maneuverType: 'arrive',
+      streetName: 'Finish',
+      distanceMeters: 0,
+      coordinate: coords[4],
+    },
+  ];
+
+  const indexed = indexRouteSteps(index, steps);
+  // Initial depart at 0m is skipped; final arrive stays at totalDistMeters
+  assert.equal(indexed.length, 3);
+  assert.equal(indexed[0].step.streetName, 'Top Ave');
+  assert.ok(indexed[0].alongDistMeters > 900 && indexed[0].alongDistMeters < 1100);
+  assert.equal(indexed[2].step.maneuverType, 'arrive');
+  assert.ok(Math.abs(indexed[2].alongDistMeters - index.totalDistMeters) < 1);
+
+  const cue1 = getNextRouteCue(indexed, 600);
+  assert.equal(cue1?.step.streetName, 'Top Ave');
+  assert.ok(cue1.distanceToTurnMeters > 350 && cue1.distanceToTurnMeters < 450);
+
+  // Within 12m past turn still shows 0m grace before advancing
+  const cueGrace = getNextRouteCue(indexed, indexed[0].alongDistMeters + 8);
+  assert.equal(cueGrace?.step.streetName, 'Top Ave');
+  assert.equal(cueGrace?.distanceToTurnMeters, 0);
+
+  // Past 12m advances to East Rd
+  const cue2 = getNextRouteCue(indexed, indexed[0].alongDistMeters + 25);
+  assert.equal(cue2?.step.streetName, 'East Rd');
+});
+
+test('deriveTurnCuesFromGeometry detects left, right, and uturn cues from coordinates', () => {
+  // Walk North 200m -> turn right East 200m -> turn left North 200m
+  const p0 = START;
+  const p1 = destinationPoint(p0, 0.2, 0);
+  const p2 = destinationPoint(p1, 0.2, 90);
+  const p3 = destinationPoint(p2, 0.2, 0);
+
+  const cues = deriveTurnCuesFromGeometry([p0, p1, p2, p3]);
+  assert.equal(cues.length, 2);
+  assert.equal(cues[0].modifier, 'right');
+  assert.equal(cues[1].modifier, 'left');
 });

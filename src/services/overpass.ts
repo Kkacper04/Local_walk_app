@@ -85,8 +85,6 @@ export interface OverpassElement {
 interface NodeInfo {
   latitude: number;
   longitude: number;
-  ways: Set<number>;
-  isTerminalOf: Set<number>;
   hasGreenWay: boolean;
   hasWaterfrontPath: boolean;
   hasPavedSurface: boolean;
@@ -94,14 +92,6 @@ interface NodeInfo {
   isLit: boolean;
   hasNonBridgeWay: boolean;
   distToNearestCenterMeters: number;
-}
-
-interface WayInfo {
-  id: number;
-  isClosed: boolean;
-  type: 'green' | 'street';
-  isBridge: boolean;
-  nodes: number[];
 }
 
 interface RoadGraph {
@@ -287,54 +277,6 @@ export async function fetchOverpassJson(
   return null;
 }
 
-export async function findNearestGreenArea(
-  point: LatLng,
-  searchRadiusMeters: number
-): Promise<LatLng | null> {
-  const query = `
-    [out:json][timeout:6];
-    (
-      nwr["leisure"="park"](around:${searchRadiusMeters},${point.latitude},${point.longitude});
-      nwr["leisure"="garden"](around:${searchRadiusMeters},${point.latitude},${point.longitude});
-      nwr["leisure"="nature_reserve"](around:${searchRadiusMeters},${point.latitude},${point.longitude});
-      nwr["leisure"="recreation_ground"](around:${searchRadiusMeters},${point.latitude},${point.longitude});
-      nwr["landuse"="forest"](around:${searchRadiusMeters},${point.latitude},${point.longitude});
-      nwr["landuse"="meadow"](around:${searchRadiusMeters},${point.latitude},${point.longitude});
-      nwr["landuse"="grass"](around:${searchRadiusMeters},${point.latitude},${point.longitude});
-      nwr["landuse"="village_green"](around:${searchRadiusMeters},${point.latitude},${point.longitude});
-      nwr["natural"="wood"](around:${searchRadiusMeters},${point.latitude},${point.longitude});
-      nwr["natural"="scrub"](around:${searchRadiusMeters},${point.latitude},${point.longitude});
-      nwr["boundary"="protected_area"](around:${searchRadiusMeters},${point.latitude},${point.longitude});
-    );
-    out center 5;
-  `;
-
-  const data = await fetchOverpassJson(query);
-  if (!data?.elements || data.elements.length === 0) {
-    return null;
-  }
-
-  let closestPoint: LatLng | null = null;
-  let minDistanceKm = Infinity;
-
-  for (const elem of data.elements) {
-    const lat = elem.lat ?? elem.center?.lat;
-    const lon = elem.lon ?? elem.center?.lon;
-
-    if (lat !== undefined && lon !== undefined) {
-      const candidate: LatLng = { latitude: lat, longitude: lon };
-      const distKm = getDistanceKm(point, candidate);
-
-      if (distKm < minDistanceKm) {
-        minDistanceKm = distKm;
-        closestPoint = candidate;
-      }
-    }
-  }
-
-  return closestPoint;
-}
-
 function isWayAllowedForActivity(
   highwayTag: string,
   bicycleTag: string | undefined,
@@ -369,7 +311,8 @@ function buildRoadGraph(
   activity: OverpassActivity = 'foot'
 ): RoadGraph {
   const nodesMap = new Map<number, NodeInfo>();
-  const waysMap = new Map<number, WayInfo>();
+  const adjacency = new Map<number, Set<number>>();
+  const nonBridgeAdjacency = new Map<number, Set<number>>();
   const greenSet =
     activity === 'bicycle' ? BICYCLE_GREEN_HIGHWAYS : FOOT_GREEN_HIGHWAYS;
 
@@ -392,8 +335,6 @@ function buildRoadGraph(
       nodesMap.set(elem.id, {
         latitude: elem.lat,
         longitude: elem.lon,
-        ways: new Set<number>(),
-        isTerminalOf: new Set<number>(),
         hasGreenWay: false,
         hasWaterfrontPath: false,
         hasPavedSurface: false,
@@ -402,6 +343,8 @@ function buildRoadGraph(
         hasNonBridgeWay: false,
         distToNearestCenterMeters: minCenterDistMeters,
       });
+      adjacency.set(elem.id, new Set<number>());
+      nonBridgeAdjacency.set(elem.id, new Set<number>());
     }
   }
 
@@ -412,9 +355,7 @@ function buildRoadGraph(
         continue;
       }
 
-      const wayId = elem.id;
       const nodes = elem.nodes;
-      const isClosed = nodes[0] === nodes[nodes.length - 1];
       const isGreen = greenSet.has(highwayTag);
       const isBridge = Boolean(elem.tags?.bridge && elem.tags.bridge !== 'no');
       const isWaterfrontPath =
@@ -429,19 +370,10 @@ function buildRoadGraph(
       const isUnpaved = UNPAVED_SURFACES.has(surfaceTag);
       const isLit = elem.tags?.lit === 'yes';
 
-      waysMap.set(wayId, {
-        id: wayId,
-        isClosed,
-        type: isGreen ? 'green' : 'street',
-        isBridge,
-        nodes,
-      });
-
       for (let i = 0; i < nodes.length; i++) {
         const nodeId = nodes[i];
         const nodeEntry = nodesMap.get(nodeId);
         if (nodeEntry) {
-          nodeEntry.ways.add(wayId);
           if (isGreen) nodeEntry.hasGreenWay = true;
           if (!isBridge) {
             nodeEntry.hasNonBridgeWay = true;
@@ -450,36 +382,21 @@ function buildRoadGraph(
             if (isUnpaved) nodeEntry.hasUnpavedSurface = true;
             if (isLit) nodeEntry.isLit = true;
           }
-          if (i === 0 || i === nodes.length - 1) {
-            nodeEntry.isTerminalOf.add(wayId);
+        }
+        if (i < nodes.length - 1) {
+          const n2 = nodes[i + 1];
+          if (nodeId !== n2 && nodeEntry && nodesMap.has(n2)) {
+            adjacency.get(nodeId)!.add(n2);
+            adjacency.get(n2)!.add(nodeId);
+            if (!isBridge) {
+              nonBridgeAdjacency.get(nodeId)!.add(n2);
+              nonBridgeAdjacency.get(n2)!.add(nodeId);
+            }
           }
         }
       }
     }
   }
-
-  const adjacency = new Map<number, Set<number>>();
-  const nonBridgeAdjacency = new Map<number, Set<number>>();
-  nodesMap.forEach((_, id) => {
-    adjacency.set(id, new Set<number>());
-    nonBridgeAdjacency.set(id, new Set<number>());
-  });
-
-  waysMap.forEach((way) => {
-    const nodes = way.nodes;
-    for (let i = 0; i < nodes.length - 1; i++) {
-      const n1 = nodes[i];
-      const n2 = nodes[i + 1];
-      if (n1 !== n2 && nodesMap.has(n1) && nodesMap.has(n2)) {
-        adjacency.get(n1)!.add(n2);
-        adjacency.get(n2)!.add(n1);
-        if (!way.isBridge) {
-          nonBridgeAdjacency.get(n1)!.add(n2);
-          nonBridgeAdjacency.get(n2)!.add(n1);
-        }
-      }
-    }
-  });
 
   const boundaryCutoffMeters = queryRadiusMeters - 25;
   const queue: number[] = [];
@@ -725,33 +642,6 @@ async function fetchSingleCenterGraph(
   return buildRoadGraph(data.elements, [center], downloadRadius, activity);
 }
 
-async function snapToNetwork(
-  point: LatLng,
-  radiusMeters: number,
-  filterGreenOnly: boolean
-): Promise<LatLng | null> {
-  const downloadRadius = Math.max(radiusMeters + 450, 750);
-  const graph = await fetchSingleCenterGraph(point, downloadRadius, 'foot');
-  if (!graph) {
-    return null;
-  }
-  return findBestCandidateInGraph(graph, point, radiusMeters, filterGreenOnly);
-}
-
-export async function snapToNearestIntersection(
-  point: LatLng,
-  radiusMeters: number = 250
-): Promise<LatLng | null> {
-  return snapToNetwork(point, radiusMeters, false);
-}
-
-export async function snapToGreenPath(
-  point: LatLng,
-  radiusMeters: number = 300
-): Promise<LatLng | null> {
-  return snapToNetwork(point, radiusMeters, true);
-}
-
 /**
  * Snaps an array of waypoints using a single Overpass query (instead of N separate requests).
  * Reuses a cached area graph across short-interval retries when all waypoints fall inside it.
@@ -964,19 +854,15 @@ function computePrincipalAxisDeg(points: LatLng[], refLat: number, refLon: numbe
   return (radToDeg(Math.atan2(vx, vy)) + 360) % 360;
 }
 
-/**
- * Pure scoring & clustering algorithm that isolates the most developed waterfront bank
- * (e.g. paved/lit promenades + adjacent parks) from sparse opposite banks and bridges.
- */
-export function scoreAndSelectRiversideCorridor(
+function evaluateRiversideCorridor(
   elements: OverpassElement[],
   start: LatLng,
   requestedKm: number,
   queryRadiusMeters: number,
   activity: OverpassActivity = 'foot'
-): RiversideCorridor | null {
+): { corridor: RiversideCorridor | null; graph: RoadGraph | null } {
   if (!Array.isArray(elements) || elements.length === 0) {
-    return null;
+    return { corridor: null, graph: null };
   }
 
   const rawNodesById = new Map<number, LatLng>();
@@ -1062,7 +948,7 @@ export function scoreAndSelectRiversideCorridor(
   }
 
   if (waterPoints.length === 0) {
-    return null;
+    return { corridor: null, graph: null };
   }
 
   const graph = buildRoadGraph(elements, [start], queryRadiusMeters, activity);
@@ -1178,7 +1064,7 @@ export function scoreAndSelectRiversideCorridor(
   }
 
   if (waterfrontScored.size < 4) {
-    return null;
+    return { corridor: null, graph };
   }
 
   // Cluster connected waterfront nodes strictly along non-bridge edges
@@ -1255,7 +1141,7 @@ export function scoreAndSelectRiversideCorridor(
   }
 
   if (clusters.length === 0) {
-    return null;
+    return { corridor: null, graph };
   }
 
   clusters.sort((a, b) => {
@@ -1392,18 +1278,43 @@ export function scoreAndSelectRiversideCorridor(
   }
 
   return {
-    anchor,
-    promenadeAxisDeg,
-    spinePoints: finalSpinePoints,
-    inlandReturnPoints,
-    waterCenter,
-    score: winner.totalScore,
+    corridor: {
+      anchor,
+      promenadeAxisDeg,
+      spinePoints: finalSpinePoints,
+      inlandReturnPoints,
+      waterCenter,
+      score: winner.totalScore,
+    },
+    graph,
   };
+}
+
+/**
+ * Pure scoring & clustering algorithm that isolates the most developed waterfront bank
+ * (e.g. paved/lit promenades + adjacent parks) from sparse opposite banks and bridges.
+ */
+export function scoreAndSelectRiversideCorridor(
+  elements: OverpassElement[],
+  start: LatLng,
+  requestedKm: number,
+  queryRadiusMeters: number,
+  activity: OverpassActivity = 'foot'
+): RiversideCorridor | null {
+  return evaluateRiversideCorridor(
+    elements,
+    start,
+    requestedKm,
+    queryRadiusMeters,
+    activity
+  ).corridor;
 }
 
 /**
  * Queries Overpass once for walkable/cyclable ways, rivers/quays, and nearby parks
  * around `start` and extracts the best developed `RiversideCorridor` (45s cached).
+ * Also populates `cachedAreaGraph` when `radius <= SINGLE_AREA_MAX_RADIUS_METERS` so
+ * Scenario C fallbacks reuse the graph without a duplicate Overpass call.
  */
 export async function discoverRiversideCorridor(
   start: LatLng,
@@ -1456,13 +1367,27 @@ export async function discoverRiversideCorridor(
     return null;
   }
 
-  const corridor = scoreAndSelectRiversideCorridor(
+  const { corridor, graph } = evaluateRiversideCorridor(
     data.elements,
     start,
     requestedKm,
     radius,
     activity
   );
+
+  if (
+    graph &&
+    graph.nodesMap.size > 0 &&
+    radius <= SINGLE_AREA_MAX_RADIUS_METERS
+  ) {
+    cachedAreaGraph = {
+      activity,
+      center: start,
+      radiusMeters: radius,
+      expiresAt: Date.now() + GRAPH_CACHE_TTL_MS,
+      graph,
+    };
+  }
 
   cachedRiversideCorridor = {
     key: cacheKey,

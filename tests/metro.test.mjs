@@ -7,7 +7,11 @@ import {
   getMaxStopsInDirection,
   computeMetroRide,
 } from '../src/data/warsawMetro.ts';
-import { parseWtpMetroAlerts } from '../src/services/metroAlerts.ts';
+import {
+  parseWtpMetroAlerts,
+  fetchMetroAlerts,
+  isSafeHttpsUrl,
+} from '../src/services/metroAlerts.ts';
 import { generateReturnWalkWaypoints, getDistanceKm } from '../src/utils/geo.ts';
 
 test('warsawMetro dataset contains all 21 M1 and 18 M2 stations within Warsaw bounds', () => {
@@ -136,4 +140,80 @@ test('generateReturnWalkWaypoints returns empty for short targets and lateral ar
     eastArc[0].longitude.toFixed(4),
     westArc[0].longitude.toFixed(4)
   );
+});
+
+test('isSafeHttpsUrl and parseWtpMetroAlerts strip unsafe non-HTTPS URLs', () => {
+  assert.equal(isSafeHttpsUrl('https://www.wtp.waw.pl/utrudnienia/123/'), true);
+  assert.equal(isSafeHttpsUrl('http://www.wtp.waw.pl/utrudnienia/123/'), false);
+  assert.equal(isSafeHttpsUrl('javascript:alert(1)'), false);
+  assert.equal(isSafeHttpsUrl('intent://open'), false);
+  assert.equal(isSafeHttpsUrl(null), false);
+
+  const snapshot = parseWtpMetroAlerts([
+    {
+      id: 1,
+      link: 'javascript:alert(1)',
+      title: { rendered: 'Utrudnienia M1' },
+      content: { rendered: '<p>Test</p>' },
+      line_number: [10182],
+      meta: { _ztm_is_archived: '' },
+    },
+    {
+      id: 2,
+      link: 'https://www.wtp.waw.pl/utrudnienia/2/',
+      title: { rendered: 'Utrudnienia M2' },
+      content: { rendered: '<p>Test 2</p>' },
+      line_number: [10183],
+      meta: { _ztm_is_archived: '' },
+    },
+  ]);
+
+  assert.equal(snapshot.activeByLine.M1[0].url, '');
+  assert.equal(snapshot.activeByLine.M2[0].url, 'https://www.wtp.waw.pl/utrudnienia/2/');
+});
+
+test('fetchMetroAlerts caches for 60s, supports forceRefresh, and falls back gracefully when offline', async () => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+
+  try {
+    globalThis.fetch = async () => {
+      calls++;
+      return new Response(
+        JSON.stringify([
+          {
+            id: 50 + calls,
+            link: 'https://www.wtp.waw.pl/utrudnienia/50/',
+            title: { rendered: 'Utrudnienia M1 test' },
+            content: { rendered: '<p>Komunikat</p>' },
+            line_number: [10182],
+            meta: { _ztm_is_archived: '' },
+          },
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+
+    const first = await fetchMetroAlerts({ forceRefresh: true });
+    assert.equal(calls, 1);
+    assert.equal(first.offlineFallback, undefined);
+    assert.equal(first.activeByLine.M1.length, 1);
+
+    // Subsequent call within TTL uses cache without calling fetch
+    const cached = await fetchMetroAlerts();
+    assert.equal(calls, 1);
+    assert.equal(cached.allActive[0].id, first.allActive[0].id);
+
+    // forceRefresh triggers network request; on HTTP 500 returns cached snapshot with offlineFallback
+    globalThis.fetch = async () => {
+      calls++;
+      return new Response('Error', { status: 500 });
+    };
+    const fallback = await fetchMetroAlerts({ forceRefresh: true });
+    assert.equal(calls, 2);
+    assert.equal(fallback.offlineFallback, true);
+    assert.equal(fallback.activeByLine.M1.length, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

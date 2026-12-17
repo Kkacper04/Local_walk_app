@@ -97,6 +97,10 @@ function extractLines(
   return Array.from(found);
 }
 
+export function isSafeHttpsUrl(url: unknown): url is string {
+  return typeof url === 'string' && /^https:\/\/[^\s]+$/i.test(url.trim());
+}
+
 /**
  * Parses raw WP REST `/wp/v2/impediment` JSON items into categorized M1/M2 active
  * and recently ended metro disruption alerts.
@@ -144,12 +148,13 @@ export function parseWtpMetroAlerts(
     const startsEnded = /^zako[nń]czon[ey]\b/i.test(title);
     const isActive = !isArchived && !startsEnded;
 
+    const rawLink = typeof record.link === 'string' ? record.link.trim() : '';
     const alert: MetroAlert = {
       id,
       lines,
       title,
       summary,
-      url: typeof record.link === 'string' ? record.link : '',
+      url: isSafeHttpsUrl(rawLink) ? rawLink : '',
       updatedAt:
         typeof record.modified === 'string'
           ? record.modified

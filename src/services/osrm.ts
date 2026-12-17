@@ -8,7 +8,7 @@
  * We request full route geometry in GeoJSON format.
  */
 
-import { LatLng } from '../utils/geo';
+import type { LatLng } from '../utils/geo';
 
 /** Supported OSRM activity profiles */
 export type ActivityProfile = 'foot' | 'bicycle';
@@ -40,8 +40,16 @@ const BIKE_ROUTER_BASE = 'https://routing.openstreetmap.de/routed-bike/route/v1/
 
 const OSRM_FOOT_TIMEOUT_MS = 12000;
 const OSRM_BIKE_TIMEOUT_MS = 16000;
-const OSRM_NEAREST_TIMEOUT_MS = 8000;
 const TRANSIENT_RETRY_DELAY_MS = 400;
+
+/** Parsed turn-by-turn maneuver step from OSRM `steps=true` */
+export interface RouteStep {
+  maneuverType: string;
+  modifier?: string;
+  streetName: string;
+  distanceMeters: number;
+  coordinate: LatLng;
+}
 
 /** Decoded route from OSRM */
 export interface RouteResult {
@@ -51,6 +59,8 @@ export interface RouteResult {
   distanceKm: number;
   /** Estimated duration in minutes */
   durationMin: number;
+  /** Optional turn-by-turn maneuver steps along the route */
+  steps?: RouteStep[];
 }
 
 function createAbortError(): Error {
@@ -100,7 +110,7 @@ async function fetchRoutedWaypointsOnce(
     .join(';');
 
   const base = profile === 'foot' ? FOOT_ROUTER_BASE : BIKE_ROUTER_BASE;
-  let url = `${base}/${coords}?overview=full&geometries=geojson&steps=false&continue_straight=true`;
+  let url = `${base}/${coords}?overview=full&geometries=geojson&steps=true&continue_straight=true`;
   if (bearings) {
     url += `&bearings=${bearings}`;
   }
@@ -223,11 +233,51 @@ async function fetchRoutedWaypointsOnce(
     const speedKmh = profile === 'foot' ? 5 : 16;
     const durationMin = Math.round((distanceKm / speedKmh) * 60);
 
+    const steps: RouteStep[] = [];
+    if (Array.isArray(route.legs)) {
+      for (const leg of route.legs) {
+        if (!Array.isArray(leg?.steps)) continue;
+        for (const rawStep of leg.steps) {
+          const loc = rawStep?.maneuver?.location;
+          if (
+            !Array.isArray(loc) ||
+            loc.length < 2 ||
+            !Number.isFinite(loc[0]) ||
+            !Number.isFinite(loc[1])
+          ) {
+            continue;
+          }
+          const maneuverType =
+            typeof rawStep?.maneuver?.type === 'string' && rawStep.maneuver.type
+              ? rawStep.maneuver.type
+              : 'turn';
+          const modifier =
+            typeof rawStep?.maneuver?.modifier === 'string' && rawStep.maneuver.modifier
+              ? rawStep.maneuver.modifier
+              : undefined;
+          const streetName =
+            typeof rawStep?.name === 'string' ? rawStep.name.trim() : '';
+          const stepDist =
+            typeof rawStep?.distance === 'number' && Number.isFinite(rawStep.distance)
+              ? Math.max(0, rawStep.distance)
+              : 0;
+          steps.push({
+            maneuverType,
+            modifier,
+            streetName,
+            distanceMeters: stepDist,
+            coordinate: { latitude: loc[1], longitude: loc[0] },
+          });
+        }
+      }
+    }
+
     return {
       result: {
         coordinates,
         distanceKm,
         durationMin,
+        ...(Array.isArray(route.legs) ? { steps } : {}),
       },
     };
   } catch (error: any) {
@@ -327,57 +377,4 @@ export async function fetchRoutedPath(
     undefined,
     signal
   );
-}
-
-/**
- * Snaps a coordinate to the nearest routable point on the OSRM network.
- * Returns null on timeout, network error, or non-Ok status.
- */
-export async function snapToNearestOSRM(
-  point: LatLng,
-  profile: ActivityProfile = 'foot'
-): Promise<LatLng | null> {
-  const base = profile === 'foot' ? FOOT_ROUTER_BASE : BIKE_ROUTER_BASE;
-  const nearestBase = base.replace('/route/v1/', '/nearest/v1/');
-  const url = `${nearestBase}/${point.longitude},${point.latitude}?number=1`;
-
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), OSRM_NEAREST_TIMEOUT_MS);
-
-  try {
-    const response = await fetch(url, {
-      signal: controller.signal,
-      headers: {
-        'User-Agent': 'WalkLoopApp/1.0',
-        'Accept': 'application/json',
-      },
-    });
-
-    if (!response.ok) {
-      return null;
-    }
-
-    const data = await response.json();
-    const loc = data?.code === 'Ok' ? data?.waypoints?.[0]?.location : undefined;
-    if (
-      Array.isArray(loc) &&
-      loc.length >= 2 &&
-      Number.isFinite(loc[0]) &&
-      Number.isFinite(loc[1])
-    ) {
-      return {
-        latitude: loc[1],
-        longitude: loc[0],
-      };
-    }
-  } catch (error: any) {
-    if (error?.name === 'AbortError') {
-      console.warn('OSRM nearest snapping timed out');
-    } else {
-      console.warn('OSRM nearest snapping failed:', error);
-    }
-  } finally {
-    clearTimeout(timeoutId);
-  }
-  return null;
 }

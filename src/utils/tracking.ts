@@ -1,4 +1,5 @@
 import type { LatLng } from './geo';
+import type { RouteStep } from '../services/osrm';
 
 const EARTH_RADIUS_METERS = 6371000;
 const METERS_PER_DEG_LAT = 111320;
@@ -417,4 +418,201 @@ export function formatPaceOrSpeed(
   const mins = Math.floor(cappedSec / 60);
   const secs = cappedSec % 60;
   return `${mins}:${String(secs).padStart(2, '0')} /km`;
+}
+
+export interface IndexedRouteStep {
+  step: RouteStep;
+  alongDistMeters: number;
+}
+
+export interface NextRouteCue {
+  step: RouteStep;
+  distanceToTurnMeters: number;
+}
+
+/**
+ * Monotonically indexes `RouteStep[]` along `RouteTrackIndex` so closed-loop
+ * Start === End steps do not collapse to `0m`. Skips initial `depart` near `0m`.
+ */
+export function indexRouteSteps(
+  index: RouteTrackIndex,
+  steps: readonly RouteStep[]
+): IndexedRouteStep[] {
+  const { coordinates, cumDistMeters, totalDistMeters } = index;
+  if (
+    coordinates.length < 2 ||
+    totalDistMeters <= 0 ||
+    !Array.isArray(steps) ||
+    steps.length === 0
+  ) {
+    return [];
+  }
+
+  const indexed: IndexedRouteStep[] = [];
+  let cursorDist = 0;
+
+  for (let sIdx = 0; sIdx < steps.length; sIdx++) {
+    const step = steps[sIdx];
+    const isFinalArrive =
+      sIdx === steps.length - 1 && step.maneuverType === 'arrive';
+
+    if (isFinalArrive) {
+      indexed.push({
+        step,
+        alongDistMeters: totalDistMeters,
+      });
+      cursorDist = totalDistMeters;
+      continue;
+    }
+
+    const minSearchDist = Math.max(0, cursorDist - 20);
+    // Guard against matching Start===End early in a closed loop before 50% of route
+    const maxSearchDist =
+      cursorDist < 0.5 * totalDistMeters && sIdx < steps.length - 2
+        ? 0.85 * totalDistMeters
+        : totalDistMeters;
+
+    const match = findBestSegmentMatch(
+      index,
+      step.coordinate,
+      minSearchDist,
+      maxSearchDist,
+      maxSearchDist,
+      false
+    );
+
+    const matchedAlong = match
+      ? clamp(Math.max(cursorDist, match.segMatchedDistMeters), 0, totalDistMeters)
+      : cursorDist;
+
+    // Skip initial depart right at the start (within 25m)
+    if (sIdx === 0 && step.maneuverType === 'depart' && matchedAlong <= 25) {
+      continue;
+    }
+
+    // Skip redundant zero-length intermediate arrive/depart right at waypoints if needed,
+    // keeping actual turns and final arrive.
+    indexed.push({
+      step,
+      alongDistMeters: matchedAlong,
+    });
+    cursorDist = matchedAlong;
+  }
+
+  return indexed;
+}
+
+/**
+ * Derives turn cues locally from route geometry (~25m arc-length sampling, turns >= 38 deg)
+ * for reversed routes or saved routes lacking OSRM maneuver steps.
+ */
+export function deriveTurnCuesFromGeometry(
+  coordinates: readonly LatLng[]
+): RouteStep[] {
+  if (!Array.isArray(coordinates) || coordinates.length < 3) {
+    return [];
+  }
+
+  const refLat = coordinates[0].latitude;
+  const refLon = coordinates[0].longitude;
+  const metersPerDegLon = METERS_PER_DEG_LAT * Math.cos(degToRad(refLat));
+
+  const sampled: { coord: LatLng; x: number; y: number; cumDistM: number }[] = [];
+  let cumDistM = 0;
+  let lastSampledDistM = 0;
+
+  for (let i = 0; i < coordinates.length; i++) {
+    const coord = coordinates[i];
+    const x = (coord.longitude - refLon) * metersPerDegLon;
+    const y = (coord.latitude - refLat) * METERS_PER_DEG_LAT;
+
+    if (i > 0) {
+      const prev = coordinates[i - 1];
+      const px = (prev.longitude - refLon) * metersPerDegLon;
+      const py = (prev.latitude - refLat) * METERS_PER_DEG_LAT;
+      cumDistM += Math.hypot(x - px, y - py);
+    }
+
+    if (i === 0 || i === coordinates.length - 1 || cumDistM - lastSampledDistM >= 25) {
+      sampled.push({ coord, x, y, cumDistM });
+      lastSampledDistM = cumDistM;
+    }
+  }
+
+  if (sampled.length < 3) {
+    return [];
+  }
+
+  const cues: RouteStep[] = [];
+  let lastCueDistM = -Infinity;
+
+  for (let k = 1; k < sampled.length - 1; k++) {
+    const prev = sampled[k - 1];
+    const curr = sampled[k];
+    const next = sampled[k + 1];
+
+    const dx1 = curr.x - prev.x;
+    const dy1 = curr.y - prev.y;
+    const dx2 = next.x - curr.x;
+    const dy2 = next.y - curr.y;
+
+    if (Math.hypot(dx1, dy1) < 8 || Math.hypot(dx2, dy2) < 8) {
+      continue;
+    }
+
+    const angle1 = Math.atan2(dx1, dy1);
+    const angle2 = Math.atan2(dx2, dy2);
+    let diffDeg = ((angle2 - angle1) * 180) / Math.PI;
+    while (diffDeg > 180) diffDeg -= 360;
+    while (diffDeg <= -180) diffDeg += 360;
+
+    const absDeg = Math.abs(diffDeg);
+    if (absDeg < 38 || curr.cumDistM - lastCueDistM < 35) {
+      continue;
+    }
+
+    let modifier: string;
+    if (absDeg >= 145) {
+      modifier = 'uturn';
+    } else if (diffDeg > 0) {
+      modifier = absDeg >= 75 ? 'right' : 'slight right';
+    } else {
+      modifier = absDeg >= 75 ? 'left' : 'slight left';
+    }
+
+    const prevDistM = cues.length === 0 ? 0 : lastCueDistM;
+    cues.push({
+      maneuverType: 'turn',
+      modifier,
+      streetName: '',
+      distanceMeters: Math.max(0, Math.round(curr.cumDistM - prevDistM)),
+      coordinate: curr.coord,
+    });
+    lastCueDistM = curr.cumDistM;
+  }
+
+  return cues;
+}
+
+/**
+ * Returns the next upcoming route cue ahead of `matchedDistMeters - 12` (allowing a 12m
+ * grace window while completing a turn before advancing to the subsequent maneuver).
+ */
+export function getNextRouteCue(
+  indexedSteps: readonly IndexedRouteStep[],
+  matchedDistMeters: number
+): NextRouteCue | null {
+  if (!Array.isArray(indexedSteps) || indexedSteps.length === 0) {
+    return null;
+  }
+  const safeDist = Number.isFinite(matchedDistMeters) ? matchedDistMeters : 0;
+  for (const item of indexedSteps) {
+    if (item.alongDistMeters >= safeDist - 12) {
+      return {
+        step: item.step,
+        distanceToTurnMeters: Math.max(0, Math.round(item.alongDistMeters - safeDist)),
+      };
+    }
+  }
+  return null;
 }
