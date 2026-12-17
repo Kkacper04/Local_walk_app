@@ -1,6 +1,8 @@
 # LocalWalkApp
 
-Mobilna aplikacja Android (React Native / Expo / TypeScript) do generowania pętli spacerowych i rowerowych, tras prowadzących wzdłuż rzeki oraz łączonych wycieczek Metro + Spacer w Warszawie. Wszystkie mapy, wyznaczanie tras, dane o wysokości i komunikaty WTP działają na otwartych publicznych endpointach HTTPS bez żadnych kluczy API.
+Aplikacja na Androida, która układa za Ciebie pętle na spacer lub rower. Wybierasz, ile kilometrów chcesz przejść, a apka wyznacza gotową trasę zaczynającą się i kończącą w tym samym miejscu — przez okoliczne parki, wzdłuż rzeki (np. Bulwarami Wiślanymi) albo w połączeniu z przejazdem warszawskim metrem.
+
+Działa od razu po instalacji, bez konta i bez żadnych płatnych kluczy API — korzysta wyłącznie z otwartych map i darmowych serwisów (OpenStreetMap, OSRM, Open-Meteo, WTP).
 
 ## Zrzuty ekranu
 
