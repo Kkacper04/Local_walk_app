@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import {
   MAX_SAVED_ROUTES,
   MAX_ACTIVITY_HISTORY,
+  MAX_ROUTE_COORDS,
+  MAX_STORAGE_ID_LENGTH,
   isValidLatLng,
   parseStoredSavedRoutes,
   parseStoredActivityHistory,
@@ -132,4 +134,56 @@ test('parseStoredActivityHistory and summarizeActivityHistory validate, cap, and
     elapsedSeconds: 600,
   }));
   assert.equal(parseStoredActivityHistory(JSON.stringify(many)).length, MAX_ACTIVITY_HISTORY);
+});
+
+test('storage parsers enforce MAX_ROUTE_COORDS and MAX_STORAGE_ID_LENGTH caps', () => {
+  const validCoords = [
+    { latitude: 52.23, longitude: 21.01 },
+    { latitude: 52.24, longitude: 21.02 },
+  ];
+  const hugeCoords = Array.from({ length: MAX_ROUTE_COORDS + 200 }, (_, i) => ({
+    latitude: 52.23 + i * 0.00001,
+    longitude: 21.01,
+  }));
+
+  const routes = parseStoredSavedRoutes(
+    JSON.stringify([
+      {
+        id: 'x'.repeat(MAX_STORAGE_ID_LENGTH + 1),
+        coordinates: validCoords,
+        distanceKm: 2,
+        durationMin: 20,
+      },
+      {
+        id: 'ok-route',
+        coordinates: hugeCoords,
+        distanceKm: 10,
+        durationMin: 120,
+      },
+    ])
+  );
+  assert.equal(routes.length, 1);
+  assert.equal(routes[0].id, 'ok-route');
+  assert.equal(routes[0].coordinates.length, MAX_ROUTE_COORDS);
+
+  const history = parseStoredActivityHistory(
+    JSON.stringify([
+      {
+        id: 'y'.repeat(MAX_STORAGE_ID_LENGTH + 1),
+        completedAt: 1700000000000,
+        activity: 'foot',
+        coveredMeters: 500,
+        elapsedSeconds: 300,
+      },
+      {
+        id: 'ok-act',
+        completedAt: 1700000000000,
+        activity: 'foot',
+        coveredMeters: 500,
+        elapsedSeconds: 300,
+      },
+    ])
+  );
+  assert.equal(history.length, 1);
+  assert.equal(history[0].id, 'ok-act');
 });

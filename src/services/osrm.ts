@@ -95,6 +95,20 @@ function isTransientRetryableError(error: unknown): boolean {
   );
 }
 
+function isValidLatLng(pt: LatLng | undefined | null): pt is LatLng {
+  return Boolean(
+    pt &&
+      typeof pt.latitude === 'number' &&
+      Number.isFinite(pt.latitude) &&
+      pt.latitude >= -90 &&
+      pt.latitude <= 90 &&
+      typeof pt.longitude === 'number' &&
+      Number.isFinite(pt.longitude) &&
+      pt.longitude >= -180 &&
+      pt.longitude <= 180
+  );
+}
+
 async function fetchRoutedWaypointsOnce(
   orderedPoints: LatLng[],
   profile: ActivityProfile,
@@ -105,6 +119,10 @@ async function fetchRoutedWaypointsOnce(
     throw createAbortError();
   }
 
+  if (orderedPoints.length < 2 || !orderedPoints.every(isValidLatLng)) {
+    throw new RoutingError('NO_ROUTE', 'Invalid route coordinates');
+  }
+
   const coords = orderedPoints
     .map((pt) => `${pt.longitude},${pt.latitude}`)
     .join(';');
@@ -112,7 +130,7 @@ async function fetchRoutedWaypointsOnce(
   const base = profile === 'foot' ? FOOT_ROUTER_BASE : BIKE_ROUTER_BASE;
   let url = `${base}/${coords}?overview=full&geometries=geojson&steps=true&continue_straight=true`;
   if (bearings) {
-    url += `&bearings=${bearings}`;
+    url += `&bearings=${encodeURIComponent(bearings)}`;
   }
 
   const timeoutMs = profile === 'bicycle' ? OSRM_BIKE_TIMEOUT_MS : OSRM_FOOT_TIMEOUT_MS;
@@ -226,7 +244,7 @@ async function fetchRoutedWaypointsOnce(
 
     const distanceMeters =
       typeof route.distance === 'number' && Number.isFinite(route.distance)
-        ? route.distance
+        ? Math.max(0, route.distance)
         : 0;
     const distanceKm = distanceMeters / 1000;
 

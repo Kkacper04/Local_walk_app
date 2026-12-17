@@ -218,6 +218,7 @@ export function MetroPlannerModal({
 
   const renderAlertCard = (line: MetroLineId, lineAlerts: MetroAlert[]) => {
     const badgeColor = line === 'M2' ? COLORS.metroM2 : COLORS.metroM1;
+    const isChecking = alerts === null && alertsLoading;
     const isOffline = Boolean(alerts?.offlineFallback) && lineAlerts.length === 0;
     return (
       <View key={line} style={styles.alertLineCard}>
@@ -229,7 +230,12 @@ export function MetroPlannerModal({
             {getMetroLine(line).name}
           </Text>
           <View style={styles.alertLineStatus}>
-            {isOffline ? (
+            {isChecking ? (
+              <>
+                <ActivityIndicator size="small" color={COLORS.accent} />
+                <Text style={styles.alertStatusMuted}>{t.metroRefresh}...</Text>
+              </>
+            ) : isOffline ? (
               <>
                 <Feather name="wifi-off" size={14} color={COLORS.textMuted} />
                 <Text style={styles.alertStatusMuted}>{t.metroStatusOffline}</Text>
@@ -584,6 +590,8 @@ export function MetroPlannerModal({
                         <Text
                           style={[styles.segmentText, isSelected && styles.segmentTextActive]}
                           numberOfLines={1}
+                          adjustsFontSizeToFit
+                          minimumFontScale={0.85}
                         >
                           {label}
                         </Text>

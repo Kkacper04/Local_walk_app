@@ -196,3 +196,35 @@ test('deriveTurnCuesFromGeometry detects left, right, and uturn cues from coordi
   assert.equal(cues[0].modifier, 'right');
   assert.equal(cues[1].modifier, 'left');
 });
+
+test('indexRouteSteps skips intermediate waypoint arrive/depart splits and stays anchored across self-crossings', () => {
+  // Figure-8 style self-crossing loop: Start -> East -> North -> West -> South (crosses center) -> West -> South -> Start
+  const p0 = START;
+  const p1 = destinationPoint(p0, 0.4, 90);
+  const p2 = destinationPoint(p1, 0.4, 0);
+  const p3 = destinationPoint(p2, 0.4, 270); // directly North of p0
+  const crossPoint = destinationPoint(p0, 0.2, 90); // midpoint on p0->p1
+  const p4 = destinationPoint(p3, 0.4, 180); // back to p0
+  const index = buildRouteTrackIndex([p0, p1, p2, crossPoint, p3, p4]);
+
+  const multiLegSteps = [
+    { maneuverType: 'depart', modifier: 'straight', streetName: 'Leg1Start', distanceMeters: 400, coordinate: p0 },
+    { maneuverType: 'turn', modifier: 'left', streetName: 'FirstTurn', distanceMeters: 400, coordinate: p1 },
+    // Intermediate waypoint split emitted by OSRM between leg 0 and leg 1 -> MUST be skipped
+    { maneuverType: 'arrive', streetName: 'Waypoint1', distanceMeters: 0, coordinate: p2 },
+    { maneuverType: 'depart', modifier: 'straight', streetName: 'Leg2Start', distanceMeters: 400, coordinate: p2 },
+    // Step near crossPoint later in the route -> must index past FirstTurn, not snap backward
+    { maneuverType: 'turn', modifier: 'right', streetName: 'CrossTurn', distanceMeters: 400, coordinate: crossPoint },
+    { maneuverType: 'arrive', streetName: 'Finish', distanceMeters: 0, coordinate: p4 },
+  ];
+
+  const indexed = indexRouteSteps(index, multiLegSteps);
+  assert.equal(indexed.length, 3);
+  assert.deepEqual(
+    indexed.map((item) => item.step.streetName),
+    ['FirstTurn', 'CrossTurn', 'Finish']
+  );
+  assert.ok(indexed[0].alongDistMeters < indexed[1].alongDistMeters);
+  assert.ok(indexed[1].alongDistMeters > 900);
+  assert.ok(Math.abs(indexed[2].alongDistMeters - index.totalDistMeters) < 1);
+});

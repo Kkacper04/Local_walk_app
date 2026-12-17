@@ -2,6 +2,8 @@ import type { LatLng, RoutePreference } from './geo';
 
 export const MAX_SAVED_ROUTES = 50;
 export const MAX_ACTIVITY_HISTORY = 100;
+export const MAX_ROUTE_COORDS = 5000;
+export const MAX_STORAGE_ID_LENGTH = 128;
 export const SAVED_ROUTES_KEY = '@WalkLoop_savedRoutes';
 export const ACTIVITY_HISTORY_KEY = '@WalkLoop_activityHistory';
 
@@ -89,6 +91,7 @@ export function parseStoredSavedRoutes(raw: string): SavedRoute[] {
     if (
       typeof candidate.id !== 'string' ||
       candidate.id.length === 0 ||
+      candidate.id.length > MAX_STORAGE_ID_LENGTH ||
       typeof candidate.distanceKm !== 'number' ||
       !Number.isFinite(candidate.distanceKm) ||
       candidate.distanceKm <= 0 ||
@@ -102,6 +105,7 @@ export function parseStoredSavedRoutes(raw: string): SavedRoute[] {
 
     const coordinates = candidate.coordinates
       .filter(isValidLatLng)
+      .slice(0, MAX_ROUTE_COORDS)
       .map((c) => ({ latitude: c.latitude, longitude: c.longitude }));
 
     if (coordinates.length < 2) continue;
@@ -186,6 +190,7 @@ export function parseStoredActivityHistory(raw: string): ActivityEntry[] {
     if (
       typeof candidate.id !== 'string' ||
       candidate.id.length === 0 ||
+      candidate.id.length > MAX_STORAGE_ID_LENGTH ||
       typeof candidate.completedAt !== 'number' ||
       !Number.isFinite(candidate.completedAt) ||
       candidate.completedAt <= 0 ||

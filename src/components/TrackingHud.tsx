@@ -63,7 +63,10 @@ function resolveCueDisplay(
   }
 
   const cleanStreet = streetName.trim();
-  const text = cleanStreet ? `${actionText} ${t.ontoStreet} ${cleanStreet}` : actionText;
+  const text =
+    maneuverType !== 'arrive' && cleanStreet
+      ? `${actionText} ${t.ontoStreet} ${cleanStreet}`
+      : actionText;
   const distM = Math.max(0, cue.distanceToTurnMeters);
   const distanceLabel = distM < 1000 ? `${Math.round(distM)} m` : formatDistance(distM / 1000);
 

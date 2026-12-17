@@ -167,7 +167,23 @@ export async function fetchElevationProfile(
     return null;
   }
 
-  const sampled = sampleRouteByArcLength(coordinates, MAX_SAMPLE_POINTS);
+  const validCoords = coordinates.filter(
+    (p) =>
+      p &&
+      typeof p.latitude === 'number' &&
+      Number.isFinite(p.latitude) &&
+      p.latitude >= -90 &&
+      p.latitude <= 90 &&
+      typeof p.longitude === 'number' &&
+      Number.isFinite(p.longitude) &&
+      p.longitude >= -180 &&
+      p.longitude <= 180
+  );
+  if (validCoords.length < 2) {
+    return null;
+  }
+
+  const sampled = sampleRouteByArcLength(validCoords, MAX_SAMPLE_POINTS);
   const latitudes = sampled.map((p) => p.latitude.toFixed(5)).join(',');
   const longitudes = sampled.map((p) => p.longitude.toFixed(5)).join(',');
   const url = `${OPEN_METEO_ELEVATION_URL}?latitude=${latitudes}&longitude=${longitudes}`;

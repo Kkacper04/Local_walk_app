@@ -7,6 +7,7 @@ import {
   TouchableOpacity,
   KeyboardAvoidingView,
   Platform,
+  BackHandler,
   StyleSheet,
 } from 'react-native';
 import { COLORS, SPACING, RADIUS, FONTS } from '../theme';
@@ -15,6 +16,7 @@ import { useI18n } from '../i18n';
 export interface RenameRouteModalProps {
   visible: boolean;
   initialName: string;
+  inline?: boolean;
   onSave: (name: string) => void;
   onClose: () => void;
 }
@@ -22,6 +24,7 @@ export interface RenameRouteModalProps {
 export function RenameRouteModal({
   visible,
   initialName,
+  inline = false,
   onSave,
   onClose,
 }: RenameRouteModalProps) {
@@ -34,11 +37,72 @@ export function RenameRouteModal({
     }
   }, [visible, initialName]);
 
+  useEffect(() => {
+    if (!inline || !visible) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      onClose();
+      return true;
+    });
+    return () => sub.remove();
+  }, [inline, visible, onClose]);
+
   const handleSave = () => {
     const trimmed = draft.trim().slice(0, 60);
     if (!trimmed) return;
     onSave(trimmed);
   };
+
+  const content = (
+    <KeyboardAvoidingView
+      style={[styles.overlay, inline && styles.inlineOverlay]}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+    >
+      <View style={styles.card}>
+        <Text style={styles.title}>{t.renameRoute}</Text>
+        <TextInput
+          style={styles.input}
+          value={draft}
+          onChangeText={setDraft}
+          maxLength={60}
+          placeholder={t.routeNamePlaceholder}
+          placeholderTextColor={COLORS.textMuted}
+          autoFocus
+          selectTextOnFocus
+          returnKeyType="done"
+          onSubmitEditing={handleSave}
+          disableFullscreenUI={true}
+          keyboardAppearance="dark"
+          importantForAutofill="no"
+          accessibilityLabel={t.renameRoute}
+        />
+        <View style={styles.actions}>
+          <TouchableOpacity
+            style={styles.cancelBtn}
+            onPress={onClose}
+            activeOpacity={0.75}
+            accessibilityRole="button"
+            accessibilityLabel={t.cancel}
+          >
+            <Text style={styles.cancelText}>{t.cancel}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.saveBtn, !draft.trim() && styles.saveBtnDisabled]}
+            onPress={handleSave}
+            disabled={!draft.trim()}
+            activeOpacity={0.85}
+            accessibilityRole="button"
+            accessibilityLabel={t.saveName}
+          >
+            <Text style={styles.saveText}>{t.saveName}</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    </KeyboardAvoidingView>
+  );
+
+  if (inline) {
+    return visible ? content : null;
+  }
 
   return (
     <Modal
@@ -48,51 +112,7 @@ export function RenameRouteModal({
       statusBarTranslucent
       onRequestClose={onClose}
     >
-      <KeyboardAvoidingView
-        style={styles.overlay}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      >
-        <View style={styles.card}>
-          <Text style={styles.title}>{t.renameRoute}</Text>
-          <TextInput
-            style={styles.input}
-            value={draft}
-            onChangeText={setDraft}
-            maxLength={60}
-            placeholder={t.routeNamePlaceholder}
-            placeholderTextColor={COLORS.textMuted}
-            autoFocus
-            selectTextOnFocus
-            returnKeyType="done"
-            onSubmitEditing={handleSave}
-            disableFullscreenUI={true}
-            keyboardAppearance="dark"
-            importantForAutofill="no"
-            accessibilityLabel={t.renameRoute}
-          />
-          <View style={styles.actions}>
-            <TouchableOpacity
-              style={styles.cancelBtn}
-              onPress={onClose}
-              activeOpacity={0.75}
-              accessibilityRole="button"
-              accessibilityLabel={t.cancel}
-            >
-              <Text style={styles.cancelText}>{t.cancel}</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[styles.saveBtn, !draft.trim() && styles.saveBtnDisabled]}
-              onPress={handleSave}
-              disabled={!draft.trim()}
-              activeOpacity={0.85}
-              accessibilityRole="button"
-              accessibilityLabel={t.saveName}
-            >
-              <Text style={styles.saveText}>{t.saveName}</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      </KeyboardAvoidingView>
+      {content}
     </Modal>
   );
 }
@@ -104,6 +124,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: SPACING.xl,
+  },
+  inlineOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 30,
+    elevation: 30,
   },
   card: {
     width: '100%',

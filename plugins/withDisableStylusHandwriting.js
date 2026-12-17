@@ -1,11 +1,16 @@
-const { withAndroidStyles, AndroidConfig } = require('expo/config-plugins');
+const {
+  withAndroidStyles,
+  withAndroidManifest,
+  AndroidConfig,
+} = require('expo/config-plugins');
 
 /**
- * Expo config plugin that disables Android 14+ (API 34+) stylus auto-handwriting
- * on AppTheme so TextInput opens the standard keyboard without floating handwriting UI.
+ * Expo config plugin that:
+ * 1. Disables Android 14+ (API 34+) stylus auto-handwriting on AppTheme.
+ * 2. Sets android:allowBackup="false" on <application> to protect local AsyncStorage routes/history.
  */
 function withDisableStylusHandwriting(config) {
-  return withAndroidStyles(config, (mod) => {
+  config = withAndroidStyles(config, (mod) => {
     if (mod.modResults && mod.modResults.resources) {
       mod.modResults.resources.$ = {
         'xmlns:tools': 'http://schemas.android.com/tools',
@@ -21,6 +26,16 @@ function withDisableStylusHandwriting(config) {
     });
     return mod;
   });
+
+  config = withAndroidManifest(config, (mod) => {
+    const mainApp = AndroidConfig.Manifest.getMainApplicationOrThrow(
+      mod.modResults
+    );
+    mainApp.$['android:allowBackup'] = 'false';
+    return mod;
+  });
+
+  return config;
 }
 
 module.exports = withDisableStylusHandwriting;

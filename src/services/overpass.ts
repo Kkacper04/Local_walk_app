@@ -142,6 +142,23 @@ export interface SnapBatchOptions {
   areaCenter?: LatLng;
   /** Optional area radius in meters corresponding to areaCenter */
   areaRadiusMeters?: number;
+  /** Optional caller AbortSignal to cancel in-flight Overpass requests */
+  signal?: AbortSignal;
+}
+
+function isValidLatLng(pt: unknown): boolean {
+  if (!pt || typeof pt !== 'object') return false;
+  const candidate = pt as Record<string, unknown>;
+  return (
+    typeof candidate.latitude === 'number' &&
+    Number.isFinite(candidate.latitude) &&
+    candidate.latitude >= -90 &&
+    candidate.latitude <= 90 &&
+    typeof candidate.longitude === 'number' &&
+    Number.isFinite(candidate.longitude) &&
+    candidate.longitude >= -180 &&
+    candidate.longitude <= 180
+  );
 }
 
 function degToRad(deg: number): number {
@@ -618,8 +635,12 @@ function buildWayFilterClauses(
 async function fetchSingleCenterGraph(
   center: LatLng,
   downloadRadius: number,
-  activity: OverpassActivity = 'foot'
+  activity: OverpassActivity = 'foot',
+  signal?: AbortSignal
 ): Promise<RoadGraph | null> {
+  if (!isValidLatLng(center) || !Number.isFinite(downloadRadius) || downloadRadius <= 0) {
+    return null;
+  }
   const wayClauses = buildWayFilterClauses(
     activity,
     `${Math.round(downloadRadius)},${center.latitude},${center.longitude}`
@@ -634,7 +655,7 @@ async function fetchSingleCenterGraph(
     out skel qt;
   `;
 
-  const data = await fetchOverpassJson(query);
+  const data = await fetchOverpassJson(query, OVERPASS_TIMEOUT_MS, signal);
   if (!data?.elements || data.elements.length === 0) {
     return null;
   }
@@ -652,7 +673,15 @@ export async function snapWaypointsBatch(
   waypoints: LatLng[],
   options: SnapBatchOptions = {}
 ): Promise<(LatLng | null)[]> {
-  if (waypoints.length === 0) return [];
+  if (options.signal?.aborted || waypoints.length === 0) {
+    return waypoints.map(() => null);
+  }
+  if (!waypoints.every(isValidLatLng)) {
+    return waypoints.map(() => null);
+  }
+  if (options.areaCenter && !isValidLatLng(options.areaCenter)) {
+    return waypoints.map(() => null);
+  }
 
   const activity: OverpassActivity = options.activity ?? 'foot';
   const preferGreen = options.preferGreen ?? false;
@@ -703,7 +732,12 @@ export async function snapWaypointsBatch(
     }
 
     if (boundingRadiusMeters <= SINGLE_AREA_MAX_RADIUS_METERS) {
-      graph = await fetchSingleCenterGraph(queryCenter, boundingRadiusMeters, activity);
+      graph = await fetchSingleCenterGraph(
+        queryCenter,
+        boundingRadiusMeters,
+        activity,
+        options.signal
+      );
       if (graph) {
         cachedAreaGraph = {
           activity,
@@ -731,7 +765,7 @@ export async function snapWaypointsBatch(
         >;
         out skel qt;
       `;
-      const data = await fetchOverpassJson(query);
+      const data = await fetchOverpassJson(query, OVERPASS_TIMEOUT_MS, options.signal);
       if (data?.elements && data.elements.length > 0) {
         graph = buildRoadGraph(data.elements, waypoints, patchDownloadRadius, activity);
       }
@@ -1322,7 +1356,12 @@ export async function discoverRiversideCorridor(
   activity: OverpassActivity = 'foot',
   signal?: AbortSignal
 ): Promise<RiversideCorridor | null> {
-  if (signal?.aborted) {
+  if (
+    signal?.aborted ||
+    !isValidLatLng(start) ||
+    !Number.isFinite(requestedKm) ||
+    requestedKm <= 0
+  ) {
     return null;
   }
 
@@ -1378,7 +1417,7 @@ export async function discoverRiversideCorridor(
   if (
     graph &&
     graph.nodesMap.size > 0 &&
-    radius <= SINGLE_AREA_MAX_RADIUS_METERS
+    radius <= 3500
   ) {
     cachedAreaGraph = {
       activity,

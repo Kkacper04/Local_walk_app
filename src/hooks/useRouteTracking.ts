@@ -64,6 +64,7 @@ export function useRouteTracking({
   const trackingWatchRef = useRef<Location.LocationSubscription | null>(null);
   const trackingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const trackingSessionRef = useRef(0);
+  const startingRef = useRef(false);
   const trackingPausedRef = useRef(false);
   const trackingFollowRef = useRef(true);
   const accumulatedMsRef = useRef(0);
@@ -105,155 +106,165 @@ export function useRouteTracking({
       routeName,
       steps,
     }: StartTrackingParams): Promise<boolean> => {
-      if (trackingActive || coordinates.length < 2) {
+      if (trackingActive || startingRef.current || coordinates.length < 2) {
         return false;
       }
 
+      startingRef.current = true;
       try {
-        const servicesEnabled = await Location.hasServicesEnabledAsync();
-        if (!servicesEnabled) {
-          onError(t.locationDisabled);
-          return false;
-        }
-
-        const { status } = await Location.requestForegroundPermissionsAsync();
-        if (status !== 'granted') {
-          onPermissionChange(false);
-          onError(t.noLocationPermissionShort);
-          return false;
-        }
-        onPermissionChange(true);
-      } catch {
-        onError(t.locationFailed);
-        return false;
-      }
-
-      stopTrackingResources();
-      const sessionId = ++trackingSessionRef.current;
-      const index = buildRouteTrackIndex(coordinates);
-      const rawSteps =
-        steps && steps.length >= 1 ? steps : deriveTurnCuesFromGeometry(coordinates);
-      const indexedSteps = indexRouteSteps(index, rawSteps);
-
-      trackIndexRef.current = index;
-      indexedStepsRef.current = indexedSteps;
-      trackingActivityRef.current = activity;
-      trackingPreferenceRef.current = routePreference;
-      trackingRouteNameRef.current = routeName;
-      trackingPausedRef.current = false;
-      trackingFollowRef.current = true;
-      accumulatedMsRef.current = 0;
-      resumedAtRef.current = Date.now();
-      lastFixRef.current = null;
-      coveredMetersRef.current = 0;
-      matchedDistMetersRef.current = 0;
-      offRouteRef.current = false;
-      consecutiveFarFixesRef.current = 0;
-
-      onError(null);
-      setTrackingActivity(activity);
-      setTrackingPaused(false);
-      setTrackingFollowUser(true);
-      setTrackingElapsedSeconds(0);
-      setTrackingCoveredMeters(0);
-      setTrackingMatchedDistMeters(0);
-      setTrackingRemainingMeters(index.totalDistMeters);
-      setTrackingProgressRatio(0);
-      setTrackingIsOffRoute(false);
-      setTrackingDistanceToRouteMeters(0);
-      setNextCue(getNextRouteCue(indexedSteps, 0));
-      setTrackingActive(true);
-
-      trackingTimerRef.current = setInterval(() => {
-        const totalMs =
-          accumulatedMsRef.current +
-          (trackingPausedRef.current ? 0 : Date.now() - resumedAtRef.current);
-        setTrackingElapsedSeconds(Math.floor(totalMs / 1000));
-      }, 1000);
-
-      try {
-        const subscription = await Location.watchPositionAsync(
-          {
-            accuracy: Location.Accuracy.BestForNavigation,
-            timeInterval: 2000,
-            distanceInterval: 5,
-          },
-          loc => {
-            if (trackingSessionRef.current !== sessionId || trackingPausedRef.current) {
-              return;
-            }
-            const accuracy = loc.coords.accuracy;
-            if (accuracy != null && accuracy > 40) {
-              return;
-            }
-
-            const currentFix: LatLng = {
-              latitude: loc.coords.latitude,
-              longitude: loc.coords.longitude,
-            };
-
-            if (lastFixRef.current) {
-              const stepMeters = getDistanceKm(lastFixRef.current, currentFix) * 1000;
-              if (stepMeters <= 120) {
-                coveredMetersRef.current += stepMeters;
-                setTrackingCoveredMeters(coveredMetersRef.current);
-              }
-            }
-            lastFixRef.current = currentFix;
-
-            const activeIndex = trackIndexRef.current;
-            if (activeIndex) {
-              const progress = computeRouteProgress(
-                activeIndex,
-                currentFix,
-                matchedDistMetersRef.current
-              );
-              matchedDistMetersRef.current = progress.matchedDistMeters;
-              setTrackingMatchedDistMeters(progress.matchedDistMeters);
-              setTrackingRemainingMeters(progress.remainingMeters);
-              setTrackingProgressRatio(progress.progressRatio);
-              setTrackingDistanceToRouteMeters(progress.distanceToRouteMeters);
-              setNextCue(getNextRouteCue(indexedStepsRef.current, progress.matchedDistMeters));
-
-              const offRouteNext = updateOffRouteState(
-                offRouteRef.current,
-                consecutiveFarFixesRef.current,
-                progress.distanceToRouteMeters
-              );
-              offRouteRef.current = offRouteNext.isOffRoute;
-              consecutiveFarFixesRef.current = offRouteNext.consecutiveFarFixes;
-              setTrackingIsOffRoute(offRouteNext.isOffRoute);
-            }
-
-            if (trackingFollowRef.current && cameraRef.current) {
-              try {
-                cameraRef.current.flyTo({
-                  center: [currentFix.longitude, currentFix.latitude],
-                  zoom: 16,
-                  duration: 500,
-                });
-              } catch {
-                // Ignore transient camera errors during tracking
-              }
-            }
+        try {
+          const servicesEnabled = await Location.hasServicesEnabledAsync();
+          if (!servicesEnabled) {
+            onError(t.locationDisabled);
+            return false;
           }
-        );
 
-        if (trackingSessionRef.current !== sessionId || !trackIndexRef.current) {
-          subscription.remove();
+          const { status } = await Location.requestForegroundPermissionsAsync();
+          if (status !== 'granted') {
+            onPermissionChange(false);
+            onError(t.noLocationPermissionShort);
+            return false;
+          }
+          onPermissionChange(true);
+        } catch {
+          onError(t.locationFailed);
           return false;
         }
-        trackingWatchRef.current = subscription;
-        return true;
-      } catch (err) {
-        console.warn('Tracking watchPositionAsync failed:', err);
-        if (trackingSessionRef.current === sessionId) {
-          stopTrackingResources();
-          setTrackingActive(false);
-          setNextCue(null);
-          onError(t.locationFailed);
+
+        stopTrackingResources();
+        const sessionId = ++trackingSessionRef.current;
+        const index = buildRouteTrackIndex(coordinates);
+        const rawSteps =
+          steps && steps.length >= 1 ? steps : deriveTurnCuesFromGeometry(coordinates);
+        const indexedSteps = indexRouteSteps(index, rawSteps);
+
+        trackIndexRef.current = index;
+        indexedStepsRef.current = indexedSteps;
+        trackingActivityRef.current = activity;
+        trackingPreferenceRef.current = routePreference;
+        trackingRouteNameRef.current = routeName;
+        trackingPausedRef.current = false;
+        trackingFollowRef.current = true;
+        accumulatedMsRef.current = 0;
+        resumedAtRef.current = Date.now();
+        lastFixRef.current = null;
+        coveredMetersRef.current = 0;
+        matchedDistMetersRef.current = 0;
+        offRouteRef.current = false;
+        consecutiveFarFixesRef.current = 0;
+
+        onError(null);
+        setTrackingActivity(activity);
+        setTrackingPaused(false);
+        setTrackingFollowUser(true);
+        setTrackingElapsedSeconds(0);
+        setTrackingCoveredMeters(0);
+        setTrackingMatchedDistMeters(0);
+        setTrackingRemainingMeters(index.totalDistMeters);
+        setTrackingProgressRatio(0);
+        setTrackingIsOffRoute(false);
+        setTrackingDistanceToRouteMeters(0);
+        setNextCue(getNextRouteCue(indexedSteps, 0));
+        setTrackingActive(true);
+
+        trackingTimerRef.current = setInterval(() => {
+          const totalMs = Math.max(
+            0,
+            accumulatedMsRef.current +
+              (trackingPausedRef.current ? 0 : Math.max(0, Date.now() - resumedAtRef.current))
+          );
+          setTrackingElapsedSeconds(Math.floor(totalMs / 1000));
+        }, 1000);
+
+        try {
+          const subscription = await Location.watchPositionAsync(
+            {
+              accuracy: Location.Accuracy.BestForNavigation,
+              timeInterval: 2000,
+              distanceInterval: 5,
+            },
+            loc => {
+              if (trackingSessionRef.current !== sessionId || trackingPausedRef.current) {
+                return;
+              }
+              const { latitude, longitude, accuracy } = loc.coords;
+              if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+                return;
+              }
+              if (accuracy != null && accuracy > 40) {
+                return;
+              }
+
+              const currentFix: LatLng = {
+                latitude,
+                longitude,
+              };
+
+              if (lastFixRef.current) {
+                const stepMeters = getDistanceKm(lastFixRef.current, currentFix) * 1000;
+                if (stepMeters <= 120) {
+                  coveredMetersRef.current += stepMeters;
+                  setTrackingCoveredMeters(coveredMetersRef.current);
+                }
+              }
+              lastFixRef.current = currentFix;
+
+              const activeIndex = trackIndexRef.current;
+              if (activeIndex) {
+                const progress = computeRouteProgress(
+                  activeIndex,
+                  currentFix,
+                  matchedDistMetersRef.current
+                );
+                matchedDistMetersRef.current = progress.matchedDistMeters;
+                setTrackingMatchedDistMeters(progress.matchedDistMeters);
+                setTrackingRemainingMeters(progress.remainingMeters);
+                setTrackingProgressRatio(progress.progressRatio);
+                setTrackingDistanceToRouteMeters(progress.distanceToRouteMeters);
+                setNextCue(getNextRouteCue(indexedStepsRef.current, progress.matchedDistMeters));
+
+                const offRouteNext = updateOffRouteState(
+                  offRouteRef.current,
+                  consecutiveFarFixesRef.current,
+                  progress.distanceToRouteMeters
+                );
+                offRouteRef.current = offRouteNext.isOffRoute;
+                consecutiveFarFixesRef.current = offRouteNext.consecutiveFarFixes;
+                setTrackingIsOffRoute(offRouteNext.isOffRoute);
+              }
+
+              if (trackingFollowRef.current && cameraRef.current) {
+                try {
+                  cameraRef.current.flyTo({
+                    center: [currentFix.longitude, currentFix.latitude],
+                    zoom: 16,
+                    duration: 500,
+                  });
+                } catch {
+                  // Ignore transient camera errors during tracking
+                }
+              }
+            }
+          );
+
+          if (trackingSessionRef.current !== sessionId || !trackIndexRef.current) {
+            subscription.remove();
+            return false;
+          }
+          trackingWatchRef.current = subscription;
+          return true;
+        } catch (err) {
+          console.warn('Tracking watchPositionAsync failed:', err);
+          if (trackingSessionRef.current === sessionId) {
+            stopTrackingResources();
+            setTrackingActive(false);
+            setNextCue(null);
+            onError(t.locationFailed);
+          }
+          return false;
         }
-        return false;
+      } finally {
+        startingRef.current = false;
       }
     },
     [trackingActive, cameraRef, t, onPermissionChange, onError, stopTrackingResources]
@@ -261,12 +272,13 @@ export function useRouteTracking({
 
   const togglePause = useCallback(() => {
     if (!trackingActive) return;
+    lastFixRef.current = null;
     if (trackingPausedRef.current) {
       resumedAtRef.current = Date.now();
       trackingPausedRef.current = false;
       setTrackingPaused(false);
     } else {
-      accumulatedMsRef.current += Date.now() - resumedAtRef.current;
+      accumulatedMsRef.current += Math.max(0, Date.now() - resumedAtRef.current);
       trackingPausedRef.current = true;
       setTrackingPaused(true);
     }
@@ -283,9 +295,11 @@ export function useRouteTracking({
   const finishTracking = useCallback((): CompletedTrackingSummary | null => {
     if (!trackingActive) return null;
 
-    const finalMs =
+    const finalMs = Math.max(
+      0,
       accumulatedMsRef.current +
-      (trackingPausedRef.current ? 0 : Date.now() - resumedAtRef.current);
+        (trackingPausedRef.current ? 0 : Math.max(0, Date.now() - resumedAtRef.current))
+    );
     const summary: CompletedTrackingSummary = {
       coveredMeters: coveredMetersRef.current,
       elapsedSeconds: Math.max(0, Math.floor(finalMs / 1000)),

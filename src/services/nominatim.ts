@@ -166,11 +166,7 @@ export async function searchPlaces(
     throw new PlaceSearchError('RATE_LIMITED', 'Nominatim rate limit cooldown active');
   }
 
-  const now = Date.now();
-  const scheduledAt = Math.max(now, nextAllowedRequestAt);
-  nextAllowedRequestAt = scheduledAt + MIN_REQUEST_INTERVAL_MS;
-
-  const waitMs = scheduledAt - now;
+  const waitMs = Math.max(0, nextAllowedRequestAt - Date.now());
   if (waitMs > 0) {
     await delayWithSignal(waitMs, options?.signal);
   }
@@ -178,6 +174,8 @@ export async function searchPlaces(
   if (options?.signal?.aborted) {
     throw createAbortError();
   }
+
+  nextAllowedRequestAt = Date.now() + MIN_REQUEST_INTERVAL_MS;
 
   const params = new URLSearchParams({
     format: 'jsonv2',

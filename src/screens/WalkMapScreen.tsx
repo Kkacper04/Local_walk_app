@@ -239,8 +239,18 @@ export function WalkMapScreen() {
   const lastMetroRequestRef = useRef<MetroWalkPlanRequest | null>(null);
   const metroSideSignRef = useRef<1 | -1>(1);
   const metroAlertsAbortRef = useRef<AbortController | null>(null);
+  const isMountedRef = useRef(true);
+  const routeCoordsRef = useRef(routeCoords);
+  routeCoordsRef.current = routeCoords;
   const tRef = useRef(t);
   tRef.current = t;
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const {
     trackingActive,
@@ -705,6 +715,7 @@ export function WalkMapScreen() {
             fallbackRadiusMeters: snapRadius,
             areaCenter: origin,
             areaRadiusMeters,
+            signal: controller.signal,
           });
 
           if (isStale()) return rawWaypoints;
@@ -856,6 +867,10 @@ export function WalkMapScreen() {
           boundsCoords
         );
       } catch (err: unknown) {
+        if (!isStale() && routeCoordsRef.current.length < 2) {
+          setActiveMetroLeg(null);
+          lastMetroRequestRef.current = null;
+        }
         const message = await mapRoutingErrorToMessage(err, isStale);
         if (message) {
           setError(message);
@@ -993,6 +1008,7 @@ export function WalkMapScreen() {
               radiusMeters: 250,
               fallbackRadiusMeters: 250,
               areaCenter: fromCoord,
+              signal: controller.signal,
             });
             if (isStale()) return;
             viaWaypoints = rawVia.map((pt, idx) => snappedVia[idx] ?? pt);
@@ -1041,6 +1057,10 @@ export function WalkMapScreen() {
           [...req.ride.coordinates, ...result.coordinates]
         );
       } catch (err: unknown) {
+        if (!isStale() && routeCoordsRef.current.length < 2) {
+          setActiveMetroLeg(null);
+          lastMetroRequestRef.current = null;
+        }
         const message = await mapRoutingErrorToMessage(err, isStale);
         if (message) {
           setError(message);
@@ -1220,12 +1240,14 @@ export function WalkMapScreen() {
     setLocationLoading(true);
     try {
       const servicesEnabled = await Location.hasServicesEnabledAsync();
+      if (!isMountedRef.current) return;
       if (!servicesEnabled) {
         setError(t.locationDisabled);
         return;
       }
 
       const { status } = await Location.requestForegroundPermissionsAsync();
+      if (!isMountedRef.current) return;
       if (status !== 'granted') {
         setLocationPermissionGranted(false);
         setError(t.noLocationPermissionShort);
@@ -1234,6 +1256,7 @@ export function WalkMapScreen() {
       setLocationPermissionGranted(true);
 
       const userLoc = await getGpsPositionWithFallback();
+      if (!isMountedRef.current) return;
       if (!userLoc) {
         setError(t.locateMeFailed);
         return;
@@ -1263,9 +1286,13 @@ export function WalkMapScreen() {
       }
     } catch (err: unknown) {
       console.warn('LocateMe error:', err);
-      setError(t.locateMeFailed);
+      if (isMountedRef.current) {
+        setError(t.locateMeFailed);
+      }
     } finally {
-      setLocationLoading(false);
+      if (isMountedRef.current) {
+        setLocationLoading(false);
+      }
     }
   }, [loading, locationLoading, t, clearElevation]);
 

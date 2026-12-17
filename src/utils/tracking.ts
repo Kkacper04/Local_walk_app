@@ -450,9 +450,17 @@ export function indexRouteSteps(
 
   const indexed: IndexedRouteStep[] = [];
   let cursorDist = 0;
+  let expectedCumDistM = 0;
 
   for (let sIdx = 0; sIdx < steps.length; sIdx++) {
     const step = steps[sIdx];
+    const stepDistM =
+      typeof step.distanceMeters === 'number' && Number.isFinite(step.distanceMeters)
+        ? Math.max(0, step.distanceMeters)
+        : 0;
+    const expectedDist = expectedCumDistM;
+    expectedCumDistM += stepDistM;
+
     const isFinalArrive =
       sIdx === steps.length - 1 && step.maneuverType === 'arrive';
 
@@ -465,6 +473,14 @@ export function indexRouteSteps(
       continue;
     }
 
+    // Skip initial depart and intermediate multi-leg waypoint arrive/depart splits
+    if (
+      sIdx < steps.length - 1 &&
+      (step.maneuverType === 'arrive' || step.maneuverType === 'depart')
+    ) {
+      continue;
+    }
+
     const minSearchDist = Math.max(0, cursorDist - 20);
     // Guard against matching Start===End early in a closed loop before 50% of route
     const maxSearchDist =
@@ -472,26 +488,37 @@ export function indexRouteSteps(
         ? 0.85 * totalDistMeters
         : totalDistMeters;
 
-    const match = findBestSegmentMatch(
+    const anchorExpected = Math.max(cursorDist, expectedDist);
+    const primaryMin = Math.max(minSearchDist, anchorExpected - 450);
+    const primaryMax = Math.min(maxSearchDist, Math.max(primaryMin + 200, anchorExpected + 450));
+
+    let match = findBestSegmentMatch(
       index,
       step.coordinate,
-      minSearchDist,
-      maxSearchDist,
+      primaryMin,
+      primaryMax,
       maxSearchDist,
       false
     );
+
+    if (!match || match.distToRouteMeters > 100) {
+      const fallbackMatch = findBestSegmentMatch(
+        index,
+        step.coordinate,
+        minSearchDist,
+        maxSearchDist,
+        maxSearchDist,
+        false
+      );
+      if (fallbackMatch && (!match || fallbackMatch.distToRouteMeters < match.distToRouteMeters)) {
+        match = fallbackMatch;
+      }
+    }
 
     const matchedAlong = match
       ? clamp(Math.max(cursorDist, match.segMatchedDistMeters), 0, totalDistMeters)
       : cursorDist;
 
-    // Skip initial depart right at the start (within 25m)
-    if (sIdx === 0 && step.maneuverType === 'depart' && matchedAlong <= 25) {
-      continue;
-    }
-
-    // Skip redundant zero-length intermediate arrive/depart right at waypoints if needed,
-    // keeping actual turns and final arrive.
     indexed.push({
       step,
       alongDistMeters: matchedAlong,

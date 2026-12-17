@@ -148,8 +148,17 @@ export function BottomPanel({
 
           <View style={styles.headerRow}>
             <View style={styles.distanceHeader}>
-              <Text style={styles.distanceLabel}>{t.distance}</Text>
-              <Text style={styles.distanceReadout}>{distance.toFixed(1)} km</Text>
+              <Text style={styles.distanceLabel} numberOfLines={1}>
+                {t.distance}
+              </Text>
+              <Text
+                style={styles.distanceReadout}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.8}
+              >
+                {distance.toFixed(1)} km
+              </Text>
             </View>
 
             <View style={styles.headerPills}>
@@ -795,6 +804,7 @@ const styles = StyleSheet.create({
     fontSize: 24,
     ...FONTS.bold,
     fontVariant: ['tabular-nums'],
+    flexShrink: 1,
   },
   headerPills: {
     flexDirection: 'row',

@@ -6,6 +6,7 @@ import {
   TouchableOpacity,
   FlatList,
   Alert,
+  StatusBar,
   StyleSheet,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -146,6 +147,13 @@ export function SavedAndHistoryModal({
           },
         ]}
       >
+        {visible && (
+          <StatusBar
+            barStyle="light-content"
+            translucent
+            backgroundColor="transparent"
+          />
+        )}
         <View style={styles.header}>
           <Text style={styles.title}>{t.savedAndHistoryTitle}</Text>
           <TouchableOpacity
@@ -460,6 +468,7 @@ export function SavedAndHistoryModal({
         )}
 
         <RenameRouteModal
+          inline
           visible={renamingTarget !== null}
           initialName={renamingTarget?.initialName ?? ''}
           onSave={(newName) => {
