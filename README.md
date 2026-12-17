@@ -1,171 +1,116 @@
 # LocalWalkApp
 
-<p align="center">
-  <img src="assets/icon.png" alt="LocalWalkApp Icon" width="120" />
-</p>
+Mobilna aplikacja Android (React Native / Expo / TypeScript) do generowania pętli spacerowych i rowerowych, tras prowadzących wzdłuż rzeki oraz łączonych wycieczek Metro + Spacer w Warszawie. Wszystkie mapy, wyznaczanie tras, dane o wysokości i komunikaty WTP działają na otwartych publicznych endpointach HTTPS bez żadnych kluczy API.
 
-<p align="center">
-  <strong>Darmowa aplikacja mobilna do generowania tras spacerowych i rowerowych w formie pętli.</strong><br/>
-  <em>A free mobile app for generating circular walking & cycling routes.</em>
-</p>
+## Zrzuty ekranu
 
-<p align="center">
-  <img src="https://img.shields.io/badge/React_Native-0.81-blue?logo=react" alt="React Native 0.81" />
-  <img src="https://img.shields.io/badge/Expo-54-000020?logo=expo" alt="Expo 54" />
-  <img src="https://img.shields.io/badge/MapLibre_GL-11.2-orange?logo=maplibre" alt="MapLibre GL 11.2" />
-  <img src="https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript" alt="TypeScript 5.9" />
-  <img src="https://img.shields.io/badge/License-MIT-green" alt="License MIT" />
-</p>
+| Trasa nad rzeką | Ustawienia trasy | Planer Metro + Spacer | Trasa M2 + Spacer | Śledzenie na żywo |
+|---|---|---|---|---|
+| ![Trasa nad rzeką i profil wysokości](docs/screenshots/route-riverside.png) | ![Ustawienia trasy](docs/screenshots/options-drawer.png) | ![Planer Metro + Spacer](docs/screenshots/metro-planner.png) | ![Trasa łączona M2 + Spacer](docs/screenshots/metro-route.png) | ![Śledzenie na żywo ze wskazówkami](docs/screenshots/tracking-hud.png) |
 
----
+## Funkcje
 
-## Zrzuty ekranu / Screenshots
+- **Pętle 1–50 km (Pieszo / Rower):** wybór dystansu suwakiem lub szybkimi chipami (`3 / 5 / 10 / 15 km`), kierunku pętli (`N / E / S / W / Losowo`), opcja wygenerowania innego wariantu oraz natychmiastowego odwrócenia kierunku trasy.
+- **3 style tras:** `Standard`, `Zieleń` (parki, lasy, ścieżki) oraz `Nad rzeką` z punktową klasteryzacją brzegów i izolacją mostów w Overpass, preferującą rozwinięte bulwary i sąsiednie parki (np. Bulwary Wiślane) oraz automatycznym fallbackiem poza terenami nadrzecznymi.
+- **Metro + Spacer w Warszawie (M1 / M2):** baza wszystkich 21 stacji M1 i 18 stacji M2, podgląd utrudnień WTP na żywo oraz planowanie przejazdu metrem połączonego z pętlą od stacji docelowej lub pieszym powrotem do stacji początkowej.
+- **Profil wysokości i znaczniki na mapie:** wykres wysokości i suma podejść (`+X m`) z Open-Meteo oraz znaczniki kilometrowe co `1 km` renderowane na mapie wektorowej.
+- **Wyszukiwarka miejsc:** szybkie ustawienie punktu startowego przez OpenStreetMap Nominatim (z lokalnym biasem i limitem zapytań) lub długim przytrzymaniem na mapie.
+- **Śledzenie na żywo:** pasek następnego manewru oparty na OSRM `steps=true` (z lokalnym fallbackiem geometrycznym dla tras odwróconych lub zapisanych), miernik postępu odporny na zamknięcie pętli (`Start === End`), alert zejścia z trasy (`> 60 m`), pauza/wznowienie i śledzenie kamerą.
+- **Zapisane trasy, historia i GPX:** zapis do 50 tras w `AsyncStorage` z własnymi nazwami i eksportem tekstu + XML GPX 1.1 przez systemowe `Share`, oraz osobna historia do 100 ukończonych sesji ze zbiorczymi statystykami.
+- **Mapa i język:** wektorowe style OpenFreeMap Dark i Liberty z przełącznikiem motywu, obsługa wycięć ekranu (`react-native-safe-area-context`), wyłączone pismo ręczne rysikiem na Androidzie (`plugins/withDisableStylusHandwriting.js`) oraz interfejs PL/EN wykrywany z ustawień urządzenia.
 
-<p align="center">
-  <img src="docs/screenshots/home-dark.png" alt="Dark map home screen" width="210" />
-  <img src="docs/screenshots/options-light.png" alt="Light map with options drawer" width="210" />
-  <img src="docs/screenshots/route-walk.png" alt="Generated walking loop route" width="210" />
-  <img src="docs/screenshots/route-cycle.png" alt="Generated cycling green loop route" width="210" />
-</p>
+## Źródła danych
 
----
+Wszystkie połączenia sieciowe używają wyłącznie protokołu HTTPS i nie wymagają kluczy API ani kont deweloperskich:
 
-## Funkcje / Features
-
-| 🇵🇱 Polski | 🇬🇧 English |
+| Usługa | Rola w aplikacji |
 |---|---|
-| Generowanie tras pętlowych (1–50 km) suwakiem oraz szybkimi chipami (`3 / 5 / 10 / 15 km`) | Loop route generation (1–50 km) with slider & quick distance chips (`3 / 5 / 10 / 15 km`) |
-| Tryby aktywności: **Pieszo** i **Rower** | **Walk** and **Cycle** activity modes |
-| **Tereny zielone** — preferowanie parków, lasów, ścieżek i dróg rowerowych (`cycleway` / `path` / `track`) | **Green routes** — favors parks, woods, footpaths, and `cycleway` / `path` / `track` networks |
-| Wybór kierunku pętli (`N / E / S / W / Losowo`) | Loop direction selector (`N / E / S / W / Random`) |
-| Ciemna i jasna mapa wektorowa (**OpenFreeMap** Dark & Liberty) z adaptacyjnymi kontrolkami i markerem startu | Dark & Light vector maps (**OpenFreeMap** Dark & Liberty) with adaptive controls & trailhead start marker |
-| Zapisywanie, podgląd i zarządzanie trasami lokalnie (do 50 zapisanych tras) | Save, preview, and manage routes locally (up to 50 saved routes) |
-| Interfejs Outdoor Cartographic z obsługą Safe Area / Edge-to-Edge | Outdoor Cartographic UI with Safe Area & Edge-to-Edge support |
-| Dwujęzyczny interfejs (**PL / EN**) z automatycznym wykrywaniem języka urządzenia | Bilingual UI (**PL / EN**) with automatic device-locale detection & manual switcher |
-| 100% darmowe — brak kluczy API i płatnych usług | 100% free — zero API keys or paid services |
+| [OpenFreeMap](https://openfreemap.org) | Wektorowe style mapowe `dark` i `liberty` (`tiles.openfreemap.org`) |
+| [OSRM](https://routing.openstreetmap.de) | Routing pieszy (`routed-foot`) i rowerowy (`routed-bike`) z instrukcjami `steps=true` |
+| [Overpass API](https://overpass-api.de) | Graf dróg, tereny zielone, cieki wodne i bulwary (z automatycznym fallbackiem na `overpass.openstreetmap.fr`) |
+| [Open-Meteo Elevation](https://open-meteo.com/en/docs/elevation-api) | Próbkowanie wysokości wzdłuż trasy i wyliczanie przewyższenia |
+| [Nominatim](https://nominatim.openstreetmap.org) | Geokodowanie i wyszukiwanie miejsc startowych |
+| [WTP Warszawa (WP REST)](https://www.wtp.waw.pl) | Komunikaty o utrudnieniach dla linii metra M1 i M2 |
 
----
+## Uruchomienie i testy
 
-## Stack technologiczny / Tech Stack
+Wymagania: Node.js 18+ (testy jednostkowe korzystają z wbudowanego `node:test` w Node 24), Android Studio / Android SDK oraz Java JDK 17+.
 
-- **React Native** 0.81 + **Expo** 54
-- **MapLibre GL Native** (`@maplibre/maplibre-react-native` 11.2) — darmowe wektorowe style mapowe **OpenFreeMap** (Dark & Liberty)
-- **OSRM** — otwarty routing pieszy i rowerowy (`routing.openstreetmap.de`)
-- **Overpass API** — dane o terenach zielonych, parkach, ścieżkach i skrzyżowaniach z OpenStreetMap
-- **TypeScript** 5.9
-- **react-native-safe-area-context** — obsługa wycięć ekranu i pasków nawigacji Edge-to-Edge
-- **AsyncStorage** — lokalne zapisywanie tras, motywu mapy i wybranego języka
+```bash
+npm install
+```
 
-> **Brak kluczy API / No API Keys Required** — aplikacja nie wymaga żadnych kluczy, tokenów ani płatnych kont. Wszystkie użyte usługi mapowe i routingowe są publiczne i otwarte.
+Weryfikacja statyczna i testy jednostkowe:
 
----
+```bash
+npm test              # 46 testów jednostkowych w node:test (tests/*.test.mjs)
+npx tsc --noEmit      # sprawdzanie typów TypeScript
+```
 
-## Instalacja / Installation
+Generacja projektu natywnego i uruchomienie na Androidzie:
 
-### Wymagania / Prerequisites
+```bash
+npx expo prebuild --platform android
+npx expo run:android
+```
 
-- [Node.js](https://nodejs.org/) v18+
-- [npm](https://www.npmjs.com/) lub [yarn](https://yarnpkg.com/)
-- [Android Studio](https://developer.android.com/studio) (Android SDK, emulator lub urządzenie fizyczne)
-- [Java JDK 17+](https://adoptium.net/)
+Budowanie samodzielnego APK (bez wymaganego Metro):
 
-### Kroki / Steps
+```powershell
+cd android
+.\gradlew.bat assembleRelease
+```
 
-1. **Sklonuj repozytorium / Clone the repo:**
-   ```bash
-   git clone https://github.com/Kkacper04/Local_walk_app.git
-   cd Local_walk_app
-   ```
+Gotowy plik powstaje w `android/app/build/outputs/apk/release/app-release.apk`. Konfiguracja `release` w generowanym `build.gradle` korzysta domyślnie z `debug.keystore` do lokalnego sideloadingu — przed publikacją w sklepie należy skonfigurować własny klucz podpisujący.
 
-2. **Zainstaluj zależności / Install dependencies:**
-   ```bash
-   npm install
-   ```
-
-3. **Zbuduj i uruchom na Androidzie / Build & run on Android:**
-   ```bash
-   npx expo run:android
-   ```
-
-   Opcjonalnie wygeneruj czystą konfigurację natywną lub release APK / Optionally prebuild or build a release APK:
-   ```bash
-   npx expo prebuild --platform android
-   cd android
-   ./gradlew assembleRelease
-   ```
-   Gotowy plik APK znajdziesz w / The APK will be at:
-   ```text
-   android/app/build/outputs/apk/release/app-release.apk
-   ```
-
----
-
-## Struktura projektu / Project Structure
+## Struktura projektu
 
 ```text
 Local_walk_app/
-├── App.tsx                          # Punkt wejściowy z SafeAreaProvider i I18nProvider / Entry point
-├── index.ts                         # Rejestracja komponentu / Component registration
-├── app.json                         # Konfiguracja Expo / Expo config
-├── package.json                     # Zależności / Dependencies
-├── tsconfig.json                    # Konfiguracja TypeScript
-├── assets/                          # Ikony i splash screen
-│   ├── icon.png
-│   ├── adaptive-icon.png
-│   └── splash-icon.png
-├── docs/
-│   └── screenshots/                 # Zrzuty ekranu do dokumentacji / App screenshots
-│       ├── home-dark.png
-│       ├── options-light.png
-│       ├── route-walk.png
-│       └── route-cycle.png
+├── App.tsx                                  # SafeAreaProvider i I18nProvider
+├── app.json                                 # Konfiguracja Expo, uprawnień i pluginów
+├── index.ts                                 # Rejestracja aplikacji
+├── package.json                             # Zależności (React Native 0.81, Expo 54, MapLibre 11.2)
+├── tsconfig.json                            # Konfiguracja TypeScript
+├── plugins/
+│   └── withDisableStylusHandwriting.js      # Plugin Expo: autoHandwritingEnabled=false i allowBackup=false
 ├── src/
-│   ├── i18n.tsx                     # System tłumaczeń (PL/EN) i formatowanie czasu / Translations & duration helper
-│   ├── theme.ts                     # Paleta Outdoor Cartographic / Design tokens
+│   ├── i18n.tsx                             # Tłumaczenia PL/EN i formatowanie czasu
+│   ├── theme.ts                             # Tokeny kolorów i typografii
 │   ├── components/
-│   │   ├── BottomPanel.tsx          # Wysuwany panel sterowania, chipy dystansu i lista tras / Control sheet
-│   │   ├── DirectionSelector.tsx    # Segmentowy wybór kierunku pętli / Loop direction segmented control
-│   │   └── RouteInfoBanner.tsx      # Pasek statystyk dystansu i czasu / Route metrics bar
+│   │   ├── BottomPanel.tsx                  # Główny panel sterowania i akcji trasy
+│   │   ├── DirectionSelector.tsx            # Wybór kierunku pętli (N/E/S/W/Losowo)
+│   │   ├── MetroPlannerModal.tsx            # Planer Metro + Spacer i status M1/M2 WTP
+│   │   ├── PlaceSearchModal.tsx             # Wyszukiwarka miejsc Nominatim
+│   │   ├── RenameRouteModal.tsx             # Zmiana nazwy zapisanej trasy
+│   │   ├── RouteInfoBanner.tsx              # Statystyki trasy, pasek metra i wykres wysokości
+│   │   ├── SavedAndHistoryModal.tsx         # Zakładki zapisanych tras i historii sesji
+│   │   └── TrackingHud.tsx                  # HUD śledzenia na żywo i kolejny manewr
+│   ├── data/
+│   │   └── warsawMetro.ts                   # Współrzędne i kalkulacja odcinków M1 (21) i M2 (18)
+│   ├── hooks/
+│   │   └── useRouteTracking.ts              # Subskrypcja GPS, timer i postęp na trasie
 │   ├── screens/
-│   │   └── WalkMapScreen.tsx        # Główny ekran mapy, GPS i logika generowania pętli / Main map screen
+│   │   └── WalkMapScreen.tsx                # Mapa MapLibre, warstwy i orkiestracja stanów
 │   ├── services/
-│   │   ├── osrm.ts                  # Klient OSRM (routing pieszy/rowerowy i timeouty) / OSRM client
-│   │   └── overpass.ts              # Klient Overpass API (parki, ścieżki, skrzyżowania) / Overpass client
+│   │   ├── elevation.ts                     # Klient Open-Meteo Elevation i filtracja szumu DEM
+│   │   ├── metroAlerts.ts                   # Parser i cache komunikatów WTP dla M1/M2
+│   │   ├── nominatim.ts                     # Klient Nominatim z debouncingiem i throttlingiem
+│   │   ├── osrm.ts                          # Klient OSRM dla pętli i tras punkt-punkt
+│   │   └── overpass.ts                      # Graf Overpass, tereny zielone i bulwary nadrzeczne
 │   └── utils/
-│       ├── geo.ts                   # Obliczenia geometryczne i wykrywanie nakładania tras / Geo math
-│       ├── darkMapStyle.json        # Zapasowy styl ciemny / Fallback dark raster style
-│       └── colorfulMapStyle.json    # Zapasowy styl jasny / Fallback light raster style
-└── android/                         # Natywny projekt Android (generowany lokalnie przez prebuild) / Native Android project (generated locally via prebuild)
+│       ├── geo.ts                           # Matematyka geo, pętle, kamienie milowe i warianty
+│       ├── gpx.ts                           # Generator XML GPX 1.1 i tekstu udostępniania
+│       ├── storage.ts                       # Walidacja i migracja zapisanych tras oraz historii
+│       └── tracking.ts                      # Dopasowanie do pętli, histereza off-route i wskazówki
+└── tests/                                   # Testy jednostkowe (node:test)
+    ├── elevation-milestones.test.mjs
+    ├── geo-and-nominatim.test.mjs
+    ├── gpx.test.mjs
+    ├── metro.test.mjs
+    ├── osrm-mock.test.mjs
+    ├── riverside.test.mjs
+    ├── services-mock.test.mjs
+    ├── storage.test.mjs
+    └── tracking.test.mjs
 ```
-
----
-
-## Użyte API / APIs Used
-
-| Usługa / Service | Cel / Purpose |
-|---|---|
-| [OpenFreeMap](https://openfreemap.org) | Wektorowe style mapowe Dark i Liberty (`tiles.openfreemap.org`, bez klucza API) / Vector map styles |
-| [OSRM Demo](https://routing.openstreetmap.de) | Routing pieszy i rowerowy (`routed-foot`, `routed-bike`) / Pedestrian & bicycle routing |
-| [Overpass API](https://overpass-api.de) | Dane o parkach, terenach zielonych, ścieżkach rowerowych i skrzyżowaniach / Parks, greenways & intersections |
-
----
-
-## Języki / Languages
-
-Aplikacja automatycznie wykrywa język urządzenia przy starcie i pozwala przełączać go w panelu **Opcje / Options**:
-- 🇵🇱 **Polski (PL)**
-- 🇬🇧 **English (EN)**
-
-Wybór języka oraz motywu mapy jest zapisywany lokalnie w `AsyncStorage`.
-
----
-
-## Licencja / License
-
-Projekt udostępniony na licencji **MIT** / Released under the **MIT** License.
-
----
-
-<p align="center">
-  Made with ❤️ using React Native, MapLibre & OpenStreetMap
-</p>
