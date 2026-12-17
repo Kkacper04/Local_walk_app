@@ -10,14 +10,14 @@ Mobilna aplikacja Android (React Native / Expo / TypeScript) do generowania pęt
 
 ## Funkcje
 
-- **Pętle 1–50 km (Pieszo / Rower):** wybór dystansu suwakiem lub szybkimi chipami (`3 / 5 / 10 / 15 km`), kierunku pętli (`N / E / S / W / Losowo`), opcja wygenerowania innego wariantu oraz natychmiastowego odwrócenia kierunku trasy.
-- **3 style tras:** `Standard`, `Zieleń` (parki, lasy, ścieżki) oraz `Nad rzeką` z punktową klasteryzacją brzegów i izolacją mostów w Overpass, preferującą rozwinięte bulwary i sąsiednie parki (np. Bulwary Wiślane) oraz automatycznym fallbackiem poza terenami nadrzecznymi.
+- **Pętle 1–50 km (Pieszo / Rower):** wybór dystansu suwakiem lub szybkimi chipami (`3 / 5 / 10 / 15 km`), kierunku pętli (`N / E / S / W / Losowo`), szybki 1-kliknięciowy pasek wyboru aktywności i stylu trasy na zwiniętym panelu, adaptacyjna kalibracja dystansu (`routePlanner.ts`, akceptacja w ±8% i twarda kontrola rozbieżności), opcja innego wariantu oraz odwrócenia kierunku.
+- **3 style tras:** `Standard`, `Zieleń` (parki, lasy, ścieżki) oraz `Nad rzeką` z ukierunkowanym zapytaniem Overpass wzdłuż korytarza wodnego (`around.water`), łączeniem klastrów tego samego brzegu pod wiaduktami, obsługą startu ~1 km od rzeki (np. centrum Warszawy → Bulwary Wiślane) oraz automatycznym fallbackiem poza terenami nadrzecznymi.
 - **Metro + Spacer w Warszawie (M1 / M2):** baza wszystkich 21 stacji M1 i 18 stacji M2, podgląd utrudnień WTP na żywo oraz planowanie przejazdu metrem połączonego z pętlą od stacji docelowej lub pieszym powrotem do stacji początkowej.
 - **Profil wysokości i znaczniki na mapie:** wykres wysokości i suma podejść (`+X m`) z Open-Meteo oraz znaczniki kilometrowe co `1 km` renderowane na mapie wektorowej.
 - **Wyszukiwarka miejsc:** szybkie ustawienie punktu startowego przez OpenStreetMap Nominatim (z lokalnym biasem i limitem zapytań) lub długim przytrzymaniem na mapie.
 - **Śledzenie na żywo:** pasek następnego manewru oparty na OSRM `steps=true` (z lokalnym fallbackiem geometrycznym dla tras odwróconych lub zapisanych), miernik postępu odporny na zamknięcie pętli (`Start === End`), alert zejścia z trasy (`> 60 m`), pauza/wznowienie i śledzenie kamerą.
 - **Zapisane trasy, historia i GPX:** zapis do 50 tras w `AsyncStorage` z własnymi nazwami i eksportem tekstu + XML GPX 1.1 przez systemowe `Share`, oraz osobna historia do 100 ukończonych sesji ze zbiorczymi statystykami.
-- **Mapa i język:** wektorowe style OpenFreeMap Dark i Liberty z przełącznikiem motywu, obsługa wycięć ekranu (`react-native-safe-area-context`), wyłączone pismo ręczne rysikiem na Androidzie (`plugins/withDisableStylusHandwriting.js`) oraz interfejs PL/EN wykrywany z ustawień urządzenia.
+- **Mapa, ergonomia i wygląd:** wektorowe style OpenFreeMap Dark i Liberty z przełącznikiem motywu, stonowana naturalna paleta *Forest Moss & Trail Terracotta*, przyciski `Szukaj` i `GPS` w dolnej strefie kciuka, autorskie dialogi `AppDialog` (zero systemowych `Alert.alert`), 4-fazowe dynamiczne ikony aplikacji na Androidzie (rano / dzień / wieczór / noc przez `<activity-alias>` + `AlarmManager`), wyłączone pismo ręczne rysikiem (`plugins/withDisableStylusHandwriting.js`) oraz interfejs PL/EN wykrywany z ustawień urządzenia.
 
 ## Źródła danych
 
@@ -43,7 +43,7 @@ npm install
 Weryfikacja statyczna i testy jednostkowe:
 
 ```bash
-npm test              # 46 testów jednostkowych w node:test (tests/*.test.mjs)
+npm test              # 56 testów jednostkowych w node:test (tests/*.test.mjs)
 npx tsc --noEmit      # sprawdzanie typów TypeScript
 ```
 
@@ -73,12 +73,14 @@ Local_walk_app/
 ├── package.json                             # Zależności (React Native 0.81, Expo 54, MapLibre 11.2)
 ├── tsconfig.json                            # Konfiguracja TypeScript
 ├── plugins/
-│   └── withDisableStylusHandwriting.js      # Plugin Expo: autoHandwritingEnabled=false i allowBackup=false
+│   ├── withDisableStylusHandwriting.js      # Plugin Expo: autoHandwritingEnabled=false i allowBackup=false
+│   └── withDynamicIcons.js                  # Plugin Expo: 4-fazowe dynamiczne ikony Android (<activity-alias> + AlarmManager)
 ├── src/
 │   ├── i18n.tsx                             # Tłumaczenia PL/EN i formatowanie czasu
-│   ├── theme.ts                             # Tokeny kolorów i typografii
+│   ├── theme.ts                             # Tokeny kolorów (Forest Moss & Trail Terracotta) i typografii
 │   ├── components/
-│   │   ├── BottomPanel.tsx                  # Główny panel sterowania i akcji trasy
+│   │   ├── AppDialog.tsx                    # Autorskie dialogi potwierdzeń i podsumowań (modal + inline)
+│   │   ├── BottomPanel.tsx                  # Główny panel sterowania, szybki pasek trybów i akcje trasy
 │   │   ├── DirectionSelector.tsx            # Wybór kierunku pętli (N/E/S/W/Losowo)
 │   │   ├── MetroPlannerModal.tsx            # Planer Metro + Spacer i status M1/M2 WTP
 │   │   ├── PlaceSearchModal.tsx             # Wyszukiwarka miejsc Nominatim
@@ -91,25 +93,29 @@ Local_walk_app/
 │   ├── hooks/
 │   │   └── useRouteTracking.ts              # Subskrypcja GPS, timer i postęp na trasie
 │   ├── screens/
-│   │   └── WalkMapScreen.tsx                # Mapa MapLibre, warstwy i orkiestracja stanów
+│   │   └── WalkMapScreen.tsx                # Mapa MapLibre, warstwy, strefa kciuka i orkiestracja stanów
 │   ├── services/
 │   │   ├── elevation.ts                     # Klient Open-Meteo Elevation i filtracja szumu DEM
 │   │   ├── metroAlerts.ts                   # Parser i cache komunikatów WTP dla M1/M2
 │   │   ├── nominatim.ts                     # Klient Nominatim z debouncingiem i throttlingiem
 │   │   ├── osrm.ts                          # Klient OSRM dla pętli i tras punkt-punkt
-│   │   └── overpass.ts                      # Graf Overpass, tereny zielone i bulwary nadrzeczne
+│   │   ├── overpass.ts                      # Graf Overpass, tereny zielone i bulwary nadrzeczne
+│   │   └── routePlanner.ts                  # Kalibracja dystansu (±8%), retry nadrzeczny i planowanie powrotu
 │   └── utils/
+│       ├── dynamicIcon.ts                   # Logika pór dnia (rano/dzień/wieczór/noc) i natywny przełącznik ikon
 │       ├── geo.ts                           # Matematyka geo, pętle, kamienie milowe i warianty
 │       ├── gpx.ts                           # Generator XML GPX 1.1 i tekstu udostępniania
 │       ├── storage.ts                       # Walidacja i migracja zapisanych tras oraz historii
 │       └── tracking.ts                      # Dopasowanie do pętli, histereza off-route i wskazówki
-└── tests/                                   # Testy jednostkowe (node:test)
+└── tests/                                   # 56 testów jednostkowych (node:test)
+    ├── dynamic-icon.test.mjs
     ├── elevation-milestones.test.mjs
     ├── geo-and-nominatim.test.mjs
     ├── gpx.test.mjs
     ├── metro.test.mjs
     ├── osrm-mock.test.mjs
     ├── riverside.test.mjs
+    ├── route-accuracy-and-riverside.test.mjs
     ├── services-mock.test.mjs
     ├── storage.test.mjs
     └── tracking.test.mjs
