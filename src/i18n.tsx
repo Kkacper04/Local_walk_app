@@ -157,6 +157,9 @@ export interface Translations {
   clearHistory: string;
   clearHistoryConfirm: string;
   savedShort: string;
+
+  dynamicIconsLabel: string;
+  dynamicIconsSub: string;
 }
 
 const translations: Record<Language, Translations> = {
@@ -307,6 +310,9 @@ const translations: Record<Language, Translations> = {
     clearHistory: 'Wyczyść historię',
     clearHistoryConfirm: 'Wszystkie zapisane sesje historii zostaną trwale usunięte.',
     savedShort: 'Zapisane',
+
+    dynamicIconsLabel: 'Dynamiczne ikony',
+    dynamicIconsSub: 'Rano (5–10) · Dzień (10–17) · Wieczór (17–21) · Noc (21–5)',
   },
   en: {
     activity: 'Activity',
@@ -455,6 +461,9 @@ const translations: Record<Language, Translations> = {
     clearHistory: 'Clear history',
     clearHistoryConfirm: 'All recorded activity history entries will be permanently deleted.',
     savedShort: 'Saved',
+
+    dynamicIconsLabel: 'Dynamic icons',
+    dynamicIconsSub: 'Morning (5–10) · Day (10–17) · Evening (17–21) · Night (21–5)',
   },
 };
 

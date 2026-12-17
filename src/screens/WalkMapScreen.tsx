@@ -15,6 +15,7 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   Alert,
+  AppState,
   Share,
   useWindowDimensions,
 } from 'react-native';
@@ -78,6 +79,11 @@ import {
   type SavedRoute,
   type ActivityEntry,
 } from '../utils/storage';
+import {
+  DYNAMIC_ICONS_KEY,
+  syncDynamicIconsNative,
+  applyDynamicIconNow,
+} from '../utils/dynamicIcon';
 import { useRouteTracking } from '../hooks/useRouteTracking';
 import {
   snapWaypointsBatch,
@@ -198,6 +204,7 @@ export function WalkMapScreen() {
   const { width: windowWidth } = useWindowDimensions();
 
   const [mapTheme, setMapTheme] = useState<MapTheme>('dark');
+  const [dynamicIconsEnabled, setDynamicIconsEnabled] = useState(true);
   const [startPoint, setStartPoint] = useState<LatLng>(DEFAULT_LOCATION);
   const [distance, setDistance] = useState<number>(5);
   const [direction, setDirection] = useState<DirectionKey>('RANDOM');
@@ -240,6 +247,9 @@ export function WalkMapScreen() {
   const metroSideSignRef = useRef<1 | -1>(1);
   const metroAlertsAbortRef = useRef<AbortController | null>(null);
   const isMountedRef = useRef(true);
+  const dynamicIconsEnabledRef = useRef(dynamicIconsEnabled);
+  dynamicIconsEnabledRef.current = dynamicIconsEnabled;
+  const dynamicIconsUserChangedRef = useRef(false);
   const routeCoordsRef = useRef(routeCoords);
   routeCoordsRef.current = routeCoords;
   const tRef = useRef(t);
@@ -417,6 +427,21 @@ export function WalkMapScreen() {
       })
       .catch(err => console.warn('Failed to load map theme from storage:', err));
 
+    AsyncStorage.getItem(DYNAMIC_ICONS_KEY)
+      .then(stored => {
+        if (!active || dynamicIconsUserChangedRef.current) return;
+        const enabled = stored !== 'false';
+        dynamicIconsEnabledRef.current = enabled;
+        setDynamicIconsEnabled(enabled);
+        syncDynamicIconsNative(enabled).catch(() => {});
+      })
+      .catch(err => {
+        console.warn('Failed to load dynamic icons preference:', err);
+        if (active && !dynamicIconsUserChangedRef.current) {
+          syncDynamicIconsNative(true).catch(() => {});
+        }
+      });
+
     return () => {
       active = false;
     };
@@ -478,6 +503,17 @@ export function WalkMapScreen() {
   }, []);
 
   useEffect(() => {
+    const subscription = AppState.addEventListener('change', nextState => {
+      if (nextState === 'background' && dynamicIconsEnabledRef.current) {
+        applyDynamicIconNow().catch(() => {});
+      }
+    });
+    return () => {
+      subscription.remove();
+    };
+  }, []);
+
+  useEffect(() => {
     return () => {
       generateAbortRef.current?.abort();
       elevationAbortRef.current?.abort();
@@ -512,6 +548,16 @@ export function WalkMapScreen() {
       console.warn('Failed to persist map theme:', err)
     );
   }, [mapTheme]);
+
+  const handleDynamicIconsChange = useCallback((enabled: boolean) => {
+    dynamicIconsUserChangedRef.current = true;
+    dynamicIconsEnabledRef.current = enabled;
+    setDynamicIconsEnabled(enabled);
+    AsyncStorage.setItem(DYNAMIC_ICONS_KEY, enabled ? 'true' : 'false').catch(err =>
+      console.warn('Failed to persist dynamic icons preference:', err)
+    );
+    syncDynamicIconsNative(enabled).catch(() => {});
+  }, []);
 
   const handleDidFinishLoadingMap = useCallback(() => {
     mapLoadedRef.current = true;
@@ -1994,6 +2040,8 @@ export function WalkMapScreen() {
           onCloseSavedRoute={handleCloseSavedRoute}
           activityHistory={activityHistory}
           onClearActivityHistory={handleClearActivityHistory}
+          dynamicIconsEnabled={dynamicIconsEnabled}
+          onDynamicIconsChange={handleDynamicIconsChange}
         />
       )}
 

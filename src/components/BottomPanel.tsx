@@ -68,6 +68,8 @@ export interface BottomPanelProps {
   onCloseSavedRoute?: () => void;
   activityHistory?: ActivityEntry[];
   onClearActivityHistory?: () => void;
+  dynamicIconsEnabled?: boolean;
+  onDynamicIconsChange?: (enabled: boolean) => void;
 }
 
 export function BottomPanel({
@@ -107,6 +109,8 @@ export function BottomPanel({
   onCloseSavedRoute,
   activityHistory = [],
   onClearActivityHistory,
+  dynamicIconsEnabled = true,
+  onDynamicIconsChange,
 }: BottomPanelProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [savedModalOpen, setSavedModalOpen] = useState(false);
@@ -381,6 +385,58 @@ export function BottomPanel({
                 <Text style={styles.prefSubtitle} numberOfLines={2}>
                   {prefSubtitle}
                 </Text>
+              </View>
+
+              <View style={styles.hairline} />
+
+              <View style={[styles.dynamicToggleRow, loading && styles.disabledBlock]}>
+                <View
+                  style={[
+                    styles.dynamicIconBadge,
+                    dynamicIconsEnabled && styles.dynamicIconBadgeActive,
+                  ]}
+                >
+                  <Feather
+                    name={dynamicIconsEnabled ? 'sun' : 'moon'}
+                    size={15}
+                    color={dynamicIconsEnabled ? COLORS.accentLight : COLORS.textMuted}
+                  />
+                </View>
+                <View style={styles.dynamicToggleTextCol}>
+                  <Text style={styles.dynamicToggleLabel} numberOfLines={1}>
+                    {t.dynamicIconsLabel}
+                  </Text>
+                  <Text style={styles.dynamicToggleSub} numberOfLines={2}>
+                    {t.dynamicIconsSub}
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  style={[
+                    styles.dynamicSwitchTrack,
+                    dynamicIconsEnabled
+                      ? styles.dynamicSwitchTrackActive
+                      : styles.dynamicSwitchTrackInactive,
+                  ]}
+                  onPress={() => onDynamicIconsChange?.(!dynamicIconsEnabled)}
+                  disabled={loading || !onDynamicIconsChange}
+                  activeOpacity={0.8}
+                  hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
+                  accessibilityRole="switch"
+                  accessibilityLabel={t.dynamicIconsLabel}
+                  accessibilityState={{
+                    checked: Boolean(dynamicIconsEnabled),
+                    disabled: loading || !onDynamicIconsChange,
+                  }}
+                >
+                  <View
+                    style={[
+                      styles.dynamicSwitchThumb,
+                      dynamicIconsEnabled
+                        ? styles.dynamicSwitchThumbActive
+                        : styles.dynamicSwitchThumbInactive,
+                    ]}
+                  />
+                </TouchableOpacity>
               </View>
 
               <View style={styles.hairline} />
@@ -964,6 +1020,63 @@ const styles = StyleSheet.create({
     fontSize: 12,
     ...FONTS.regular,
     marginTop: 6,
+  },
+  dynamicToggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: SPACING.sm + 2,
+    gap: SPACING.sm + 2,
+  },
+  dynamicIconBadge: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: COLORS.bgSegmentTrack,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dynamicIconBadgeActive: {
+    backgroundColor: COLORS.accentSoft,
+  },
+  dynamicToggleTextCol: {
+    flex: 1,
+  },
+  dynamicToggleLabel: {
+    color: COLORS.textPrimary,
+    fontSize: 14,
+    ...FONTS.medium,
+  },
+  dynamicToggleSub: {
+    color: COLORS.textMuted,
+    fontSize: 12,
+    ...FONTS.regular,
+    marginTop: 2,
+  },
+  dynamicSwitchTrack: {
+    width: 46,
+    height: 26,
+    borderRadius: 13,
+    padding: 3,
+    justifyContent: 'center',
+  },
+  dynamicSwitchTrackActive: {
+    backgroundColor: COLORS.accent,
+  },
+  dynamicSwitchTrackInactive: {
+    backgroundColor: COLORS.bgSegmentActive,
+  },
+  dynamicSwitchThumb: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: '#FFFFFF',
+  },
+  dynamicSwitchThumbActive: {
+    alignSelf: 'flex-end',
+  },
+  dynamicSwitchThumbInactive: {
+    alignSelf: 'flex-start',
+    backgroundColor: COLORS.textSecondary,
   },
   infoNoticeBox: {
     backgroundColor: COLORS.waterSoft,

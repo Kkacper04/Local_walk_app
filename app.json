@@ -21,7 +21,7 @@
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#09090B"
+        "backgroundColor": "#64C1F2"
       },
       "edgeToEdgeEnabled": true,
       "permissions": [
@@ -45,7 +45,8 @@
         }
       ],
       "@maplibre/maplibre-react-native",
-      "./plugins/withDisableStylusHandwriting"
+      "./plugins/withDisableStylusHandwriting",
+      "./plugins/withDynamicIcons"
     ]
   }
 }
