@@ -5,7 +5,7 @@ const OVERPASS_ENDPOINTS = [
   'https://overpass.openstreetmap.fr/api/interpreter',
 ];
 const OVERPASS_TIMEOUT_MS = 7000;
-const RIVERSIDE_TIMEOUT_MS = 8000;
+const RIVERSIDE_TIMEOUT_MS = 10000;
 const TRANSIENT_COOLDOWN_MS = 20000;
 const GRAPH_CACHE_TTL_MS = 30000;
 const RIVERSIDE_CACHE_TTL_MS = 45000;
@@ -41,7 +41,7 @@ const UNPAVED_SURFACES = new Set([
   'unpaved',
   'earth',
 ]);
-const WATER_WAYS = new Set(['river', 'canal']);
+const WATER_WAYS = new Set(['river', 'canal', 'riverbank']);
 const NATURAL_WATER_TYPES = new Set(['river', 'canal']);
 const MIN_RIVER_WATER_SPAN_METERS = 350;
 const PARK_LEISURE_TYPES = new Set([
@@ -619,17 +619,24 @@ function findBestCandidateInGraph(
   return bestCandidate ? bestCandidate.coords : null;
 }
 
+function buildWayFilterClausesWithLocation(
+  activity: OverpassActivity,
+  locationFilter: string
+): string {
+  if (activity === 'bicycle') {
+    return [
+      `way["highway"~"residential|living_street|tertiary|secondary|cycleway|path|track"]["bicycle"!="no"]${locationFilter};`,
+      `way["highway"~"footway|pedestrian"]["bicycle"~"yes|designated|permissive"]${locationFilter};`,
+    ].join('\n    ');
+  }
+  return `way["highway"~"${HIGHWAY_REGEX}"]${locationFilter};`;
+}
+
 function buildWayFilterClauses(
   activity: OverpassActivity,
   aroundArgs: string
 ): string {
-  if (activity === 'bicycle') {
-    return [
-      `way["highway"~"residential|living_street|tertiary|secondary|cycleway|path|track"]["bicycle"!="no"](around:${aroundArgs});`,
-      `way["highway"~"footway|pedestrian"]["bicycle"~"yes|designated|permissive"](around:${aroundArgs});`,
-    ].join('\n    ');
-  }
-  return `way["highway"~"${HIGHWAY_REGEX}"](around:${aroundArgs});`;
+  return buildWayFilterClausesWithLocation(activity, `(around:${aroundArgs})`);
 }
 
 async function fetchSingleCenterGraph(
@@ -1050,7 +1057,7 @@ function evaluateRiversideCorridor(
 
     const x = (nodeEntry.longitude - start.longitude) * metersPerDegLon;
     const y = (nodeEntry.latitude - start.latitude) * METERS_PER_DEG_LAT;
-    const waterHit = findNearestInGrid(waterGrid, x, y, CELL_SIZE_M, 2);
+    const waterHit = findNearestInGrid(waterGrid, x, y, CELL_SIZE_M, 3);
     const parkHit =
       parkPoints.length > 0
         ? findNearestInGrid(parkGrid, x, y, CELL_SIZE_M, 2)
@@ -1071,11 +1078,16 @@ function evaluateRiversideCorridor(
       y,
     });
 
-    if (waterHit.distanceMeters > 340 || !waterHit.point) {
+    const maxWaterDistMeters =
+      nodeEntry.hasWaterfrontPath || nodeEntry.hasPavedSurface || nodeEntry.isLit
+        ? 440
+        : 350;
+    if (waterHit.distanceMeters > maxWaterDistMeters || !waterHit.point) {
       continue;
     }
 
-    let score = waterHit.distanceMeters <= 200 ? 3 : 1;
+    let score =
+      waterHit.distanceMeters <= 220 ? 3 : waterHit.distanceMeters <= 330 ? 2 : 1;
     if (nodeEntry.hasWaterfrontPath) score += 3;
     if (nodeEntry.hasPavedSurface) score += 2;
     if (nodeEntry.hasUnpavedSurface && !nodeEntry.hasPavedSurface) score -= 3;
@@ -1107,9 +1119,11 @@ function evaluateRiversideCorridor(
     nodes: ScoredNode[];
     totalScore: number;
     minStartDistKm: number;
+    bankUx: number;
+    bankUy: number;
   }
 
-  const clusters: Cluster[] = [];
+  const rawClusters: Cluster[] = [];
 
   for (const startId of waterfrontScored.keys()) {
     if (visited.has(startId)) continue;
@@ -1148,14 +1162,109 @@ function evaluateRiversideCorridor(
       }
     }
 
-    if (clusterNodes.length >= 4 && totalScore >= 12) {
-      // Ensure the water feature(s) adjacent to this cluster span >= 350m
-      // so tiny decorative pools/basins/embankments never qualify.
+    if (clusterNodes.length >= 2 && totalScore >= 6) {
+      let sumX = 0;
+      let sumY = 0;
+      let sumWx = 0;
+      let sumWy = 0;
+      for (const n of clusterNodes) {
+        sumX += n.x;
+        sumY += n.y;
+        sumWx += (n.nearestWaterCoord.longitude - start.longitude) * metersPerDegLon;
+        sumWy += (n.nearestWaterCoord.latitude - start.latitude) * METERS_PER_DEG_LAT;
+      }
+      const len = Math.max(1, clusterNodes.length);
+      const bx = sumX / len - sumWx / len;
+      const by = sumY / len - sumWy / len;
+      const bNorm = Math.hypot(bx, by) || 1;
+      rawClusters.push({
+        nodes: clusterNodes,
+        totalScore,
+        minStartDistKm,
+        bankUx: bx / bNorm,
+        bankUy: by / bNorm,
+      });
+    }
+  }
+
+  // Merge adjacent same-bank segments (e.g. separated by bridge/viaduct gaps) BEFORE final
+  // cluster qualification so fragmented waterfront promenades stay continuous without ever
+  // bridging across the water channel to the opposite bank.
+  const mergedClusters: Cluster[] = [];
+  const consumed = new Set<number>();
+
+  for (let i = 0; i < rawClusters.length; i++) {
+    if (consumed.has(i)) continue;
+    consumed.add(i);
+
+    const group: Cluster = {
+      nodes: [...rawClusters[i].nodes],
+      totalScore: rawClusters[i].totalScore,
+      minStartDistKm: rawClusters[i].minStartDistKm,
+      bankUx: rawClusters[i].bankUx,
+      bankUy: rawClusters[i].bankUy,
+    };
+
+    let mergedAny = true;
+    while (mergedAny) {
+      mergedAny = false;
+      for (let j = 0; j < rawClusters.length; j++) {
+        if (consumed.has(j)) continue;
+        const other = rawClusters[j];
+        const bankDot = group.bankUx * other.bankUx + group.bankUy * other.bankUy;
+        if (bankDot <= 0.35) continue;
+
+        let closestSq = Infinity;
+        let pairA: ScoredNode | null = null;
+        let pairB: ScoredNode | null = null;
+        for (const aNode of group.nodes) {
+          for (const bNode of other.nodes) {
+            const dx = aNode.x - bNode.x;
+            const dy = aNode.y - bNode.y;
+            const dSq = dx * dx + dy * dy;
+            if (dSq < closestSq) {
+              closestSq = dSq;
+              pairA = aNode;
+              pairB = bNode;
+            }
+          }
+        }
+
+        if (!pairA || !pairB || closestSq > 650 * 650) continue;
+
+        let crossesWater = false;
+        const minEndpointWaterDist = Math.min(
+          pairA.distToWaterMeters,
+          pairB.distToWaterMeters
+        );
+        for (const t of [0.25, 0.5, 0.75]) {
+          const mx = pairA.x + (pairB.x - pairA.x) * t;
+          const my = pairA.y + (pairB.y - pairA.y) * t;
+          const midWater = findNearestInGrid(coreWaterGrid, mx, my, CELL_SIZE_M, 2);
+          if (
+            midWater.distanceMeters < 45 &&
+            midWater.distanceMeters < minEndpointWaterDist * 0.45
+          ) {
+            crossesWater = true;
+            break;
+          }
+        }
+        if (crossesWater) continue;
+
+        group.nodes.push(...other.nodes);
+        group.totalScore += other.totalScore;
+        group.minStartDistKm = Math.min(group.minStartDistKm, other.minStartDistKm);
+        consumed.add(j);
+        mergedAny = true;
+      }
+    }
+
+    if (group.nodes.length >= 4 && group.totalScore >= 12) {
       let minWaterLat = Infinity;
       let maxWaterLat = -Infinity;
       let minWaterLon = Infinity;
       let maxWaterLon = -Infinity;
-      for (const n of clusterNodes) {
+      for (const n of group.nodes) {
         const w = n.nearestWaterCoord;
         if (w.latitude < minWaterLat) minWaterLat = w.latitude;
         if (w.latitude > maxWaterLat) maxWaterLat = w.latitude;
@@ -1169,24 +1278,36 @@ function evaluateRiversideCorridor(
         ) * 1000;
 
       if (waterSpanMeters >= MIN_RIVER_WATER_SPAN_METERS) {
-        clusters.push({ nodes: clusterNodes, totalScore, minStartDistKm });
+        mergedClusters.push(group);
       }
     }
   }
 
-  if (clusters.length === 0) {
+  if (mergedClusters.length === 0) {
     return { corridor: null, graph };
   }
 
-  clusters.sort((a, b) => {
+  const maxReachableDistKm = Math.max(requestedKm, 1.5) / 2.35;
+  mergedClusters.sort((a, b) => {
+    const aReachable = a.minStartDistKm <= maxReachableDistKm;
+    const bReachable = b.minStartDistKm <= maxReachableDistKm;
+    if (aReachable !== bReachable) {
+      return aReachable ? -1 : 1;
+    }
+    const distDiff = a.minStartDistKm - b.minStartDistKm;
     const scoreDiff = b.totalScore - a.totalScore;
+    if (Math.abs(distDiff) > 0.7) {
+      const aUtil = a.totalScore - a.minStartDistKm * 18;
+      const bUtil = b.totalScore - b.minStartDistKm * 18;
+      if (Math.abs(bUtil - aUtil) > 4) return bUtil - aUtil;
+    }
     if (Math.abs(scoreDiff) > 4) return scoreDiff;
-    return a.minStartDistKm - b.minStartDistKm;
+    return distDiff;
   });
 
-  const winner = clusters[0];
+  const winner = mergedClusters[0];
 
-  // Pick anchor: high-scoring waterfront node closest to start
+  // Pick anchor: developed waterfront node closest to start
   let anchorNode = winner.nodes[0];
   let bestAnchorUtility = -Infinity;
   for (const n of winner.nodes) {
@@ -1194,7 +1315,7 @@ function evaluateRiversideCorridor(
       latitude: n.nodeEntry.latitude,
       longitude: n.nodeEntry.longitude,
     });
-    const utility = n.score * 0.25 - dStartKm * 4;
+    const utility = n.score * 0.2 - dStartKm * 6;
     if (utility > bestAnchorUtility) {
       bestAnchorUtility = utility;
       anchorNode = n;
@@ -1279,11 +1400,12 @@ function evaluateRiversideCorridor(
   const bankDirX = anchorX - waterCenterX;
   const bankDirY = anchorY - waterCenterY;
 
-  // Select inland park/green return points on the SAME bank side (400-1400m from anchor)
+  // Select inland park/green return points on the SAME bank side
+  const maxInlandDistM = Math.max(1600, Math.min(3500, requestedKm * 350));
   const inlandCandidates = allUnprunedNonBridge
     .filter((cand) => {
       const distFromAnchorM = getDistanceKm(anchor, cand.coord) * 1000;
-      if (distFromAnchorM < 350 || distFromAnchorM > Math.max(1400, requestedKm * 350)) {
+      if (distFromAnchorM < 350 || distFromAnchorM > maxInlandDistM) {
         return false;
       }
       if (cand.distToWaterMeters < 180) {
@@ -1307,7 +1429,7 @@ function evaluateRiversideCorridor(
     );
     if (!tooClose) {
       inlandReturnPoints.push(cand.coord);
-      if (inlandReturnPoints.length >= 6) break;
+      if (inlandReturnPoints.length >= 10) break;
     }
   }
 
@@ -1365,7 +1487,7 @@ export async function discoverRiversideCorridor(
     return null;
   }
 
-  const radius = Math.round(clamp(requestedKm * 650, 2000, 3500));
+  const radius = Math.round(clamp(Math.max(2400, requestedKm * 500 + 1000), 2400, 4800));
   const roundedLat = Math.round(start.latitude * 200) / 200;
   const roundedLon = Math.round(start.longitude * 200) / 200;
   const cacheKey = `${activity}:${roundedLat}:${roundedLon}:${radius}`;
@@ -1379,17 +1501,20 @@ export async function discoverRiversideCorridor(
     return cachedRiversideCorridor.corridor;
   }
 
-  const wayClauses = buildWayFilterClauses(
+  const riverFocusedWayClauses = buildWayFilterClausesWithLocation(
     activity,
-    `${radius},${start.latitude},${start.longitude}`
+    `(around.water:1100)(around:${radius},${start.latitude},${start.longitude})`
   );
   const query = `
-    [out:json][timeout:8];
+    [out:json][timeout:10];
     (
-      ${wayClauses}
-      way["waterway"~"river|canal"](around:${radius},${start.latitude},${start.longitude});
+      way["waterway"~"river|canal|riverbank"](around:${radius},${start.latitude},${start.longitude});
       way["man_made"~"quay|embankment"](around:${radius},${start.latitude},${start.longitude});
       way["natural"="water"]["water"~"river|canal"](around:${radius},${start.latitude},${start.longitude});
+    )->.water;
+    (
+      .water;
+      ${riverFocusedWayClauses}
     );
     out body;
     >;
@@ -1406,27 +1531,13 @@ export async function discoverRiversideCorridor(
     return null;
   }
 
-  const { corridor, graph } = evaluateRiversideCorridor(
+  const { corridor } = evaluateRiversideCorridor(
     data.elements,
     start,
     requestedKm,
     radius,
     activity
   );
-
-  if (
-    graph &&
-    graph.nodesMap.size > 0 &&
-    radius <= 3500
-  ) {
-    cachedAreaGraph = {
-      activity,
-      center: start,
-      radiusMeters: radius,
-      expiresAt: Date.now() + GRAPH_CACHE_TTL_MS,
-      graph,
-    };
-  }
 
   cachedRiversideCorridor = {
     key: cacheKey,

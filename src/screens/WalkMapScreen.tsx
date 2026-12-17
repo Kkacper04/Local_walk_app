@@ -54,6 +54,13 @@ import {
   type RouteStep,
 } from '../services/osrm';
 import {
+  planLoopRoute,
+  planMetroReturnWalk,
+  RouteDistanceMismatchError,
+  RoutePlanningFailedError,
+  type RoutePlannerDeps,
+} from '../services/routePlanner';
+import {
   fetchElevationProfile,
   reverseElevationProfile,
   type ElevationProfile,
@@ -87,7 +94,6 @@ import { useRouteTracking } from '../hooks/useRouteTracking';
 import {
   snapWaypointsBatch,
   discoverRiversideCorridor,
-  type RiversideCorridor,
 } from '../services/overpass';
 import { type PlaceSearchResult } from '../services/nominatim';
 import { BottomPanel } from '../components/BottomPanel';
@@ -112,9 +118,18 @@ const MAP_STYLES: Record<MapTheme, string> = {
 const MAP_THEME_STORAGE_KEY = '@WalkLoop_mapTheme';
 const GPS_TIMEOUT_MS = 10000;
 const INTERNET_CHECK_TIMEOUT_MS = 5000;
-const MAX_ROUTE_ATTEMPTS = 5;
-const ROUTE_GENERATION_BUDGET_MS = 28000;
-const DIRECTION_RETRY_OFFSETS = [15, -15, 25, -25, 35, -35, 45];
+
+const ROUTE_PLANNER_DEPS: RoutePlannerDeps = {
+  generateLoopWaypoints,
+  generateReturnWalkWaypoints,
+  generateRiversideWaypoints,
+  detectOverlapPercentage,
+  getDistanceKm,
+  discoverCorridor: discoverRiversideCorridor,
+  snapBatch: snapWaypointsBatch,
+  routeLoop: fetchRoutedLoop,
+  routePath: fetchRoutedPath,
+};
 
 function toLngLat(pt: LatLng): [number, number] {
   return [pt.longitude, pt.latitude];
@@ -608,7 +623,7 @@ export function WalkMapScreen() {
     async (err: unknown, isStale: () => boolean): Promise<string | null> => {
       if (isStale()) return null;
 
-      if (err instanceof RoutingError) {
+      if (err instanceof RoutingError || err instanceof RoutePlanningFailedError) {
         switch (err.code) {
           case 'NO_INTERNET': {
             const hasInternet = await checkHasInternet();
@@ -624,6 +639,13 @@ export function WalkMapScreen() {
           case 'NO_ROUTE':
             return t.routeFailed;
         }
+      }
+
+      if (err instanceof RouteDistanceMismatchError) {
+        return t.routeDistanceMismatch(
+          err.actualDistanceKm.toFixed(1),
+          err.requestedDistanceKm
+        );
       }
 
       if (err instanceof Error && err.message) {
@@ -709,212 +731,28 @@ export function WalkMapScreen() {
       clearElevation();
 
       try {
-        const generationStartedAt = Date.now();
-        let effectivePref: RoutePreference = pref;
-        let usedFallback = false;
-        let corridor: RiversideCorridor | null = null;
-
-        if (pref === 'riverside') {
-          corridor = await discoverRiversideCorridor(
-            origin,
-            requestedKm,
-            loopActivity,
-            controller.signal
-          );
-          if (isStale()) return;
-          if (!corridor) {
-            effectivePref = 'green';
-            usedFallback = true;
-          }
-        }
-
-        let currentBearing = baseBearing;
-        let shrinkFactor = 0.56;
-        let riversideShrink = 1.0;
-        let skipOverpass = false;
-
-        let bestCandidate: {
-          result: RouteResult;
-          overlapRatio: number;
-          score: number;
-        } | null = null;
-        let lastRecoverableError: RoutingError | null = null;
-
-        const advanceRetryBearing = (attempt: number): number => {
-          if (direction === 'RANDOM') {
-            return (baseBearing + (attempt + 1) * 55 + (Math.random() - 0.5) * 40 + 360) % 360;
-          }
-          const offset = DIRECTION_RETRY_OFFSETS[attempt % DIRECTION_RETRY_OFFSETS.length];
-          return (baseBearing + offset + 360) % 360;
-        };
-
-        const snapLoopWaypoints = async (
-          rawWaypoints: LatLng[],
-          currentShrink: number,
-          loopPreferGreen: boolean
-        ): Promise<LatLng[]> => {
-          const maxSnap = loopPreferGreen ? 300 : 250;
-          const safeDist = Math.max(0.4, requestedKm);
-          const sideKm = Math.max(0.08, (safeDist / 4) * currentShrink);
-          const snapRadius = Math.max(40, Math.min(maxSnap, Math.round(sideKm * 400)));
-          const areaRadiusMeters = Math.round(sideKm * 1500);
-
-          const batchSnapped = await snapWaypointsBatch(rawWaypoints, {
-            preferGreen: loopPreferGreen,
-            activity: loopActivity,
-            radiusMeters: snapRadius,
-            fallbackRadiusMeters: snapRadius,
-            areaCenter: origin,
-            areaRadiusMeters,
-            signal: controller.signal,
-          });
-
-          if (isStale()) return rawWaypoints;
-
-          return rawWaypoints.map((pt, idx) => batchSnapped[idx] ?? pt);
-        };
-
-        for (let attempt = 0; attempt < MAX_ROUTE_ATTEMPTS; attempt++) {
-          if (isStale()) return;
-          if (attempt > 0 && Date.now() - generationStartedAt >= ROUTE_GENERATION_BUDGET_MS) {
-            break;
-          }
-
-          let attemptWaypoints: LatLng[];
-          if (effectivePref === 'riverside' && corridor) {
-            const riversideRes = generateRiversideWaypoints(
-              origin,
-              requestedKm,
-              corridor,
-              attempt + variantOffset,
-              riversideShrink
-            );
-            if (riversideRes.usedRiverside && riversideRes.waypoints.length > 0) {
-              attemptWaypoints = riversideRes.waypoints;
-            } else {
-              effectivePref = 'green';
-              usedFallback = true;
-              const dense = loopActivity === 'foot';
-              const wp = generateLoopWaypoints(
-                origin,
-                requestedKm,
-                currentBearing,
-                45,
-                dense,
-                shrinkFactor
-              );
-              attemptWaypoints = skipOverpass ? wp : await snapLoopWaypoints(wp, shrinkFactor, true);
-            }
-          } else {
-            const loopPreferGreen = effectivePref !== 'standard';
-            const dense = loopPreferGreen && loopActivity === 'foot';
-            const wp = generateLoopWaypoints(
-              origin,
-              requestedKm,
-              currentBearing,
-              45,
-              dense,
-              shrinkFactor
-            );
-            attemptWaypoints = skipOverpass
-              ? wp
-              : await snapLoopWaypoints(wp, shrinkFactor, loopPreferGreen);
-          }
-          if (isStale()) return;
-
-          let result: RouteResult;
-          try {
-            result = await fetchRoutedLoop(
-              origin,
-              attemptWaypoints,
-              loopActivity,
-              undefined,
-              controller.signal
-            );
-          } catch (routeErr: unknown) {
-            if (isStale()) return;
-            if (
-              routeErr instanceof RoutingError &&
-              (routeErr.code === 'NO_ROUTE' || routeErr.code === 'TIMEOUT')
-            ) {
-              lastRecoverableError = routeErr;
-              if (routeErr.code === 'TIMEOUT') {
-                skipOverpass = true;
-              }
-              if (routeErr.code === 'NO_ROUTE' && effectivePref === 'riverside') {
-                effectivePref = 'green';
-                usedFallback = true;
-              }
-              if (
-                attempt < MAX_ROUTE_ATTEMPTS - 1 &&
-                Date.now() - generationStartedAt < ROUTE_GENERATION_BUDGET_MS
-              ) {
-                currentBearing = advanceRetryBearing(attempt);
-                continue;
-              }
-              break;
-            }
-            throw routeErr;
-          }
-          if (isStale()) return;
-
-          const overlapRatio = detectOverlapPercentage(result.coordinates);
-          const distanceRatio = requestedKm > 0 ? result.distanceKm / requestedKm : 1;
-          const distanceError = Math.abs(result.distanceKm - requestedKm) / Math.max(0.4, requestedKm);
-          const score = overlapRatio * 4 + distanceError;
-
-          if (!bestCandidate || score < bestCandidate.score) {
-            bestCandidate = { result, overlapRatio, score };
-          }
-
-          const isOverlapOk = overlapRatio <= 0.02;
-          const isDistanceInBand = distanceRatio >= 0.7 && distanceRatio <= 1.35;
-          if (isOverlapOk && isDistanceInBand) {
-            break;
-          }
-
-          if (
-            attempt < MAX_ROUTE_ATTEMPTS - 1 &&
-            Date.now() - generationStartedAt < ROUTE_GENERATION_BUDGET_MS
-          ) {
-            if (result.distanceKm > 0 && !isDistanceInBand) {
-              if (effectivePref === 'riverside') {
-                riversideShrink = Math.max(
-                  0.4,
-                  Math.min(1.3, riversideShrink * (requestedKm / result.distanceKm))
-                );
-              } else {
-                shrinkFactor = Math.max(
-                  0.25,
-                  Math.min(0.9, shrinkFactor * (requestedKm / result.distanceKm))
-                );
-              }
-            }
-            currentBearing = advanceRetryBearing(attempt);
-          }
-        }
-
+        const planned = await planLoopRoute({
+          origin,
+          requestedKm,
+          activity: loopActivity,
+          preference: pref,
+          baseBearing,
+          variantOffset,
+          isRandomDirection: direction === 'RANDOM',
+          signal: controller.signal,
+          deps: ROUTE_PLANNER_DEPS,
+        });
         if (isStale()) return;
 
-        if (!bestCandidate) {
-          throw lastRecoverableError ?? new Error(t.routeFailed);
-        }
-
-        const actualDistanceKm = bestCandidate.result.distanceKm;
-        if (actualDistanceKm < requestedKm * 0.3 || actualDistanceKm > requestedKm * 3.0) {
-          throw new Error(t.routeDistanceMismatch(actualDistanceKm.toFixed(1), requestedKm));
-        }
-
-        const resolvedPreference: RoutePreference = usedFallback ? 'green' : effectivePref;
         const boundsCoords =
           boundsExtraCoords && boundsExtraCoords.length > 0
-            ? [...boundsExtraCoords, ...bestCandidate.result.coordinates]
-            : bestCandidate.result.coordinates;
+            ? [...boundsExtraCoords, ...planned.result.coordinates]
+            : planned.result.coordinates;
         applyGeneratedRouteResult(
-          bestCandidate.result,
+          planned.result,
           seq,
-          resolvedPreference,
-          usedFallback,
+          planned.resolvedPreference,
+          planned.usedFallback,
           boundsCoords
         );
       } catch (err: unknown) {
@@ -999,113 +837,25 @@ export function WalkMapScreen() {
       try {
         const fromCoord = req.ride.toStation.coordinate;
         const toCoord = req.ride.fromStation.coordinate;
-        const directKm = getDistanceKm(fromCoord, toCoord);
 
-        let effectivePref: RoutePreference = reqPref;
-        let usedFallback = false;
-        let viaWaypoints: LatLng[] = [];
-
-        if (reqPref === 'riverside') {
-          const corridor = await discoverRiversideCorridor(
-            fromCoord,
-            Math.max(req.walkDistanceKm, directKm + 1),
-            'foot',
-            controller.signal
-          );
-          if (isStale()) return;
-
-          if (corridor && corridor.spinePoints.length > 0) {
-            const maxDetourKm = Math.max(req.walkDistanceKm * 1.45, directKm * 1.8);
-            const corridorCandidates = corridor.spinePoints.filter(pt => {
-              const dStart = getDistanceKm(fromCoord, pt);
-              const dEnd = getDistanceKm(pt, toCoord);
-              return dStart >= 0.15 && dEnd >= 0.15 && dStart + dEnd <= maxDetourKm;
-            });
-
-            if (corridorCandidates.length > 0) {
-              if (corridorCandidates.length === 1) {
-                viaWaypoints = [corridorCandidates[0]];
-              } else {
-                const firstIdx = Math.floor(corridorCandidates.length * 0.25);
-                const secondIdx = Math.min(
-                  corridorCandidates.length - 1,
-                  Math.max(firstIdx + 1, Math.floor(corridorCandidates.length * 0.75))
-                );
-                const pair = [corridorCandidates[firstIdx], corridorCandidates[secondIdx]];
-                viaWaypoints = sideSign === 1 ? pair : [pair[1], pair[0]];
-              }
-            }
-          }
-
-          if (viaWaypoints.length === 0) {
-            effectivePref = 'green';
-            usedFallback = true;
-          }
-        }
-
-        if (effectivePref !== 'riverside') {
-          const rawVia = generateReturnWalkWaypoints(
-            fromCoord,
-            toCoord,
-            req.walkDistanceKm,
-            sideSign
-          );
-
-          viaWaypoints = rawVia;
-          if (effectivePref === 'green' && rawVia.length > 0) {
-            const snappedVia = await snapWaypointsBatch(rawVia, {
-              preferGreen: true,
-              activity: 'foot',
-              radiusMeters: 250,
-              fallbackRadiusMeters: 250,
-              areaCenter: fromCoord,
-              signal: controller.signal,
-            });
-            if (isStale()) return;
-            viaWaypoints = rawVia.map((pt, idx) => snappedVia[idx] ?? pt);
-          }
-        }
-
-        let result: RouteResult;
-        try {
-          result = await fetchRoutedPath(
-            fromCoord,
-            toCoord,
-            viaWaypoints,
-            'foot',
-            controller.signal
-          );
-        } catch (pathErr: unknown) {
-          if (isStale()) return;
-          if (
-            pathErr instanceof RoutingError &&
-            pathErr.code === 'NO_ROUTE' &&
-            viaWaypoints.length > 0
-          ) {
-            if (effectivePref === 'riverside') {
-              effectivePref = 'green';
-              usedFallback = true;
-            }
-            result = await fetchRoutedPath(
-              fromCoord,
-              toCoord,
-              [],
-              'foot',
-              controller.signal
-            );
-          } else {
-            throw pathErr;
-          }
-        }
+        const planned = await planMetroReturnWalk({
+          fromCoord,
+          toCoord,
+          requestedKm: req.walkDistanceKm,
+          preference: reqPref,
+          sideSign,
+          signal: controller.signal,
+          deps: ROUTE_PLANNER_DEPS,
+        });
 
         if (isStale()) return;
 
         applyGeneratedRouteResult(
-          result,
+          planned.result,
           seq,
-          usedFallback ? 'green' : effectivePref,
-          usedFallback,
-          [...req.ride.coordinates, ...result.coordinates]
+          planned.resolvedPreference,
+          planned.usedFallback,
+          [...req.ride.coordinates, ...planned.result.coordinates]
         );
       } catch (err: unknown) {
         if (!isStale() && routeCoordsRef.current.length < 2) {
