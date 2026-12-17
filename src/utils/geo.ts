@@ -600,8 +600,8 @@ export function generateRiversideWaypoints(
       const pickIdx = Math.abs(variantOffset) % Math.min(validCandidates.length, 2);
       const bestReal = validCandidates[pickIdx].pt;
       const realPerim = computeLoopPerimeterKm(start, [...waterfrontWps, bestReal]);
-      // Accept real OSM inland point unless it covers < 75% of budget on a short-spine long walk
-      if (realPerim >= desiredPerimKm * 0.75 || waterfrontWps.length >= 3) {
+      // Accept real OSM inland point only when it covers >= 75% of budget
+      if (realPerim >= desiredPerimKm * 0.75) {
         return [bestReal];
       }
     }

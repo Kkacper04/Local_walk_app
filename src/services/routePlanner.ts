@@ -608,12 +608,13 @@ export async function planMetroReturnWalk(
     } catch (pathErr: unknown) {
       if (signal?.aborted) throw pathErr;
       if (getRoutingErrorCode(pathErr) === 'NO_ROUTE' && viaWaypoints.length > 0) {
-        if (effectivePref === 'riverside') {
-          effectivePref = 'green';
-          usedFallback = true;
+        if (!bestResult) {
+          if (effectivePref === 'riverside') {
+            effectivePref = 'green';
+            usedFallback = true;
+          }
+          bestResult = await routePath(fromCoord, toCoord, [], 'foot', signal);
         }
-        result = await routePath(fromCoord, toCoord, [], 'foot', signal);
-        bestResult = result;
         break;
       }
       throw pathErr;
