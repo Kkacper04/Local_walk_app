@@ -1553,8 +1553,7 @@ export function WalkMapScreen() {
         onLongPress={handleLongPress}
         onDidFinishLoadingMap={handleDidFinishLoadingMap}
         logo={false}
-        attribution={true}
-        attributionPosition={{ top: topOffset + 48, right: 16 }}
+        attribution={false}
         compass={true}
         compassPosition={{ top: topOffset, right: 16 }}
       >
