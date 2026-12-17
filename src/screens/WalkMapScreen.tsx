@@ -14,7 +14,6 @@ import {
   NativeSyntheticEvent,
   TouchableOpacity,
   ActivityIndicator,
-  Alert,
   AppState,
   Share,
   useWindowDimensions,
@@ -99,6 +98,7 @@ import {
   MetroPlannerModal,
   type MetroWalkPlanRequest,
 } from '../components/MetroPlannerModal';
+import { AppDialog, type AppDialogMetric } from '../components/AppDialog';
 import { COLORS } from '../theme';
 import { useI18n } from '../i18n';
 
@@ -231,6 +231,11 @@ export function WalkMapScreen() {
   const [activeMetroLeg, setActiveMetroLeg] = useState<MetroRideSegment | null>(null);
   const [elevationProfile, setElevationProfile] = useState<ElevationProfile | null>(null);
   const [routeSteps, setRouteSteps] = useState<RouteStep[] | null>(null);
+  const [completedSummary, setCompletedSummary] = useState<{
+    coveredMeters: number;
+    elapsedSeconds: number;
+    activity: ActivityProfile;
+  } | null>(null);
 
   const cameraRef = useRef<CameraRef>(null);
   const mapLoadedRef = useRef(false);
@@ -1510,24 +1515,34 @@ export function WalkMapScreen() {
     };
     setActivityHistory(prev => [newEntry, ...prev].slice(0, MAX_ACTIVITY_HISTORY));
 
-    const coveredStr =
-      summary.coveredMeters < 1000
-        ? `${Math.round(summary.coveredMeters)} m`
-        : formatDistance(summary.coveredMeters / 1000);
-    const elapsedStr = formatElapsedTime(summary.elapsedSeconds);
-    const paceStr = formatPaceOrSpeed(
-      summary.coveredMeters,
-      summary.elapsedSeconds,
-      summary.activity
-    );
-    const paceLabel = summary.activity === 'bicycle' ? t.speedLabel : t.paceLabel;
+    setCompletedSummary({
+      coveredMeters: summary.coveredMeters,
+      elapsedSeconds: summary.elapsedSeconds,
+      activity: summary.activity,
+    });
+  }, [finishTracking]);
 
-    Alert.alert(
-      t.activitySummaryTitle,
-      `${t.coveredDist}: ${coveredStr}\n${t.elapsedTime}: ${elapsedStr}\n${paceLabel}: ${paceStr}`,
-      [{ text: t.done }]
-    );
-  }, [finishTracking, t]);
+  const completedSummaryMetrics = useMemo<AppDialogMetric[] | undefined>(() => {
+    if (!completedSummary) return undefined;
+    const coveredStr =
+      completedSummary.coveredMeters < 1000
+        ? `${Math.round(completedSummary.coveredMeters)} m`
+        : formatDistance(completedSummary.coveredMeters / 1000);
+    const elapsedStr = formatElapsedTime(completedSummary.elapsedSeconds);
+    const paceStr =
+      formatPaceOrSpeed(
+        completedSummary.coveredMeters,
+        completedSummary.elapsedSeconds,
+        completedSummary.activity
+      ) || '—';
+    const paceLabel = completedSummary.activity === 'bicycle' ? t.speedLabel : t.paceLabel;
+
+    return [
+      { label: t.coveredDist, value: coveredStr },
+      { label: t.elapsedTime, value: elapsedStr },
+      { label: paceLabel, value: paceStr },
+    ];
+  }, [completedSummary, t]);
 
   const savedRouteGeoJSON = useMemo(
     () =>
@@ -2062,6 +2077,22 @@ export function WalkMapScreen() {
         onRefreshAlerts={handleRefreshMetroAlerts}
         onPlanTrip={handlePlanMetroWalk}
         onClose={() => setMetroModalOpen(false)}
+      />
+
+      <AppDialog
+        visible={completedSummary !== null}
+        icon="check-circle"
+        tone="accent"
+        title={t.activitySummaryTitle}
+        metrics={completedSummaryMetrics}
+        actions={[
+          {
+            label: t.done,
+            variant: 'primary',
+            onPress: () => setCompletedSummary(null),
+          },
+        ]}
+        onRequestClose={() => setCompletedSummary(null)}
       />
     </View>
   );

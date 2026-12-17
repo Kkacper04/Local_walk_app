@@ -1,10 +1,9 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   View,
   Text,
   TouchableOpacity,
   StyleSheet,
-  Alert,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
@@ -17,6 +16,7 @@ import {
   formatPaceOrSpeed,
   type NextRouteCue,
 } from '../utils/tracking';
+import { AppDialog } from './AppDialog';
 
 export interface TrackingHudProps {
   activity: ActivityProfile;
@@ -90,6 +90,7 @@ export function TrackingHud({
 }: TrackingHudProps) {
   const { t } = useI18n();
   const insets = useSafeAreaInsets();
+  const [finishConfirmVisible, setFinishConfirmVisible] = useState(false);
 
   const clampedProgress = Math.max(0, Math.min(1, Number.isFinite(progressRatio) ? progressRatio : 0));
   const progressPct = Math.round(clampedProgress * 100);
@@ -102,20 +103,9 @@ export function TrackingHud({
   const paceOrSpeedLabel = activity === 'bicycle' ? t.speedLabel : t.paceLabel;
   const cueDisplay = nextCue ? resolveCueDisplay(nextCue, t) : null;
 
-  const handleFinishPress = () => {
-    Alert.alert(
-      t.finishConfirmTitle,
-      t.finishConfirmMessage,
-      [
-        { text: t.cancel, style: 'cancel' },
-        { text: t.finishTracking, style: 'destructive', onPress: onFinish },
-      ],
-      { cancelable: true }
-    );
-  };
-
   return (
-    <View style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, 16) }]}>
+    <>
+      <View style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, 16) }]}>
       <View style={styles.headerRow}>
         <View style={styles.statusPill}>
           <View
@@ -242,7 +232,7 @@ export function TrackingHud({
 
         <TouchableOpacity
           style={styles.finishBtn}
-          onPress={handleFinishPress}
+          onPress={() => setFinishConfirmVisible(true)}
           activeOpacity={0.85}
           accessibilityRole="button"
           accessibilityLabel={t.finishTracking}
@@ -251,7 +241,32 @@ export function TrackingHud({
           <Text style={styles.finishBtnText}>{t.finishTracking}</Text>
         </TouchableOpacity>
       </View>
-    </View>
+      </View>
+
+      <AppDialog
+        visible={finishConfirmVisible}
+        icon="square"
+        tone="danger"
+        title={t.finishConfirmTitle}
+        message={t.finishConfirmMessage}
+        actions={[
+          {
+            label: t.cancel,
+            variant: 'secondary',
+            onPress: () => setFinishConfirmVisible(false),
+          },
+          {
+            label: t.finishTracking,
+            variant: 'destructive',
+            onPress: () => {
+              setFinishConfirmVisible(false);
+              onFinish();
+            },
+          },
+        ]}
+        onRequestClose={() => setFinishConfirmVisible(false)}
+      />
+    </>
   );
 }
 

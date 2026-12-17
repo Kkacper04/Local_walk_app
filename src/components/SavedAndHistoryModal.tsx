@@ -5,7 +5,6 @@ import {
   Text,
   TouchableOpacity,
   FlatList,
-  Alert,
   StatusBar,
   StyleSheet,
 } from 'react-native';
@@ -21,6 +20,7 @@ import {
 } from '../utils/storage';
 import { formatElapsedTime, formatPaceOrSpeed } from '../utils/tracking';
 import { RenameRouteModal } from './RenameRouteModal';
+import { AppDialog } from './AppDialog';
 
 export interface SavedRouteInfo {
   id: string;
@@ -88,11 +88,15 @@ export function SavedAndHistoryModal({
     id: string;
     initialName: string;
   } | null>(null);
+  const [confirmDialog, setConfirmDialog] = useState<
+    'clearSaved' | 'clearHistory' | null
+  >(null);
 
   useEffect(() => {
     if (visible) {
       setActiveTab(initialTab);
       setRenamingTarget(null);
+      setConfirmDialog(null);
     }
   }, [visible, initialTab]);
 
@@ -107,28 +111,12 @@ export function SavedAndHistoryModal({
       : formatElapsedTime(summary.totalSeconds);
 
   const handleClearSavedPress = () => {
-    Alert.alert(
-      t.clearAllConfirmTitle,
-      t.clearAllConfirmMessage,
-      [
-        { text: t.cancel, style: 'cancel' },
-        { text: t.confirm, style: 'destructive', onPress: onClearSavedRoutes },
-      ],
-      { cancelable: true }
-    );
+    setConfirmDialog('clearSaved');
   };
 
   const handleClearHistoryPress = () => {
     if (!onClearActivityHistory) return;
-    Alert.alert(
-      t.clearHistory,
-      t.clearHistoryConfirm,
-      [
-        { text: t.cancel, style: 'cancel' },
-        { text: t.confirm, style: 'destructive', onPress: onClearActivityHistory },
-      ],
-      { cancelable: true }
-    );
+    setConfirmDialog('clearHistory');
   };
 
   return (
@@ -478,6 +466,44 @@ export function SavedAndHistoryModal({
             setRenamingTarget(null);
           }}
           onClose={() => setRenamingTarget(null)}
+        />
+
+        <AppDialog
+          inline
+          visible={confirmDialog !== null}
+          icon="trash-2"
+          tone="danger"
+          title={
+            confirmDialog === 'clearHistory'
+              ? t.clearHistory
+              : t.clearAllConfirmTitle
+          }
+          message={
+            confirmDialog === 'clearHistory'
+              ? t.clearHistoryConfirm
+              : t.clearAllConfirmMessage
+          }
+          actions={[
+            {
+              label: t.cancel,
+              variant: 'secondary',
+              onPress: () => setConfirmDialog(null),
+            },
+            {
+              label: t.confirm,
+              variant: 'destructive',
+              onPress: () => {
+                const action = confirmDialog;
+                setConfirmDialog(null);
+                if (action === 'clearHistory') {
+                  onClearActivityHistory?.();
+                } else if (action === 'clearSaved') {
+                  onClearSavedRoutes();
+                }
+              },
+            },
+          ]}
+          onRequestClose={() => setConfirmDialog(null)}
         />
       </View>
     </Modal>
