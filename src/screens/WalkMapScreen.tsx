@@ -216,9 +216,10 @@ async function checkHasInternet(): Promise<boolean> {
 export function WalkMapScreen() {
   const { t } = useI18n();
   const insets = useSafeAreaInsets();
-  const { width: windowWidth } = useWindowDimensions();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
 
   const [mapTheme, setMapTheme] = useState<MapTheme>('dark');
+  const [bottomOverlayHeight, setBottomOverlayHeight] = useState(220);
   const [dynamicIconsEnabled, setDynamicIconsEnabled] = useState(true);
   const [startPoint, setStartPoint] = useState<LatLng>(DEFAULT_LOCATION);
   const [distance, setDistance] = useState<number>(5);
@@ -1366,7 +1367,10 @@ export function WalkMapScreen() {
     ? styles.floatingSurfaceLight
     : styles.floatingSurfaceDark;
 
-  const topOffset = Math.max(insets.top, 12) + 8;
+  const topOffset = Math.max(insets.top, 12) + 14;
+  const maxThumbBottom = Math.max(0, windowHeight - topOffset - 168);
+  const thumbStackBottom = Math.min(bottomOverlayHeight + 12, maxThumbBottom);
+  const showThumbControls = !trackingActive && bottomOverlayHeight <= windowHeight * 0.62;
   const locateDisabled = loading || locationLoading || trackingActive;
   const searchDisabled = loading || trackingActive;
   const metroDisabled = loading || trackingActive;
@@ -1393,7 +1397,7 @@ export function WalkMapScreen() {
         logo={false}
         attribution={false}
         compass={true}
-        compassPosition={{ top: topOffset, right: 16 }}
+        compassPosition={{ top: topOffset + 54, right: 16 }}
       >
         <Camera
           ref={cameraRef}
@@ -1643,7 +1647,7 @@ export function WalkMapScreen() {
             styles.loadingOverlay,
             floatingSurfaceStyle,
             {
-              top: topOffset + 102,
+              top: topOffset + 54,
               maxWidth: Math.max(180, windowWidth - 112),
             },
           ]}
@@ -1660,62 +1664,9 @@ export function WalkMapScreen() {
 
       <TouchableOpacity
         style={[
-          styles.locateButton,
-          floatingSurfaceStyle,
-          { top: topOffset },
-          locateDisabled && styles.topButtonDisabled,
-        ]}
-        onPress={handleLocateMe}
-        disabled={locateDisabled}
-        activeOpacity={0.8}
-        accessibilityRole="button"
-        accessibilityLabel={locationLoading ? t.locatingGps : 'GPS'}
-        accessibilityState={{ disabled: locateDisabled, busy: locationLoading }}
-      >
-        <Feather name="navigation" size={19} color={floatingIconColor} />
-      </TouchableOpacity>
-
-      <TouchableOpacity
-        style={[
-          styles.themeButton,
-          floatingSurfaceStyle,
-          { top: topOffset },
-        ]}
-        onPress={handleToggleMapTheme}
-        activeOpacity={0.8}
-        accessibilityRole="button"
-        accessibilityLabel={themeToggleLabel}
-        accessibilityState={{ selected: mapTheme === 'dark' }}
-      >
-        <Feather
-          name={mapTheme === 'dark' ? 'sun' : 'moon'}
-          size={19}
-          color={floatingIconColor}
-        />
-      </TouchableOpacity>
-
-      <TouchableOpacity
-        style={[
-          styles.searchButton,
-          floatingSurfaceStyle,
-          { top: topOffset },
-          searchDisabled && styles.topButtonDisabled,
-        ]}
-        onPress={() => setSearchOpen(true)}
-        disabled={searchDisabled}
-        activeOpacity={0.8}
-        accessibilityRole="button"
-        accessibilityLabel={t.searchPlace}
-        accessibilityState={{ disabled: searchDisabled }}
-      >
-        <Feather name="search" size={19} color={floatingIconColor} />
-      </TouchableOpacity>
-
-      <TouchableOpacity
-        style={[
           styles.metroPill,
           floatingSurfaceStyle,
-          { top: topOffset + 54 },
+          { top: topOffset },
           metroDisabled && styles.topButtonDisabled,
         ]}
         onPress={() => setMetroModalOpen(true)}
@@ -1744,6 +1695,64 @@ export function WalkMapScreen() {
           <View style={[styles.metroStatusDot, { backgroundColor: m2DotColor }]} />
         </View>
       </TouchableOpacity>
+
+      <TouchableOpacity
+        style={[
+          styles.themeButton,
+          floatingSurfaceStyle,
+          { top: topOffset },
+        ]}
+        onPress={handleToggleMapTheme}
+        activeOpacity={0.8}
+        accessibilityRole="button"
+        accessibilityLabel={themeToggleLabel}
+        accessibilityState={{ selected: mapTheme === 'dark' }}
+      >
+        <Feather
+          name={mapTheme === 'dark' ? 'sun' : 'moon'}
+          size={19}
+          color={floatingIconColor}
+        />
+      </TouchableOpacity>
+
+      {showThumbControls && (
+        <View
+          style={[styles.thumbControlsStack, { bottom: thumbStackBottom }]}
+          pointerEvents="box-none"
+        >
+          <TouchableOpacity
+            style={[
+              styles.thumbActionButton,
+              floatingSurfaceStyle,
+              searchDisabled && styles.topButtonDisabled,
+            ]}
+            onPress={() => setSearchOpen(true)}
+            disabled={searchDisabled}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel={t.searchPlace}
+            accessibilityState={{ disabled: searchDisabled }}
+          >
+            <Feather name="search" size={20} color={floatingIconColor} />
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[
+              styles.thumbActionButton,
+              floatingSurfaceStyle,
+              locateDisabled && styles.topButtonDisabled,
+            ]}
+            onPress={handleLocateMe}
+            disabled={locateDisabled}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel={locationLoading ? t.locatingGps : 'GPS'}
+            accessibilityState={{ disabled: locateDisabled, busy: locationLoading }}
+          >
+            <Feather name="navigation" size={20} color={floatingIconColor} />
+          </TouchableOpacity>
+        </View>
+      )}
 
       {trackingActive ? (
         <TrackingHud
@@ -1807,6 +1816,7 @@ export function WalkMapScreen() {
           onClearActivityHistory={handleClearActivityHistory}
           dynamicIconsEnabled={dynamicIconsEnabled}
           onDynamicIconsChange={handleDynamicIconsChange}
+          onHeightChange={setBottomOverlayHeight}
         />
       )}
 
@@ -1893,30 +1903,25 @@ const styles = StyleSheet.create({
     fontWeight: '500',
     flexShrink: 1,
   },
-  locateButton: {
-    position: 'absolute',
-    left: 16,
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   themeButton: {
     position: 'absolute',
-    left: 68,
+    right: 16,
     width: 44,
     height: 44,
     borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  searchButton: {
+  thumbControlsStack: {
     position: 'absolute',
-    left: 120,
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    right: 16,
+    gap: 10,
+    alignItems: 'center',
+  },
+  thumbActionButton: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
     alignItems: 'center',
     justifyContent: 'center',
   },

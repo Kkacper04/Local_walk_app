@@ -89,7 +89,10 @@ export function SavedAndHistoryModal({
     initialName: string;
   } | null>(null);
   const [confirmDialog, setConfirmDialog] = useState<
-    'clearSaved' | 'clearHistory' | null
+    | { type: 'clearSaved' }
+    | { type: 'clearHistory' }
+    | { type: 'deleteSingle'; id: string; name: string }
+    | null
   >(null);
 
   useEffect(() => {
@@ -111,12 +114,12 @@ export function SavedAndHistoryModal({
       : formatElapsedTime(summary.totalSeconds);
 
   const handleClearSavedPress = () => {
-    setConfirmDialog('clearSaved');
+    setConfirmDialog({ type: 'clearSaved' });
   };
 
   const handleClearHistoryPress = () => {
     if (!onClearActivityHistory) return;
-    setConfirmDialog('clearHistory');
+    setConfirmDialog({ type: 'clearHistory' });
   };
 
   return (
@@ -301,35 +304,43 @@ export function SavedAndHistoryModal({
                         </View>
                       </TouchableOpacity>
 
-                      {onRenameSavedRoute && (
+                      <View style={styles.rowActions}>
+                        {onRenameSavedRoute && (
+                          <TouchableOpacity
+                            style={styles.rowActionBtn}
+                            onPress={() =>
+                              setRenamingTarget({ id: route.id, initialName: displayName })
+                            }
+                            disabled={disabled}
+                            activeOpacity={0.65}
+                            hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
+                            accessibilityRole="button"
+                            accessibilityLabel={`${t.renameRoute}: ${displayName}`}
+                            accessibilityState={{ disabled }}
+                          >
+                            <Feather name="edit-2" size={15} color={COLORS.textMuted} />
+                          </TouchableOpacity>
+                        )}
+
                         <TouchableOpacity
                           style={styles.rowActionBtn}
                           onPress={() =>
-                            setRenamingTarget({ id: route.id, initialName: displayName })
+                            setConfirmDialog({
+                              type: 'deleteSingle',
+                              id: route.id,
+                              name: displayName,
+                            })
                           }
                           disabled={disabled}
                           activeOpacity={0.65}
-                          hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                          hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
                           accessibilityRole="button"
-                          accessibilityLabel={`${t.renameRoute}: ${displayName}`}
+                          accessibilityLabel={`${t.removeSavedRoute} ${displayName}`}
                           accessibilityState={{ disabled }}
                         >
-                          <Feather name="edit-2" size={15} color={COLORS.textMuted} />
+                          <Feather name="trash-2" size={15} color={COLORS.textMuted} />
                         </TouchableOpacity>
-                      )}
-
-                      <TouchableOpacity
-                        style={styles.rowActionBtn}
-                        onPress={() => onRemoveSavedRoute(route.id)}
-                        disabled={disabled}
-                        activeOpacity={0.65}
-                        hitSlop={{ top: 6, bottom: 6, left: 4, right: 6 }}
-                        accessibilityRole="button"
-                        accessibilityLabel={`${t.removeSavedRoute} ${displayName}`}
-                        accessibilityState={{ disabled }}
-                      >
-                        <Feather name="trash-2" size={15} color={COLORS.textMuted} />
-                      </TouchableOpacity>
+                      </View>
                     </View>
                   );
                 }}
@@ -474,14 +485,18 @@ export function SavedAndHistoryModal({
           icon="trash-2"
           tone="danger"
           title={
-            confirmDialog === 'clearHistory'
+            confirmDialog?.type === 'clearHistory'
               ? t.clearHistory
-              : t.clearAllConfirmTitle
+              : confirmDialog?.type === 'deleteSingle'
+                ? t.removeSavedRoute
+                : t.clearAllConfirmTitle
           }
           message={
-            confirmDialog === 'clearHistory'
+            confirmDialog?.type === 'clearHistory'
               ? t.clearHistoryConfirm
-              : t.clearAllConfirmMessage
+              : confirmDialog?.type === 'deleteSingle'
+                ? confirmDialog.name
+                : t.clearAllConfirmMessage
           }
           actions={[
             {
@@ -495,10 +510,12 @@ export function SavedAndHistoryModal({
               onPress: () => {
                 const action = confirmDialog;
                 setConfirmDialog(null);
-                if (action === 'clearHistory') {
+                if (action?.type === 'clearHistory') {
                   onClearActivityHistory?.();
-                } else if (action === 'clearSaved') {
+                } else if (action?.type === 'clearSaved') {
                   onClearSavedRoutes();
+                } else if (action?.type === 'deleteSingle') {
+                  onRemoveSavedRoute(action.id);
                 }
               },
             },
@@ -697,9 +714,16 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
     marginTop: 2,
   },
+  rowActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginLeft: SPACING.xs,
+  },
   rowActionBtn: {
-    minWidth: 40,
-    minHeight: 44,
+    width: 44,
+    height: 44,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
   },

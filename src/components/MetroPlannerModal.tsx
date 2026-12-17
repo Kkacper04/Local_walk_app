@@ -474,6 +474,7 @@ export function MetroPlannerModal({
                         ]}
                         onPress={() => handleSelectStation(station)}
                         activeOpacity={0.75}
+                        hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
                         accessibilityRole="button"
                         accessibilityLabel={station.name}
                         accessibilityState={{ selected: isSelected }}
@@ -622,6 +623,7 @@ export function MetroPlannerModal({
                         style={[styles.quickChip, isSelected && styles.quickChipActive]}
                         onPress={() => setWalkDistanceKm(km)}
                         activeOpacity={0.7}
+                        hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
                         accessibilityRole="button"
                         accessibilityLabel={`${km} km`}
                         accessibilityState={{ selected: isSelected }}
@@ -1023,8 +1025,8 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
   },
   stationPill: {
-    minHeight: 36,
-    paddingHorizontal: 12,
+    minHeight: 40,
+    paddingHorizontal: 14,
     borderRadius: RADIUS.pill,
     backgroundColor: COLORS.bgSegmentTrack,
     borderWidth: 1,
@@ -1125,7 +1127,7 @@ const styles = StyleSheet.create({
   },
   quickChip: {
     flex: 1,
-    minHeight: 34,
+    minHeight: 40,
     borderRadius: RADIUS.pill,
     backgroundColor: COLORS.bgSegmentTrack,
     borderWidth: 1,

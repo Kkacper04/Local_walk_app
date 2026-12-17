@@ -162,7 +162,7 @@ export function TrackingHud({
           <View style={styles.cueIconBadge}>
             <Feather name={cueDisplay.icon} size={15} color={COLORS.accentLight} />
           </View>
-          <Text style={styles.cueText} numberOfLines={1}>
+          <Text style={styles.cueText} numberOfLines={2}>
             {cueDisplay.text}
           </Text>
           <Text style={styles.cueDistance} numberOfLines={1}>
@@ -328,9 +328,9 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   followBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     backgroundColor: COLORS.bgSegmentTrack,
     borderWidth: 1,
     borderColor: COLORS.border,
@@ -385,13 +385,19 @@ const styles = StyleSheet.create({
     flex: 1,
     color: COLORS.textPrimary,
     fontSize: 13,
+    lineHeight: 18,
     ...FONTS.semibold,
   },
   cueDistance: {
-    color: COLORS.accentLight,
-    fontSize: 13,
+    color: COLORS.textPrimary,
+    fontSize: 15,
     ...FONTS.bold,
     fontVariant: ['tabular-nums'],
+    backgroundColor: COLORS.accentSoft,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: RADIUS.sm,
+    overflow: 'hidden',
   },
   progressTrack: {
     height: 5,

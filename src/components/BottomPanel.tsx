@@ -70,6 +70,7 @@ export interface BottomPanelProps {
   onClearActivityHistory?: () => void;
   dynamicIconsEnabled?: boolean;
   onDynamicIconsChange?: (enabled: boolean) => void;
+  onHeightChange?: (height: number) => void;
 }
 
 export function BottomPanel({
@@ -111,6 +112,7 @@ export function BottomPanel({
   onClearActivityHistory,
   dynamicIconsEnabled = true,
   onDynamicIconsChange,
+  onHeightChange,
 }: BottomPanelProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [savedModalOpen, setSavedModalOpen] = useState(false);
@@ -127,16 +129,18 @@ export function BottomPanel({
     ? savedRoutes.find((r) => r.id === selectedSavedId) ?? null
     : null;
 
-  const prefSubtitle =
-    routePreference === 'riverside'
-      ? t.routeStyleRiversideSub
-      : routePreference === 'green'
-        ? t.routeStyleGreenSub
-        : t.routeStyleStandardSub;
+  const handleGeneratePress = () => {
+    setMenuOpen(false);
+    onGenerate();
+  };
 
   return (
     <>
       <View
+        onLayout={(e) => {
+          const h = Math.round(e.nativeEvent.layout.height);
+          if (h > 0) onHeightChange?.(h);
+        }}
         style={[
           styles.sheet,
           {
@@ -235,157 +239,6 @@ export function BottomPanel({
                 onSelect={onDirectionChange}
                 disabled={paramsDisabled}
               />
-
-              <View style={styles.hairline} />
-
-              <View style={[styles.sectionBlock, paramsDisabled && styles.disabledBlock]}>
-                <Text style={styles.sectionLabel}>{t.activity}</Text>
-                <View style={styles.segmentTrack}>
-                  <TouchableOpacity
-                    style={[styles.segmentBtn, activity === 'foot' && styles.segmentBtnActive]}
-                    onPress={() => onActivityChange('foot')}
-                    disabled={paramsDisabled}
-                    activeOpacity={0.7}
-                    accessibilityRole="button"
-                    accessibilityLabel={`${t.activity}: ${t.walk}`}
-                    accessibilityState={{ selected: activity === 'foot', disabled: paramsDisabled }}
-                  >
-                    <Ionicons
-                      name="walk"
-                      size={15}
-                      color={activity === 'foot' ? COLORS.accentLight : COLORS.textMuted}
-                    />
-                    <Text style={[styles.segmentText, activity === 'foot' && styles.segmentTextActive]}>
-                      {t.walk}
-                    </Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={[styles.segmentBtn, activity === 'bicycle' && styles.segmentBtnActive]}
-                    onPress={() => onActivityChange('bicycle')}
-                    disabled={paramsDisabled}
-                    activeOpacity={0.7}
-                    accessibilityRole="button"
-                    accessibilityLabel={`${t.activity}: ${t.bicycle}`}
-                    accessibilityState={{ selected: activity === 'bicycle', disabled: paramsDisabled }}
-                  >
-                    <Ionicons
-                      name="bicycle"
-                      size={15}
-                      color={activity === 'bicycle' ? COLORS.accentLight : COLORS.textMuted}
-                    />
-                    <Text style={[styles.segmentText, activity === 'bicycle' && styles.segmentTextActive]}>
-                      {t.bicycle}
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-
-              <View style={styles.hairline} />
-
-              <View style={[styles.sectionBlock, paramsDisabled && styles.disabledBlock]}>
-                <Text style={styles.sectionLabel}>{t.routeStyleLabel}</Text>
-                <View style={styles.segmentTrack}>
-                  <TouchableOpacity
-                    style={[
-                      styles.segmentBtn,
-                      routePreference === 'standard' && styles.segmentBtnActive,
-                    ]}
-                    onPress={() => onRoutePreferenceChange('standard')}
-                    disabled={paramsDisabled}
-                    activeOpacity={0.7}
-                    accessibilityRole="button"
-                    accessibilityLabel={`${t.routeStyleLabel}: ${t.routeStyleStandard}`}
-                    accessibilityState={{
-                      selected: routePreference === 'standard',
-                      disabled: paramsDisabled,
-                    }}
-                  >
-                    <Feather
-                      name="compass"
-                      size={14}
-                      color={routePreference === 'standard' ? COLORS.textPrimary : COLORS.textMuted}
-                    />
-                    <Text
-                      style={[
-                        styles.segmentText,
-                        routePreference === 'standard' && styles.segmentTextActive,
-                      ]}
-                      numberOfLines={1}
-                      adjustsFontSizeToFit
-                      minimumFontScale={0.8}
-                    >
-                      {t.routeStyleStandard}
-                    </Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={[
-                      styles.segmentBtn,
-                      routePreference === 'green' && styles.segmentBtnActive,
-                    ]}
-                    onPress={() => onRoutePreferenceChange('green')}
-                    disabled={paramsDisabled}
-                    activeOpacity={0.7}
-                    accessibilityRole="button"
-                    accessibilityLabel={`${t.routeStyleLabel}: ${t.routeStyleGreen}`}
-                    accessibilityState={{
-                      selected: routePreference === 'green',
-                      disabled: paramsDisabled,
-                    }}
-                  >
-                    <Ionicons
-                      name="leaf"
-                      size={14}
-                      color={routePreference === 'green' ? COLORS.accentLight : COLORS.textMuted}
-                    />
-                    <Text
-                      style={[
-                        styles.segmentText,
-                        routePreference === 'green' && styles.segmentTextActive,
-                      ]}
-                      numberOfLines={1}
-                      adjustsFontSizeToFit
-                      minimumFontScale={0.8}
-                    >
-                      {t.routeStyleGreen}
-                    </Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={[
-                      styles.segmentBtn,
-                      routePreference === 'riverside' && styles.segmentBtnActive,
-                    ]}
-                    onPress={() => onRoutePreferenceChange('riverside')}
-                    disabled={paramsDisabled}
-                    activeOpacity={0.7}
-                    accessibilityRole="button"
-                    accessibilityLabel={`${t.routeStyleLabel}: ${t.routeStyleRiverside}`}
-                    accessibilityState={{
-                      selected: routePreference === 'riverside',
-                      disabled: paramsDisabled,
-                    }}
-                  >
-                    <MaterialCommunityIcons
-                      name="waves"
-                      size={15}
-                      color={routePreference === 'riverside' ? COLORS.water : COLORS.textMuted}
-                    />
-                    <Text
-                      style={[
-                        styles.segmentText,
-                        routePreference === 'riverside' && styles.segmentTextActive,
-                      ]}
-                      numberOfLines={1}
-                      adjustsFontSizeToFit
-                      minimumFontScale={0.8}
-                    >
-                      {t.routeStyleRiverside}
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-                <Text style={styles.prefSubtitle} numberOfLines={2}>
-                  {prefSubtitle}
-                </Text>
-              </View>
 
               <View style={styles.hairline} />
 
@@ -513,46 +366,200 @@ export function BottomPanel({
             </View>
           )}
 
-          <View style={[styles.sliderSection, paramsDisabled && styles.disabledBlock]}>
-            <Slider
-              style={styles.slider}
-              minimumValue={1}
-              maximumValue={50}
-              step={0.5}
-              value={distance}
-              onValueChange={onDistanceChange}
-              disabled={paramsDisabled}
-              minimumTrackTintColor={COLORS.accent}
-              maximumTrackTintColor="rgba(255, 255, 255, 0.14)"
-              thumbTintColor={COLORS.textPrimary}
-              accessibilityLabel={t.distance}
-              accessibilityValue={{ min: 1, max: 50, now: distance, text: `${distance.toFixed(1)} km` }}
-            />
-
-            {!hasActiveRoute && !loading && (
-              <View style={styles.quickChipsRow}>
-                {QUICK_DISTANCES.map((km) => {
-                  const isSelected = Math.abs(distance - km) < 0.01;
-                  return (
-                    <TouchableOpacity
-                      key={km}
-                      style={[styles.quickChip, isSelected && styles.quickChipActive]}
-                      onPress={() => onDistanceChange(km)}
-                      activeOpacity={0.7}
-                      hitSlop={{ top: 5, bottom: 5, left: 2, right: 2 }}
-                      accessibilityRole="button"
-                      accessibilityLabel={`${t.distance}: ${km} km`}
-                      accessibilityState={{ selected: isSelected }}
-                    >
-                      <Text style={[styles.quickChipText, isSelected && styles.quickChipTextActive]}>
-                        {km} km
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
+          {!hasActiveRoute && (
+            <View style={[styles.quickControlsRow, paramsDisabled && styles.disabledBlock]}>
+              <View style={styles.activityQuickTrack}>
+                <TouchableOpacity
+                  style={[
+                    styles.activityQuickBtn,
+                    activity === 'foot' && styles.segmentBtnActive,
+                  ]}
+                  onPress={() => onActivityChange('foot')}
+                  disabled={paramsDisabled}
+                  activeOpacity={0.7}
+                  hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${t.activity}: ${t.walk}`}
+                  accessibilityState={{ selected: activity === 'foot', disabled: paramsDisabled }}
+                >
+                  <Ionicons
+                    name="walk"
+                    size={16}
+                    color={activity === 'foot' ? COLORS.accentLight : COLORS.textMuted}
+                  />
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[
+                    styles.activityQuickBtn,
+                    activity === 'bicycle' && styles.segmentBtnActive,
+                  ]}
+                  onPress={() => onActivityChange('bicycle')}
+                  disabled={paramsDisabled}
+                  activeOpacity={0.7}
+                  hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${t.activity}: ${t.bicycle}`}
+                  accessibilityState={{
+                    selected: activity === 'bicycle',
+                    disabled: paramsDisabled,
+                  }}
+                >
+                  <Ionicons
+                    name="bicycle"
+                    size={16}
+                    color={activity === 'bicycle' ? COLORS.accentLight : COLORS.textMuted}
+                  />
+                </TouchableOpacity>
               </View>
-            )}
-          </View>
+
+              <View style={styles.styleQuickTrack}>
+                <TouchableOpacity
+                  style={[
+                    styles.styleQuickBtn,
+                    routePreference === 'standard' && styles.segmentBtnActive,
+                  ]}
+                  onPress={() => onRoutePreferenceChange('standard')}
+                  disabled={paramsDisabled}
+                  activeOpacity={0.7}
+                  hitSlop={{ top: 4, bottom: 4, left: 1, right: 1 }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${t.routeStyleLabel}: ${t.routeStyleStandard}`}
+                  accessibilityState={{
+                    selected: routePreference === 'standard',
+                    disabled: paramsDisabled,
+                  }}
+                >
+                  <Feather
+                    name="compass"
+                    size={13}
+                    color={routePreference === 'standard' ? COLORS.textPrimary : COLORS.textMuted}
+                  />
+                  <Text
+                    style={[
+                      styles.styleQuickText,
+                      routePreference === 'standard' && styles.segmentTextActive,
+                    ]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.75}
+                  >
+                    {t.routeStyleStandard}
+                  </Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[
+                    styles.styleQuickBtn,
+                    routePreference === 'green' && styles.segmentBtnActive,
+                  ]}
+                  onPress={() => onRoutePreferenceChange('green')}
+                  disabled={paramsDisabled}
+                  activeOpacity={0.7}
+                  hitSlop={{ top: 4, bottom: 4, left: 1, right: 1 }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${t.routeStyleLabel}: ${t.routeStyleGreen}`}
+                  accessibilityState={{
+                    selected: routePreference === 'green',
+                    disabled: paramsDisabled,
+                  }}
+                >
+                  <Ionicons
+                    name="leaf"
+                    size={13}
+                    color={routePreference === 'green' ? COLORS.accentLight : COLORS.textMuted}
+                  />
+                  <Text
+                    style={[
+                      styles.styleQuickText,
+                      routePreference === 'green' && styles.segmentTextActive,
+                    ]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.75}
+                  >
+                    {t.routeStyleGreen}
+                  </Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[
+                    styles.styleQuickBtn,
+                    routePreference === 'riverside' && styles.segmentBtnActive,
+                  ]}
+                  onPress={() => onRoutePreferenceChange('riverside')}
+                  disabled={paramsDisabled}
+                  activeOpacity={0.7}
+                  hitSlop={{ top: 4, bottom: 4, left: 1, right: 1 }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${t.routeStyleLabel}: ${t.routeStyleRiverside}`}
+                  accessibilityState={{
+                    selected: routePreference === 'riverside',
+                    disabled: paramsDisabled,
+                  }}
+                >
+                  <MaterialCommunityIcons
+                    name="waves"
+                    size={14}
+                    color={routePreference === 'riverside' ? COLORS.water : COLORS.textMuted}
+                  />
+                  <Text
+                    style={[
+                      styles.styleQuickText,
+                      routePreference === 'riverside' && styles.segmentTextActive,
+                    ]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.75}
+                  >
+                    {t.routeStyleRiverside}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
+
+          {!hasActiveRoute && (
+            <View style={[styles.sliderSection, paramsDisabled && styles.disabledBlock]}>
+              <Slider
+                style={styles.slider}
+                minimumValue={1}
+                maximumValue={50}
+                step={0.5}
+                value={distance}
+                onValueChange={onDistanceChange}
+                disabled={paramsDisabled}
+                minimumTrackTintColor={COLORS.accent}
+                maximumTrackTintColor="rgba(255, 255, 255, 0.14)"
+                thumbTintColor={COLORS.textPrimary}
+                accessibilityLabel={t.distance}
+                accessibilityValue={{ min: 1, max: 50, now: distance, text: `${distance.toFixed(1)} km` }}
+              />
+
+              {!loading && (
+                <View style={styles.quickChipsRow}>
+                  {QUICK_DISTANCES.map((km) => {
+                    const isSelected = Math.abs(distance - km) < 0.01;
+                    return (
+                      <TouchableOpacity
+                        key={km}
+                        style={[styles.quickChip, isSelected && styles.quickChipActive]}
+                        onPress={() => onDistanceChange(km)}
+                        activeOpacity={0.7}
+                        hitSlop={{ top: 5, bottom: 5, left: 2, right: 2 }}
+                        accessibilityRole="button"
+                        accessibilityLabel={`${t.distance}: ${km} km`}
+                        accessibilityState={{ selected: isSelected }}
+                      >
+                        <Text style={[styles.quickChipText, isSelected && styles.quickChipTextActive]}>
+                          {km} km
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              )}
+            </View>
+          )}
 
           {hasActiveRoute && routeDistance !== null && routeDuration !== null ? (
             <View>
@@ -572,92 +579,91 @@ export function BottomPanel({
                   </Text>
                 </View>
               ) : (
-                (onTryAnother || onReverseRoute || onShareRoute) && (
-                  <View style={styles.secondaryActions}>
-                    {onTryAnother && (
-                      <TouchableOpacity
-                        style={styles.secondaryActionBtn}
-                        onPress={onTryAnother}
-                        activeOpacity={0.75}
-                        hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
-                        accessibilityRole="button"
-                        accessibilityLabel={t.tryAnother}
+                <View style={styles.secondaryActions}>
+                  {onTryAnother && (
+                    <TouchableOpacity
+                      style={styles.secondaryActionBtn}
+                      onPress={onTryAnother}
+                      activeOpacity={0.75}
+                      hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
+                      accessibilityRole="button"
+                      accessibilityLabel={t.tryAnother}
+                    >
+                      <Feather name="refresh-cw" size={13} color={COLORS.textSecondary} />
+                      <Text
+                        style={styles.secondaryActionText}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.75}
                       >
-                        <Feather name="refresh-cw" size={14} color={COLORS.textSecondary} />
-                        <Text
-                          style={styles.secondaryActionText}
-                          numberOfLines={1}
-                          adjustsFontSizeToFit
-                          minimumFontScale={0.8}
-                        >
-                          {t.tryAnother}
-                        </Text>
-                      </TouchableOpacity>
-                    )}
-                    {onReverseRoute && (
-                      <TouchableOpacity
-                        style={styles.secondaryActionBtn}
-                        onPress={onReverseRoute}
-                        activeOpacity={0.75}
-                        hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
-                        accessibilityRole="button"
-                        accessibilityLabel={t.reverseLoop}
+                        {t.tryAnother}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                  {onReverseRoute && (
+                    <TouchableOpacity
+                      style={styles.secondaryActionBtn}
+                      onPress={onReverseRoute}
+                      activeOpacity={0.75}
+                      hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
+                      accessibilityRole="button"
+                      accessibilityLabel={t.reverseLoop}
+                    >
+                      <Feather name="repeat" size={13} color={COLORS.textSecondary} />
+                      <Text
+                        style={styles.secondaryActionText}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.75}
                       >
-                        <Feather name="repeat" size={14} color={COLORS.textSecondary} />
-                        <Text
-                          style={styles.secondaryActionText}
-                          numberOfLines={1}
-                          adjustsFontSizeToFit
-                          minimumFontScale={0.8}
-                        >
-                          {t.reverseLoop}
-                        </Text>
-                      </TouchableOpacity>
-                    )}
-                    {onShareRoute && (
-                      <TouchableOpacity
-                        style={styles.secondaryActionBtn}
-                        onPress={onShareRoute}
-                        activeOpacity={0.75}
-                        hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
-                        accessibilityRole="button"
-                        accessibilityLabel={t.shareRoute}
+                        {t.reverseLoop}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                  {onShareRoute && (
+                    <TouchableOpacity
+                      style={styles.secondaryActionBtn}
+                      onPress={onShareRoute}
+                      activeOpacity={0.75}
+                      hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
+                      accessibilityRole="button"
+                      accessibilityLabel={t.shareRoute}
+                    >
+                      <Feather name="share-2" size={13} color={COLORS.textSecondary} />
+                      <Text
+                        style={styles.secondaryActionText}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.75}
                       >
-                        <Feather name="share-2" size={14} color={COLORS.textSecondary} />
-                        <Text
-                          style={styles.secondaryActionText}
-                          numberOfLines={1}
-                          adjustsFontSizeToFit
-                          minimumFontScale={0.8}
-                        >
-                          {t.shareRouteShort}
-                        </Text>
-                      </TouchableOpacity>
-                    )}
-                  </View>
-                )
+                        {t.shareRouteShort}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                  {onStartRoute && (
+                    <TouchableOpacity
+                      style={[styles.secondaryActionBtn, styles.secondaryActionBtnDanger]}
+                      onPress={onRejectRoute}
+                      activeOpacity={0.75}
+                      hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
+                      accessibilityRole="button"
+                      accessibilityLabel={t.reject}
+                    >
+                      <Feather name="x" size={14} color={COLORS.error} />
+                      <Text
+                        style={styles.secondaryActionDangerText}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.75}
+                      >
+                        {t.reject}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
               )}
               {onStartRoute ? (
                 <View style={styles.routeActions}>
-                  <TouchableOpacity
-                    style={[styles.rejectBtnCompact, loading && styles.ctaDisabled]}
-                    onPress={onRejectRoute}
-                    disabled={loading}
-                    activeOpacity={0.75}
-                    accessibilityRole="button"
-                    accessibilityLabel={t.reject}
-                    accessibilityState={{ disabled: loading }}
-                  >
-                    <Feather name="x" size={15} color={COLORS.textPrimary} />
-                    <Text
-                      style={styles.rejectBtnText}
-                      numberOfLines={1}
-                      adjustsFontSizeToFit
-                      minimumFontScale={0.8}
-                    >
-                      {t.reject}
-                    </Text>
-                  </TouchableOpacity>
                   <TouchableOpacity
                     style={[styles.saveOutlineBtn, loading && styles.ctaDisabled]}
                     onPress={onAcceptRoute}
@@ -667,12 +673,12 @@ export function BottomPanel({
                     accessibilityLabel={t.accept}
                     accessibilityState={{ disabled: loading }}
                   >
-                    <Feather name="bookmark" size={15} color={COLORS.accentLight} />
+                    <Feather name="bookmark" size={16} color={COLORS.accentLight} />
                     <Text
                       style={styles.saveOutlineBtnText}
                       numberOfLines={1}
                       adjustsFontSizeToFit
-                      minimumFontScale={0.8}
+                      minimumFontScale={0.85}
                     >
                       {t.saveName}
                     </Text>
@@ -686,12 +692,12 @@ export function BottomPanel({
                     accessibilityLabel={t.startRoute}
                     accessibilityState={{ disabled: loading }}
                   >
-                    <Feather name="play" size={15} color="#FFFFFF" />
+                    <Feather name="play" size={16} color="#FFFFFF" />
                     <Text
                       style={styles.acceptBtnText}
                       numberOfLines={1}
                       adjustsFontSizeToFit
-                      minimumFontScale={0.8}
+                      minimumFontScale={0.85}
                     >
                       {t.startRoute}
                     </Text>
@@ -760,7 +766,7 @@ export function BottomPanel({
                 <>
                   <TouchableOpacity
                     style={[styles.generateBtn, loading && styles.generateBtnDisabled]}
-                    onPress={onGenerate}
+                    onPress={handleGeneratePress}
                     disabled={loading}
                     activeOpacity={0.85}
                     accessibilityRole="button"
@@ -1015,11 +1021,56 @@ const styles = StyleSheet.create({
     ...FONTS.semibold,
   },
 
-  prefSubtitle: {
-    color: COLORS.textMuted,
+  quickControlsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+    marginTop: 4,
+    marginBottom: 2,
+  },
+  activityQuickTrack: {
+    flexDirection: 'row',
+    backgroundColor: COLORS.bgSegmentTrack,
+    borderRadius: RADIUS.md,
+    padding: 3,
+    gap: 2,
+    height: 40,
+  },
+  activityQuickBtn: {
+    width: 36,
+    height: 34,
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: 'transparent',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  styleQuickTrack: {
+    flex: 1,
+    flexDirection: 'row',
+    backgroundColor: COLORS.bgSegmentTrack,
+    borderRadius: RADIUS.md,
+    padding: 3,
+    gap: 2,
+    height: 40,
+  },
+  styleQuickBtn: {
+    flex: 1,
+    height: 34,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    paddingHorizontal: 4,
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: 'transparent',
+  },
+  styleQuickText: {
+    color: COLORS.textSecondary,
     fontSize: 12,
-    ...FONTS.regular,
-    marginTop: 6,
+    ...FONTS.medium,
+    flexShrink: 1,
   },
   dynamicToggleRow: {
     flexDirection: 'row',
@@ -1198,7 +1249,7 @@ const styles = StyleSheet.create({
   },
   secondaryActions: {
     flexDirection: 'row',
-    gap: SPACING.sm,
+    gap: 6,
     marginBottom: SPACING.sm,
   },
   secondaryActionBtn: {
@@ -1207,17 +1258,28 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
-    paddingHorizontal: SPACING.sm,
+    gap: 4,
+    paddingHorizontal: 6,
     borderRadius: RADIUS.pill,
     backgroundColor: COLORS.bgSegmentTrack,
     borderWidth: 1,
     borderColor: COLORS.border,
   },
+  secondaryActionBtnDanger: {
+    backgroundColor: COLORS.errorBg,
+    borderColor: 'rgba(229, 83, 75, 0.25)',
+  },
   secondaryActionText: {
     color: COLORS.textSecondary,
-    fontSize: 13,
+    fontSize: 12,
     ...FONTS.medium,
+    flexShrink: 1,
+  },
+  secondaryActionDangerText: {
+    color: COLORS.error,
+    fontSize: 12,
+    ...FONTS.medium,
+    flexShrink: 1,
   },
 
   routeActions: {
@@ -1236,27 +1298,14 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: COLORS.borderStrong,
   },
-  rejectBtnCompact: {
-    flex: 0.9,
-    height: 52,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
-    paddingHorizontal: SPACING.xs,
-    borderRadius: RADIUS.lg,
-    backgroundColor: COLORS.bgSegmentTrack,
-    borderWidth: 1,
-    borderColor: COLORS.borderStrong,
-  },
   saveOutlineBtn: {
-    flex: 0.95,
+    flex: 1,
     height: 52,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 5,
-    paddingHorizontal: SPACING.xs,
+    gap: 6,
+    paddingHorizontal: SPACING.sm,
     borderRadius: RADIUS.lg,
     backgroundColor: COLORS.accentSoft,
     borderWidth: 1,
@@ -1264,17 +1313,17 @@ const styles = StyleSheet.create({
   },
   saveOutlineBtnText: {
     color: COLORS.accentLight,
-    fontSize: 14,
+    fontSize: 15,
     ...FONTS.semibold,
   },
   startRouteBtn: {
-    flex: 1.25,
+    flex: 1.4,
     height: 52,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    paddingHorizontal: SPACING.xs,
+    paddingHorizontal: SPACING.sm,
     borderRadius: RADIUS.lg,
     backgroundColor: COLORS.accent,
   },
