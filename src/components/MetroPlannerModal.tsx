@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   Modal,
   View,
@@ -13,7 +13,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Slider from '@react-native-community/slider';
 import { Feather, Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { COLORS, SPACING, RADIUS, FONTS } from '../theme';
-import { useI18n } from '../i18n';
+import { useI18n, formatMetroStops } from '../i18n';
 import type { LatLng, RoutePreference } from '../utils/geo';
 import {
   MetroLineId,
@@ -90,8 +90,17 @@ export function MetroPlannerModal({
   onPlanTrip,
   onClose,
 }: MetroPlannerModalProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const insets = useSafeAreaInsets();
+  const stationsScrollRef = useRef<ScrollView>(null);
+  const stationChipXRef = useRef<Record<string, number>>({});
+
+  const scrollToStation = useCallback((stationId: string, animated = true) => {
+    const x = stationChipXRef.current[stationId];
+    if (typeof x === 'number') {
+      stationsScrollRef.current?.scrollTo({ x: Math.max(0, x - 24), animated });
+    }
+  }, []);
 
   const [activeTab, setActiveTab] = useState<'plan' | 'alerts'>(initialTab);
   const [selectedLine, setSelectedLine] = useState<MetroLineId>('M1');
@@ -124,6 +133,14 @@ export function MetroPlannerModal({
   }, [visible, initialTab, startPoint, defaultWalkDistanceKm, defaultRoutePreference]);
 
   const lineMeta = useMemo(() => getMetroLine(selectedLine), [selectedLine]);
+
+  useEffect(() => {
+    if (!visible || activeTab !== 'plan') return;
+    const timer = setTimeout(() => {
+      scrollToStation(selectedStationId, true);
+    }, 60);
+    return () => clearTimeout(timer);
+  }, [visible, activeTab, selectedLine, selectedStationId, scrollToStation]);
   const nearestOnLine = useMemo(
     () => findNearestMetroStation(startPoint, selectedLine),
     [startPoint, selectedLine]
@@ -295,11 +312,15 @@ export function MetroPlannerModal({
         style={[
           styles.container,
           {
-            paddingTop: Math.max(insets.top, 14),
+            paddingTop: Math.max(insets.top, 10),
             paddingBottom: Math.max(insets.bottom, 16),
           },
         ]}
       >
+        <View style={styles.grabberRow}>
+          <View style={styles.grabber} />
+        </View>
+
         <View style={styles.header}>
           <Text style={styles.title}>{t.metroTitle}</Text>
           <TouchableOpacity
@@ -450,12 +471,26 @@ export function MetroPlannerModal({
               <View style={styles.section}>
                 <View style={styles.sectionHeaderRow}>
                   <Text style={styles.sectionLabel}>{t.metroStartStation}</Text>
-                  <Text style={styles.nearestMeta} numberOfLines={1}>
-                    {t.metroNearest}: {nearestOnLine.station.name} ({nearestOnLine.distanceKm.toFixed(1)} km)
-                  </Text>
+                  <TouchableOpacity
+                    style={styles.nearestPillBtn}
+                    onPress={() => {
+                      handleSelectStation(nearestOnLine.station);
+                      scrollToStation(nearestOnLine.station.id, true);
+                    }}
+                    activeOpacity={0.75}
+                    hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${t.metroNearest}: ${nearestOnLine.station.name}`}
+                  >
+                    <Feather name="crosshair" size={11} color={COLORS.accentLight} />
+                    <Text style={styles.nearestMeta} numberOfLines={1}>
+                      {t.metroNearest}: {nearestOnLine.station.name} ({nearestOnLine.distanceKm.toFixed(1)} km)
+                    </Text>
+                  </TouchableOpacity>
                 </View>
 
                 <ScrollView
+                  ref={stationsScrollRef}
                   horizontal
                   showsHorizontalScrollIndicator={false}
                   contentContainerStyle={styles.stationsRow}
@@ -465,6 +500,16 @@ export function MetroPlannerModal({
                     return (
                       <TouchableOpacity
                         key={station.id}
+                        onLayout={(e) => {
+                          const x = e.nativeEvent.layout.x;
+                          stationChipXRef.current[station.id] = x;
+                          if (station.id === selectedStationId && visible) {
+                            stationsScrollRef.current?.scrollTo({
+                              x: Math.max(0, x - 24),
+                              animated: false,
+                            });
+                          }
+                        }}
                         style={[
                           styles.stationPill,
                           isSelected && {
@@ -500,7 +545,7 @@ export function MetroPlannerModal({
                   <Text style={styles.sectionLabel}>{t.metroRideLength}</Text>
                   {ride && (
                     <Text style={styles.rideSummaryText}>
-                      {ride.stops} {t.metroStopsUnit} · ~{ride.estimatedMinutes} {t.minutes}
+                      {formatMetroStops(ride.stops, language)} · ~{ride.estimatedMinutes} {t.minutes}
                     </Text>
                   )}
                 </View>
@@ -817,11 +862,22 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.bgPrimary,
     paddingHorizontal: SPACING.lg,
   },
+  grabberRow: {
+    alignItems: 'center',
+    paddingTop: 2,
+    paddingBottom: SPACING.xs + 2,
+  },
+  grabber: {
+    width: 38,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: 'rgba(255, 255, 255, 0.22)',
+  },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: SPACING.md,
+    marginBottom: SPACING.sm,
   },
   title: {
     color: COLORS.textPrimary,
@@ -895,16 +951,16 @@ const styles = StyleSheet.create({
   hairline: {
     height: 1,
     backgroundColor: COLORS.border,
-    marginVertical: SPACING.sm,
+    marginVertical: SPACING.xs + 2,
   },
   section: {
-    paddingVertical: SPACING.xs,
+    paddingVertical: 2,
   },
   sectionHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: SPACING.sm,
+    marginBottom: SPACING.xs + 2,
     gap: SPACING.sm,
   },
   sectionLabel: {
@@ -913,10 +969,20 @@ const styles = StyleSheet.create({
     ...FONTS.medium,
     marginBottom: SPACING.xs,
   },
+  nearestPillBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: RADIUS.pill,
+    backgroundColor: COLORS.accentSoft,
+    flexShrink: 1,
+  },
   nearestMeta: {
-    color: COLORS.textMuted,
+    color: COLORS.accentLight,
     fontSize: 12,
-    ...FONTS.regular,
+    ...FONTS.medium,
     fontVariant: ['tabular-nums'],
     flexShrink: 1,
   },

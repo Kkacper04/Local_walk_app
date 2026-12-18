@@ -160,6 +160,13 @@ export interface Translations {
 
   dynamicIconsLabel: string;
   dynamicIconsSub: string;
+
+  routePreviewTitle: string;
+  targetDistanceLabel: string;
+  mapThemeLabel: string;
+  mapThemeDark: string;
+  mapThemeLight: string;
+  appSettingsTitle: string;
 }
 
 const translations: Record<Language, Translations> = {
@@ -313,6 +320,13 @@ const translations: Record<Language, Translations> = {
 
     dynamicIconsLabel: 'Dynamiczne ikony',
     dynamicIconsSub: 'Rano (5–10) · Dzień (10–17) · Wieczór (17–21) · Noc (21–5)',
+
+    routePreviewTitle: 'Podgląd trasy',
+    targetDistanceLabel: 'Cel',
+    mapThemeLabel: 'Motyw mapy',
+    mapThemeDark: 'Ciemna',
+    mapThemeLight: 'Jasna',
+    appSettingsTitle: 'Ustawienia',
   },
   en: {
     activity: 'Activity',
@@ -464,6 +478,13 @@ const translations: Record<Language, Translations> = {
 
     dynamicIconsLabel: 'Dynamic icons',
     dynamicIconsSub: 'Morning (5–10) · Day (10–17) · Evening (17–21) · Night (21–5)',
+
+    routePreviewTitle: 'Route preview',
+    targetDistanceLabel: 'Target',
+    mapThemeLabel: 'Map theme',
+    mapThemeDark: 'Dark',
+    mapThemeLight: 'Light',
+    appSettingsTitle: 'Settings',
   },
 };
 
@@ -480,6 +501,25 @@ export function formatDuration(durationMin: number, t: Translations): string {
     return mins > 0 ? `${hours}${t.hours} ${mins} ${t.minutes}` : `${hours}${t.hours}`;
   }
   return `${mins} ${t.minutes}`;
+}
+
+/**
+ * Formats a Warsaw Metro stop count with proper Polish / English pluralization.
+ * PL: 1 stacja, 2–4 stacje, 5+ stacji (12–14 -> stacji; n%10 in 2..4 -> stacje).
+ * EN: 1 stop, N stops.
+ */
+export function formatMetroStops(stops: number, language: Language): string {
+  const n = Math.max(0, Math.round(stops));
+  if (language === 'en') {
+    return n === 1 ? '1 stop' : `${n} stops`;
+  }
+  if (n === 1) return '1 stacja';
+  const mod10 = n % 10;
+  const mod100 = n % 100;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) {
+    return `${n} stacje`;
+  }
+  return `${n} stacji`;
 }
 
 function getDefaultLanguage(): Language {
