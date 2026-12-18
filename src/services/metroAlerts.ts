@@ -51,15 +51,24 @@ const NAMED_HTML_ENTITIES: Record<string, string> = {
   hellip: '…',
 };
 
+function safeFromCodePoint(code: number): string {
+  return Number.isInteger(code) &&
+    code >= 0 &&
+    code <= 0x10ffff &&
+    (code < 0xd800 || code > 0xdfff)
+    ? String.fromCodePoint(code)
+    : '';
+}
+
 function decodeHtmlEntities(input: string): string {
   return input.replace(/&(#x?[0-9a-fA-F]+|[a-zA-Z]+);/g, (_match, entity: string) => {
     if (entity.startsWith('#x') || entity.startsWith('#X')) {
       const code = Number.parseInt(entity.slice(2), 16);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+      return safeFromCodePoint(code);
     }
     if (entity.startsWith('#')) {
       const code = Number.parseInt(entity.slice(1), 10);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+      return safeFromCodePoint(code);
     }
     return NAMED_HTML_ENTITIES[entity] ?? ' ';
   });

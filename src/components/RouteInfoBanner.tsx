@@ -65,7 +65,7 @@ export function RouteInfoBanner({
   const minElev = hasSparkline ? Math.min(...bars) : 0;
   const maxElev = hasSparkline ? Math.max(...bars) : 0;
   const elevSpan = maxElev - minElev;
-  const barColor = isSaved ? 'rgba(78, 148, 101, 0.78)' : 'rgba(227, 100, 59, 0.78)';
+  const barColor = isSaved ? COLORS.routeSavedSparkline : COLORS.routeSparkline;
 
   const showPrefPill = routePreference === 'green' || routePreference === 'riverside';
   const showHeader = isSaved || Boolean(routeName) || Boolean(onClose) || showPrefPill;

@@ -312,6 +312,11 @@ export function useRouteTracking({
     setTrackingActive(false);
     setTrackingPaused(false);
     setTrackingMatchedDistMeters(0);
+    setTrackingCoveredMeters(0);
+    setTrackingRemainingMeters(0);
+    setTrackingProgressRatio(0);
+    setTrackingIsOffRoute(false);
+    setTrackingDistanceToRouteMeters(0);
     setNextCue(null);
 
     return summary;
