@@ -321,7 +321,7 @@ const translations: Record<Language, Translations> = {
     dynamicIconsLabel: 'Dynamiczne ikony',
     dynamicIconsSub: 'Rano (5–10) · Dzień (10–17) · Wieczór (17–21) · Noc (21–5)',
 
-    routePreviewTitle: 'Podgląd trasy',
+    routePreviewTitle: 'Trasa',
     targetDistanceLabel: 'Cel',
     mapThemeLabel: 'Motyw mapy',
     mapThemeDark: 'Ciemna',
@@ -479,7 +479,7 @@ const translations: Record<Language, Translations> = {
     dynamicIconsLabel: 'Dynamic icons',
     dynamicIconsSub: 'Morning (5–10) · Day (10–17) · Evening (17–21) · Night (21–5)',
 
-    routePreviewTitle: 'Route preview',
+    routePreviewTitle: 'Route',
     targetDistanceLabel: 'Target',
     mapThemeLabel: 'Map theme',
     mapThemeDark: 'Dark',
