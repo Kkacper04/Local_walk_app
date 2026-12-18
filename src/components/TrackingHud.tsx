@@ -94,7 +94,15 @@ export function TrackingHud({
 
   const clampedProgress = Math.max(0, Math.min(1, Number.isFinite(progressRatio) ? progressRatio : 0));
   const progressPct = Math.round(clampedProgress * 100);
+  const safeCovered = Math.max(0, Number.isFinite(coveredMeters) ? coveredMeters : 0);
   const safeRemaining = Math.max(0, Number.isFinite(remainingMeters) ? remainingMeters : 0);
+  const totalMeters = safeCovered + safeRemaining;
+  const statusLabel =
+    totalMeters > 0
+      ? `${paused ? `${t.trackingPaused} · ` : ''}${(safeCovered / 1000).toFixed(1)} / ${(totalMeters / 1000).toFixed(1)} km`
+      : paused
+        ? t.trackingPaused
+        : t.trackingLive;
   const remainingLabel =
     safeRemaining < 1000
       ? `${Math.round(safeRemaining)} m`
@@ -119,8 +127,8 @@ export function TrackingHud({
             size={14}
             color={COLORS.textSecondary}
           />
-          <Text style={styles.statusText}>
-            {paused ? t.trackingPaused : t.trackingLive}
+          <Text style={styles.statusText} numberOfLines={1}>
+            {statusLabel}
           </Text>
         </View>
 
@@ -315,6 +323,7 @@ const styles = StyleSheet.create({
     color: COLORS.textPrimary,
     fontSize: 13,
     ...FONTS.semibold,
+    fontVariant: ['tabular-nums'],
   },
   headerRight: {
     flexDirection: 'row',
@@ -400,9 +409,9 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   progressTrack: {
-    height: 5,
+    height: 6,
     borderRadius: 3,
-    backgroundColor: 'rgba(255, 255, 255, 0.1)',
+    backgroundColor: 'rgba(255, 255, 255, 0.12)',
     overflow: 'hidden',
     marginBottom: SPACING.md,
   },
@@ -446,7 +455,7 @@ const styles = StyleSheet.create({
     gap: SPACING.sm,
   },
   pauseBtn: {
-    flex: 1,
+    flex: 1.55,
     height: 50,
     borderRadius: RADIUS.lg,
     backgroundColor: COLORS.bgSegmentTrack,

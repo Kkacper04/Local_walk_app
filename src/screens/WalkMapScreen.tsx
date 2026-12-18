@@ -1374,7 +1374,6 @@ export function WalkMapScreen() {
   const locateDisabled = loading || locationLoading || trackingActive;
   const searchDisabled = loading || trackingActive;
   const metroDisabled = loading || trackingActive;
-  const themeToggleLabel = mapTheme === 'dark' ? t.lightMap : t.darkMap;
   const m1HasAlert = (metroAlerts?.activeByLine.M1.length ?? 0) > 0;
   const m2HasAlert = (metroAlerts?.activeByLine.M2.length ?? 0) > 0;
   const metroOffline = !metroAlerts || Boolean(metroAlerts.offlineFallback);
@@ -1397,7 +1396,7 @@ export function WalkMapScreen() {
         logo={false}
         attribution={false}
         compass={true}
-        compassPosition={{ top: topOffset + 54, right: 16 }}
+        compassPosition={{ top: topOffset, right: 16 }}
       >
         <Camera
           ref={cameraRef}
@@ -1696,25 +1695,6 @@ export function WalkMapScreen() {
         </View>
       </TouchableOpacity>
 
-      <TouchableOpacity
-        style={[
-          styles.themeButton,
-          floatingSurfaceStyle,
-          { top: topOffset },
-        ]}
-        onPress={handleToggleMapTheme}
-        activeOpacity={0.8}
-        accessibilityRole="button"
-        accessibilityLabel={themeToggleLabel}
-        accessibilityState={{ selected: mapTheme === 'dark' }}
-      >
-        <Feather
-          name={mapTheme === 'dark' ? 'sun' : 'moon'}
-          size={19}
-          color={floatingIconColor}
-        />
-      </TouchableOpacity>
-
       {showThumbControls && (
         <View
           style={[styles.thumbControlsStack, { bottom: thumbStackBottom }]}
@@ -1816,6 +1796,8 @@ export function WalkMapScreen() {
           onClearActivityHistory={handleClearActivityHistory}
           dynamicIconsEnabled={dynamicIconsEnabled}
           onDynamicIconsChange={handleDynamicIconsChange}
+          mapTheme={mapTheme}
+          onToggleMapTheme={handleToggleMapTheme}
           onHeightChange={setBottomOverlayHeight}
         />
       )}
@@ -1902,15 +1884,6 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '500',
     flexShrink: 1,
-  },
-  themeButton: {
-    position: 'absolute',
-    right: 16,
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   thumbControlsStack: {
     position: 'absolute',

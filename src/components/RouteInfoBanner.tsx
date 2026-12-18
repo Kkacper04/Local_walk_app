@@ -8,7 +8,7 @@ import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 import { COLORS, SPACING, RADIUS, FONTS } from '../theme';
 import { formatDistance, RoutePreference } from '../utils/geo';
 import { Feather, Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
-import { useI18n, formatDuration } from '../i18n';
+import { useI18n, formatDuration, formatMetroStops } from '../i18n';
 import type { MetroRideSegment } from '../data/warsawMetro';
 
 interface Props {
@@ -52,7 +52,7 @@ export function RouteInfoBanner({
   onClose,
   onShare,
 }: Props) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const timeStr = formatDuration(durationMin, t);
   const iconColor = isSaved ? COLORS.routeSaved : COLORS.accentLight;
   const elevGainText =
@@ -147,7 +147,7 @@ export function RouteInfoBanner({
             {metroLeg.fromStation.name} → {metroLeg.toStation.name}
           </Text>
           <Text style={styles.metroMetaText} numberOfLines={1}>
-            {metroLeg.stops} {t.metroStopsUnit} · ~{metroLeg.estimatedMinutes} {t.minutes}
+            {formatMetroStops(metroLeg.stops, language)} · ~{metroLeg.estimatedMinutes} {t.minutes}
           </Text>
         </View>
       )}

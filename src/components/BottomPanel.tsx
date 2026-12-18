@@ -70,6 +70,8 @@ export interface BottomPanelProps {
   onClearActivityHistory?: () => void;
   dynamicIconsEnabled?: boolean;
   onDynamicIconsChange?: (enabled: boolean) => void;
+  mapTheme?: 'dark' | 'light';
+  onToggleMapTheme?: () => void;
   onHeightChange?: (height: number) => void;
 }
 
@@ -112,6 +114,8 @@ export function BottomPanel({
   onClearActivityHistory,
   dynamicIconsEnabled = true,
   onDynamicIconsChange,
+  mapTheme = 'dark',
+  onToggleMapTheme,
   onHeightChange,
 }: BottomPanelProps) {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -155,19 +159,32 @@ export function BottomPanel({
           </View>
 
           <View style={styles.headerRow}>
-            <View style={styles.distanceHeader}>
-              <Text style={styles.distanceLabel} numberOfLines={1}>
-                {t.distance}
-              </Text>
-              <Text
-                style={styles.distanceReadout}
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                minimumFontScale={0.8}
-              >
-                {distance.toFixed(1)} km
-              </Text>
-            </View>
+            {hasActiveRoute ? (
+              <View style={styles.previewHeader}>
+                <Text style={styles.previewTitle} numberOfLines={1}>
+                  {t.routePreviewTitle}
+                </Text>
+                <View style={styles.targetPill}>
+                  <Text style={styles.targetPillText} numberOfLines={1}>
+                    {t.targetDistanceLabel}: {distance.toFixed(1)} km
+                  </Text>
+                </View>
+              </View>
+            ) : (
+              <View style={styles.distanceHeader}>
+                <Text style={styles.distanceLabel} numberOfLines={1}>
+                  {t.distance}
+                </Text>
+                <Text
+                  style={styles.distanceReadout}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.8}
+                >
+                  {distance.toFixed(1)} km
+                </Text>
+              </View>
+            )}
 
             <View style={styles.headerPills}>
               <TouchableOpacity
@@ -227,6 +244,154 @@ export function BottomPanel({
               keyboardShouldPersistTaps="handled"
               contentContainerStyle={styles.drawerScrollContent}
             >
+              <View style={[styles.settingsGroup, loading && styles.disabledBlock]}>
+                <Text style={styles.settingsGroupLabel}>{t.appSettingsTitle}</Text>
+
+                {onToggleMapTheme && (
+                  <View style={styles.settingInlineRow}>
+                    <View style={styles.settingInlineLeft}>
+                      <View style={styles.dynamicIconBadge}>
+                        <Feather
+                          name={mapTheme === 'dark' ? 'moon' : 'sun'}
+                          size={14}
+                          color={COLORS.textSecondary}
+                        />
+                      </View>
+                      <Text style={styles.settingInlineLabel} numberOfLines={1}>
+                        {t.mapThemeLabel}
+                      </Text>
+                    </View>
+                    <View style={styles.compactSegmentTrack}>
+                      {(['dark', 'light'] as const).map((themeOpt) => {
+                        const isSelected = mapTheme === themeOpt;
+                        return (
+                          <TouchableOpacity
+                            key={themeOpt}
+                            style={[
+                              styles.compactSegmentBtn,
+                              isSelected && styles.compactSegmentBtnActive,
+                            ]}
+                            onPress={() => {
+                              if (!isSelected) onToggleMapTheme();
+                            }}
+                            disabled={loading}
+                            activeOpacity={0.75}
+                            accessibilityRole="button"
+                            accessibilityLabel={`${t.mapThemeLabel}: ${
+                              themeOpt === 'dark' ? t.mapThemeDark : t.mapThemeLight
+                            }`}
+                            accessibilityState={{ selected: isSelected, disabled: loading }}
+                          >
+                            <Text
+                              style={[
+                                styles.compactSegmentText,
+                                isSelected && styles.compactSegmentTextActive,
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {themeOpt === 'dark' ? t.mapThemeDark : t.mapThemeLight}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </View>
+                )}
+
+                <View style={styles.dynamicToggleRow}>
+                  <View
+                    style={[
+                      styles.dynamicIconBadge,
+                      dynamicIconsEnabled && styles.dynamicIconBadgeActive,
+                    ]}
+                  >
+                    <Feather
+                      name={dynamicIconsEnabled ? 'sun' : 'moon'}
+                      size={14}
+                      color={dynamicIconsEnabled ? COLORS.accentLight : COLORS.textMuted}
+                    />
+                  </View>
+                  <View style={styles.dynamicToggleTextCol}>
+                    <Text style={styles.dynamicToggleLabel} numberOfLines={1}>
+                      {t.dynamicIconsLabel}
+                    </Text>
+                    <Text style={styles.dynamicToggleSub} numberOfLines={1}>
+                      {t.dynamicIconsSub}
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    style={[
+                      styles.dynamicSwitchTrack,
+                      dynamicIconsEnabled
+                        ? styles.dynamicSwitchTrackActive
+                        : styles.dynamicSwitchTrackInactive,
+                    ]}
+                    onPress={() => onDynamicIconsChange?.(!dynamicIconsEnabled)}
+                    disabled={loading || !onDynamicIconsChange}
+                    activeOpacity={0.8}
+                    hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
+                    accessibilityRole="switch"
+                    accessibilityLabel={t.dynamicIconsLabel}
+                    accessibilityState={{
+                      checked: Boolean(dynamicIconsEnabled),
+                      disabled: loading || !onDynamicIconsChange,
+                    }}
+                  >
+                    <View
+                      style={[
+                        styles.dynamicSwitchThumb,
+                        dynamicIconsEnabled
+                          ? styles.dynamicSwitchThumbActive
+                          : styles.dynamicSwitchThumbInactive,
+                      ]}
+                    />
+                  </TouchableOpacity>
+                </View>
+
+                <View style={styles.settingInlineRow}>
+                  <View style={styles.settingInlineLeft}>
+                    <View style={styles.dynamicIconBadge}>
+                      <Feather name="globe" size={14} color={COLORS.textSecondary} />
+                    </View>
+                    <Text style={styles.settingInlineLabel} numberOfLines={1}>
+                      {t.language}
+                    </Text>
+                  </View>
+                  <View style={styles.compactSegmentTrack}>
+                    {(['pl', 'en'] as Language[]).map((lang) => {
+                      const isSelected = language === lang;
+                      return (
+                        <TouchableOpacity
+                          key={lang}
+                          style={[
+                            styles.compactSegmentBtn,
+                            isSelected && styles.compactSegmentBtnActive,
+                          ]}
+                          onPress={() => setLanguage(lang)}
+                          disabled={loading}
+                          activeOpacity={0.75}
+                          accessibilityRole="button"
+                          accessibilityLabel={`${t.language}: ${lang === 'pl' ? 'Polski' : 'English'}`}
+                          accessibilityState={{ selected: isSelected, disabled: loading }}
+                        >
+                          <Text
+                            style={[
+                              styles.compactSegmentText,
+                              isSelected && styles.compactSegmentTextActive,
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {lang.toUpperCase()}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </View>
+              </View>
+
+              <View style={styles.hairline} />
+
               {hasActiveRoute && (
                 <View style={styles.lockedHintRow}>
                   <Feather name="lock" size={13} color={COLORS.textMuted} />
@@ -239,85 +404,6 @@ export function BottomPanel({
                 onSelect={onDirectionChange}
                 disabled={paramsDisabled}
               />
-
-              <View style={styles.hairline} />
-
-              <View style={[styles.dynamicToggleRow, loading && styles.disabledBlock]}>
-                <View
-                  style={[
-                    styles.dynamicIconBadge,
-                    dynamicIconsEnabled && styles.dynamicIconBadgeActive,
-                  ]}
-                >
-                  <Feather
-                    name={dynamicIconsEnabled ? 'sun' : 'moon'}
-                    size={15}
-                    color={dynamicIconsEnabled ? COLORS.accentLight : COLORS.textMuted}
-                  />
-                </View>
-                <View style={styles.dynamicToggleTextCol}>
-                  <Text style={styles.dynamicToggleLabel} numberOfLines={1}>
-                    {t.dynamicIconsLabel}
-                  </Text>
-                  <Text style={styles.dynamicToggleSub} numberOfLines={2}>
-                    {t.dynamicIconsSub}
-                  </Text>
-                </View>
-                <TouchableOpacity
-                  style={[
-                    styles.dynamicSwitchTrack,
-                    dynamicIconsEnabled
-                      ? styles.dynamicSwitchTrackActive
-                      : styles.dynamicSwitchTrackInactive,
-                  ]}
-                  onPress={() => onDynamicIconsChange?.(!dynamicIconsEnabled)}
-                  disabled={loading || !onDynamicIconsChange}
-                  activeOpacity={0.8}
-                  hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
-                  accessibilityRole="switch"
-                  accessibilityLabel={t.dynamicIconsLabel}
-                  accessibilityState={{
-                    checked: Boolean(dynamicIconsEnabled),
-                    disabled: loading || !onDynamicIconsChange,
-                  }}
-                >
-                  <View
-                    style={[
-                      styles.dynamicSwitchThumb,
-                      dynamicIconsEnabled
-                        ? styles.dynamicSwitchThumbActive
-                        : styles.dynamicSwitchThumbInactive,
-                    ]}
-                  />
-                </TouchableOpacity>
-              </View>
-
-              <View style={styles.hairline} />
-
-              <View style={[styles.sectionBlock, loading && styles.disabledBlock]}>
-                <Text style={styles.sectionLabel}>{t.language}</Text>
-                <View style={styles.segmentTrack}>
-                  {(['pl', 'en'] as Language[]).map((lang) => {
-                    const isSelected = language === lang;
-                    return (
-                      <TouchableOpacity
-                        key={lang}
-                        style={[styles.segmentBtn, isSelected && styles.segmentBtnActive]}
-                        onPress={() => setLanguage(lang)}
-                        disabled={loading}
-                        activeOpacity={0.7}
-                        accessibilityRole="button"
-                        accessibilityLabel={`${t.language}: ${lang === 'pl' ? 'Polski' : 'English'}`}
-                        accessibilityState={{ selected: isSelected, disabled: loading }}
-                      >
-                        <Text style={[styles.segmentText, isSelected && styles.segmentTextActive]}>
-                          {lang === 'pl' ? 'Polski (PL)' : 'English (EN)'}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
-              </View>
             </ScrollView>
           </View>
         )}
@@ -856,6 +942,32 @@ const styles = StyleSheet.create({
     gap: SPACING.sm,
     flexShrink: 1,
   },
+  previewHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+    flexShrink: 1,
+  },
+  previewTitle: {
+    color: COLORS.textPrimary,
+    fontSize: 16,
+    ...FONTS.bold,
+    flexShrink: 1,
+  },
+  targetPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: RADIUS.pill,
+    backgroundColor: COLORS.bgSegmentTrack,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  targetPillText: {
+    color: COLORS.textMuted,
+    fontSize: 11,
+    ...FONTS.medium,
+    fontVariant: ['tabular-nums'],
+  },
   distanceLabel: {
     color: COLORS.textSecondary,
     fontSize: 13,
@@ -1072,16 +1184,78 @@ const styles = StyleSheet.create({
     ...FONTS.medium,
     flexShrink: 1,
   },
+  settingsGroup: {
+    paddingVertical: SPACING.xs,
+    gap: SPACING.xs + 2,
+  },
+  settingsGroupLabel: {
+    color: COLORS.textMuted,
+    fontSize: 11,
+    ...FONTS.semibold,
+    textTransform: 'uppercase',
+    letterSpacing: 0.6,
+    marginBottom: 2,
+  },
+  settingInlineRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: SPACING.sm,
+    paddingVertical: 3,
+  },
+  settingInlineLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+    flex: 1,
+    minWidth: 0,
+  },
+  settingInlineLabel: {
+    color: COLORS.textPrimary,
+    fontSize: 13,
+    ...FONTS.medium,
+    flexShrink: 1,
+  },
+  compactSegmentTrack: {
+    flexDirection: 'row',
+    backgroundColor: COLORS.bgSegmentTrack,
+    borderRadius: RADIUS.sm + 2,
+    padding: 2,
+    gap: 2,
+  },
+  compactSegmentBtn: {
+    minWidth: 52,
+    minHeight: 30,
+    paddingHorizontal: 10,
+    borderRadius: RADIUS.sm,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: 'transparent',
+  },
+  compactSegmentBtnActive: {
+    backgroundColor: COLORS.bgSegmentActive,
+    borderColor: COLORS.borderStrong,
+  },
+  compactSegmentText: {
+    color: COLORS.textSecondary,
+    fontSize: 12,
+    ...FONTS.medium,
+  },
+  compactSegmentTextActive: {
+    color: COLORS.textPrimary,
+    ...FONTS.semibold,
+  },
   dynamicToggleRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: SPACING.sm + 2,
-    gap: SPACING.sm + 2,
+    paddingVertical: 4,
+    gap: SPACING.sm,
   },
   dynamicIconBadge: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
     backgroundColor: COLORS.bgSegmentTrack,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1094,14 +1268,14 @@ const styles = StyleSheet.create({
   },
   dynamicToggleLabel: {
     color: COLORS.textPrimary,
-    fontSize: 14,
+    fontSize: 13,
     ...FONTS.medium,
   },
   dynamicToggleSub: {
     color: COLORS.textMuted,
-    fontSize: 12,
+    fontSize: 11,
     ...FONTS.regular,
-    marginTop: 2,
+    marginTop: 1,
   },
   dynamicSwitchTrack: {
     width: 46,
