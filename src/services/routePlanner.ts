@@ -525,6 +525,7 @@ export async function planMetroReturnWalk(
   let effectivePref: RoutePreference = preference;
   let usedFallback = false;
   let viaWaypoints: LatLng[] = [];
+  let midpointCandidate: LatLng | null = null;
 
   if (preference === 'riverside') {
     const corridor: RiversideCorridor | null = await discoverCorridor(
@@ -546,6 +547,19 @@ export async function planMetroReturnWalk(
       });
 
       if (corridorCandidates.length > 0) {
+        const routeMidpoint: LatLng = {
+          latitude: (fromCoord.latitude + toCoord.latitude) / 2,
+          longitude: (fromCoord.longitude + toCoord.longitude) / 2,
+        };
+        let closestMidDist = Infinity;
+        for (const cand of corridorCandidates) {
+          const dMid = measureDistanceKm(routeMidpoint, cand);
+          if (dMid < closestMidDist) {
+            closestMidDist = dMid;
+            midpointCandidate = cand;
+          }
+        }
+
         if (corridorCandidates.length === 1) {
           viaWaypoints = [corridorCandidates[0]];
         } else {
@@ -554,8 +568,14 @@ export async function planMetroReturnWalk(
             corridorCandidates.length - 1,
             Math.max(firstIdx + 1, Math.floor(corridorCandidates.length * 0.75))
           );
-          const pair = [corridorCandidates[firstIdx], corridorCandidates[secondIdx]];
-          viaWaypoints = sideSign === 1 ? pair : [pair[1], pair[0]];
+          const a = corridorCandidates[firstIdx];
+          const b = corridorCandidates[secondIdx];
+          const abDist = measureDistanceKm(a, b);
+          const forwardDist =
+            measureDistanceKm(fromCoord, a) + abDist + measureDistanceKm(b, toCoord);
+          const reverseDist =
+            measureDistanceKm(fromCoord, b) + abDist + measureDistanceKm(a, toCoord);
+          viaWaypoints = forwardDist <= reverseDist ? [a, b] : [b, a];
         }
       }
     }
@@ -596,10 +616,18 @@ export async function planMetroReturnWalk(
   }
 
   const canRescaleArc = requestedKm > directKm * 1.25;
+  let riversideRetryAvailable =
+    effectivePref === 'riverside' &&
+    viaWaypoints.length === 2 &&
+    midpointCandidate !== null;
   let currentTargetArcKm = requestedKm;
   let bestResult: RouteResult | null = null;
   let bestError = Infinity;
-  const maxAttempts = canRescaleArc && effectivePref !== 'riverside' ? 3 : 1;
+  const maxAttempts = riversideRetryAvailable
+    ? 2
+    : canRescaleArc && effectivePref !== 'riverside'
+      ? 3
+      : 1;
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     let result: RouteResult;
@@ -614,6 +642,9 @@ export async function planMetroReturnWalk(
             usedFallback = true;
           }
           bestResult = await routePath(fromCoord, toCoord, [], 'foot', signal);
+          if (signal?.aborted) {
+            throw new Error('Request aborted');
+          }
         }
         break;
       }
@@ -628,6 +659,15 @@ export async function planMetroReturnWalk(
     if (!bestResult || distErr < bestError) {
       bestResult = result;
       bestError = distErr;
+    }
+
+    if (effectivePref === 'riverside') {
+      if (distErr > 0.25 && riversideRetryAvailable && midpointCandidate) {
+        riversideRetryAvailable = false;
+        viaWaypoints = [midpointCandidate];
+        continue;
+      }
+      break;
     }
 
     if (distErr <= 0.1 || attempt === maxAttempts - 1 || result.distanceKm <= 0) {

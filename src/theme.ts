@@ -24,9 +24,11 @@ export const COLORS = {
   routeCasingDark: 'rgba(12, 14, 13, 0.88)',
   routeCasingLight: 'rgba(255, 255, 255, 0.92)',
   routeOutline: 'rgba(227, 100, 59, 0.18)',
+  routeSparkline: 'rgba(227, 100, 59, 0.78)',
 
   routeSaved: '#4E9465',
   routeSavedOutline: 'rgba(78, 148, 101, 0.18)',
+  routeSavedSparkline: 'rgba(78, 148, 101, 0.78)',
 
   markerWaypoint: '#E5A037',
 
