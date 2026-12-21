@@ -26,6 +26,7 @@ import {
   type RouteStep,
 } from './osrm';
 import {
+  fetchLiveVehicles,
   fetchStopDepartures,
   fetchSurfaceRouteGeometry,
   fetchWtpServiceAlerts,
@@ -40,6 +41,11 @@ import {
   type TransitStop,
   type TransitVehicleType,
 } from './ztmTransit';
+import {
+  enrichVehiclesWithLocalGtfs,
+  planLocalGtfsRoutes,
+  withLocalGtfsDb,
+} from './gtfsLocalRouter';
 
 export type TravelMode = 'transit' | 'walking' | 'cycling' | 'driving';
 export type TransitLegMode =
@@ -2163,10 +2169,57 @@ export async function planRoutes(
       }
     } catch {
       if (options?.signal?.aborted) throw createAbortError();
-      // Fall through to local topology + keyless live GPS enrichment
+      // Fall through to local SQLite GTFS / static topology + keyless live GPS enrichment
     } finally {
       clearTimeout(timeoutId);
       options?.signal?.removeEventListener('abort', onExternalAbort);
+    }
+  }
+
+  // 2. On-device SQLite GTFS RAPTOR router (0..5 transfers) + live vehicles.pb GPS delay overlay
+  const straightKmPreCheck = getDistanceKm(origin, destination);
+  if (straightKmPreCheck >= 0.9) {
+    const [localAlertsRes, localVehiclesRes] = await Promise.all([
+      options?.includeAlerts === false
+        ? Promise.resolve(null)
+        : fetchWtpServiceAlerts({ signal: options?.signal }).catch(() => null),
+      fetchLiveVehicles({
+        near: origin,
+        radiusKm: 6,
+        maxCount: 120,
+        signal: options?.signal,
+      }).catch(() => null),
+    ]);
+
+    const localSqliteRoutes = await withLocalGtfsDb(async (db) => {
+      const enriched =
+        localVehiclesRes && localVehiclesRes.vehicles.length > 0
+          ? await enrichVehiclesWithLocalGtfs(db, localVehiclesRes.vehicles)
+          : null;
+      return planLocalGtfsRoutes(db, origin, destination, {
+        departureMs: departureTimeMs,
+        preferredVehicleTypes: preferredSet ? Array.from(preferredSet) : undefined,
+        maxTransfers: MAX_SUPPORTED_TRANSFERS,
+        maxOptions,
+        tripDelayMap: enriched?.tripDelayMap,
+      });
+    });
+
+    if (localSqliteRoutes && localSqliteRoutes.length > 0) {
+      const liveAlerts = localAlertsRes?.active ?? [];
+      return localSqliteRoutes.map((route) => {
+        const enrichedLegs = route.legs.map((leg) => ({
+          ...leg,
+          alerts: leg.vehicleType
+            ? matchAlertsForLeg(liveAlerts, leg.vehicleType, leg.line)
+            : [],
+        }));
+        return {
+          ...route,
+          legs: enrichedLegs,
+          alerts: dedupeAlerts(enrichedLegs),
+        };
+      });
     }
   }
 
