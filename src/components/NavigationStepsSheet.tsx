@@ -1,8 +1,10 @@
 /**
- * NavigationStepsSheet.tsx — Step-by-step route breakdown & active turn-by-turn HUD.
+ * NavigationStepsSheet.tsx — Sleek borderless timeline details view and
+ * Google Maps–style split active navigation HUD (compact top maneuver banner
+ * + ultra-slim bottom control strip, leaving ~75% of the screen as live map).
  *
- * Uses custom AppDialog for exit confirmations (zero Alert.alert) and strictly
- * validates any external WTP alert link with isSafeHttpsUrl before Linking.openURL.
+ * Uses custom AppDialog for exit confirmations and validates external WTP
+ * links with isSafeHttpsUrl before Linking.openURL.
  */
 
 import React, { useState } from 'react';
@@ -69,11 +71,14 @@ export function RouteDetailsView({ route, onBack, onStart }: RouteDetailsViewPro
         </TouchableOpacity>
         <View style={styles.detailsHeaderText}>
           <Text style={styles.detailsTitle} numberOfLines={1}>
-            {t.navStepsTitle}
+            {formatEtaMinutes(route.totalDurationMinutes, language)}
+            <Text style={styles.detailsSubInline}>
+              {'  '}
+              {formatArrivalClock(route.arrivalTime)}
+            </Text>
           </Text>
           <Text style={styles.detailsSub} numberOfLines={1}>
-            {formatEtaMinutes(route.totalDurationMinutes, language)} ·{' '}
-            {t.navArriveBy(formatArrivalClock(route.arrivalTime))}
+            {t.navStepsTitle}
           </Text>
         </View>
         <TouchableOpacity
@@ -83,7 +88,7 @@ export function RouteDetailsView({ route, onBack, onStart }: RouteDetailsViewPro
           accessibilityRole="button"
           accessibilityLabel={t.navStartNavigation}
         >
-          <Feather name="navigation" size={14} color="#FFFFFF" />
+          <Feather name="navigation" size={13} color="#FFFFFF" />
           <Text style={styles.headerStartText}>{t.navStartNavigation}</Text>
         </TouchableOpacity>
       </View>
@@ -127,7 +132,12 @@ export function RouteDetailsView({ route, onBack, onStart }: RouteDetailsViewPro
                 )}
               </View>
 
-              <View style={styles.legCard}>
+              <View
+                style={[
+                  styles.legBody,
+                  idx < route.legs.length - 1 && styles.legBodyDivider,
+                ]}
+              >
                 <View style={styles.legTopRow}>
                   {isTransitLeg ? (
                     <View style={[styles.legLineBadge, { backgroundColor: color }]}>
@@ -136,19 +146,17 @@ export function RouteDetailsView({ route, onBack, onStart }: RouteDetailsViewPro
                       </Text>
                     </View>
                   ) : (
-                    <View style={styles.legModeIcon}>
-                      <Ionicons
-                        name={
-                          leg.mode === 'bicycle'
-                            ? 'bicycle'
-                            : leg.mode === 'driving'
-                              ? 'car'
-                              : 'walk'
-                        }
-                        size={14}
-                        color={isWalk ? COLORS.textSecondary : COLORS.accentLight}
-                      />
-                    </View>
+                    <Ionicons
+                      name={
+                        leg.mode === 'bicycle'
+                          ? 'bicycle'
+                          : leg.mode === 'driving'
+                            ? 'car'
+                            : 'walk'
+                      }
+                      size={14}
+                      color={isWalk ? COLORS.textSecondary : COLORS.accentLight}
+                    />
                   )}
                   <Text style={styles.legTitle} numberOfLines={2}>
                     {leg.fromName} → {leg.toName}
@@ -166,7 +174,8 @@ export function RouteDetailsView({ route, onBack, onStart }: RouteDetailsViewPro
                   <View style={styles.legStatusRow}>
                     {leg.departureTime && (
                       <Text style={styles.legClock}>
-                        {formatArrivalClock(leg.departureTime)} → {formatArrivalClock(leg.arrivalTime)}
+                        {formatArrivalClock(leg.departureTime)} →{' '}
+                        {formatArrivalClock(leg.arrivalTime)}
                       </Text>
                     )}
                     {waitLabel !== '' && (
@@ -274,7 +283,7 @@ export function ActiveNavigationHud({
   const legColor = currentLeg ? getLegDisplayColor(currentLeg) : COLORS.accent;
   const remainingText = formatStepDistance(remainingMeters);
   const paceActivity = route.mode === 'cycling' ? 'bicycle' : 'foot';
-  const speedOrPace =
+  const thirdMetricVal =
     hasTransit || route.mode === 'driving'
       ? formatArrivalClock(route.arrivalTime)
       : formatPaceOrSpeed(coveredMeters, elapsedSeconds, paceActivity);
@@ -325,41 +334,86 @@ export function ActiveNavigationHud({
         : action;
     return {
       icon,
-      text: `${text} · ${formatStepDistance(nextCue.distanceToTurnMeters)}`,
+      text,
+      dist: formatStepDistance(nextCue.distanceToTurnMeters),
     };
   })();
 
-  const cueLabel = cueInfo
-    ? cueInfo.text
-    : currentLeg
-      ? `${currentLeg.fromName} → ${currentLeg.toName}`
-      : '';
+  const topTitle = hasTransit && currentLeg
+    ? `${currentLeg.fromName} → ${currentLeg.toName}`
+    : cueInfo?.text ?? (currentLeg ? `${currentLeg.fromName} → ${currentLeg.toName}` : '');
+
+  const topSub = (() => {
+    if (hasTransit && currentLeg) {
+      const parts: string[] = [];
+      if (route.legs.length > 1) {
+        parts.push(t.navLegProgress(safeIndex + 1, route.legs.length));
+      }
+      parts.push(formatEtaMinutes(currentLeg.durationMinutes, language));
+      if (currentLeg.stops) {
+        parts.push(formatMetroStops(currentLeg.stops, language));
+      }
+      if (badge) {
+        parts.push(badge.label);
+      }
+      return parts.join(' · ');
+    }
+    if (cueInfo) return cueInfo.dist;
+    return formatEtaMinutes(route.totalDurationMinutes, language);
+  })();
 
   return (
     <>
+      {/* Sleek Google Maps–style floating top maneuver banner */}
       <View
         style={[
-          styles.activeSheet,
-          { paddingBottom: Math.max(insets.bottom, 16) },
+          styles.topBannerWrap,
+          { top: Math.max(insets.top, 10) + 6 },
         ]}
+        pointerEvents="box-none"
       >
-        <View style={styles.activeHeaderRow}>
-          <View style={styles.activePill}>
-            <View
-              style={[
-                styles.activeDot,
-                { backgroundColor: paused ? COLORS.markerWaypoint : COLORS.success },
-              ]}
-            />
-            <Text style={styles.activePillText} numberOfLines={1}>
-              {paused ? t.trackingPaused : t.navActiveTitle} ·{' '}
-              {formatEtaMinutes(route.totalDurationMinutes, language)}
+        <View style={[styles.topBanner, { borderLeftColor: legColor }]}>
+          <View
+            style={[
+              styles.bannerBadge,
+              {
+                backgroundColor:
+                  hasTransit && currentLeg?.line ? legColor : COLORS.accentSoft,
+              },
+            ]}
+          >
+            {hasTransit && currentLeg?.line ? (
+              <Text style={styles.bannerLineText}>{currentLeg.line}</Text>
+            ) : !hasTransit && cueInfo ? (
+              <Feather name={cueInfo.icon} size={19} color={COLORS.accentLight} />
+            ) : (
+              <Ionicons
+                name={
+                  currentLeg?.mode === 'bicycle'
+                    ? 'bicycle'
+                    : currentLeg?.mode === 'driving'
+                      ? 'car'
+                      : 'walk'
+                }
+                size={18}
+                color={COLORS.accentLight}
+              />
+            )}
+          </View>
+
+          <View style={styles.bannerTextCol}>
+            <Text style={styles.bannerTitle} numberOfLines={1}>
+              {topTitle}
+            </Text>
+            <Text style={styles.bannerSub} numberOfLines={1}>
+              {topSub}
             </Text>
           </View>
+
           <TouchableOpacity
-            style={[styles.followBtn, followUser && styles.followBtnActive]}
+            style={[styles.bannerFollowBtn, followUser && styles.bannerFollowActive]}
             onPress={onToggleFollow}
-            activeOpacity={0.78}
+            activeOpacity={0.8}
             accessibilityRole="button"
             accessibilityLabel={t.followCamera}
             accessibilityState={{ selected: followUser }}
@@ -373,149 +427,115 @@ export function ActiveNavigationHud({
         </View>
 
         {isOffRoute && (
-          <View style={styles.offRouteBox} accessibilityRole="alert">
-            <Feather name="alert-triangle" size={14} color={COLORS.markerWaypoint} />
-            <Text style={styles.offRouteText} numberOfLines={2}>
+          <View style={styles.offRoutePill} accessibilityRole="alert">
+            <Feather name="alert-triangle" size={13} color={COLORS.markerWaypoint} />
+            <Text style={styles.offRouteText} numberOfLines={1}>
               {t.offRouteWarning} ({Math.round(distanceToRouteMeters)} m)
             </Text>
           </View>
         )}
+      </View>
 
-        {currentLeg && (
-          <View style={[styles.activeLegCard, { borderLeftColor: legColor }]}>
-            <View style={styles.activeLegTop}>
-              {currentLeg.line ? (
-                <View style={[styles.legLineBadge, { backgroundColor: legColor }]}>
-                  <Text style={styles.legLineBadgeText}>{currentLeg.line}</Text>
-                </View>
-              ) : (
-                <Ionicons
-                  name={
-                    currentLeg.mode === 'bicycle'
-                      ? 'bicycle'
-                      : currentLeg.mode === 'driving'
-                        ? 'car'
-                        : 'walk'
-                  }
-                  size={16}
-                  color={COLORS.accentLight}
-                />
-              )}
-              <Text style={styles.activeLegTitle} numberOfLines={2}>
-                {hasTransit
-                  ? `${currentLeg.fromName} → ${currentLeg.toName}`
-                  : cueLabel}
-              </Text>
-            </View>
-            <View style={styles.activeLegMetaRow}>
-              <Text style={styles.activeLegMeta} numberOfLines={1}>
-                {route.legs.length > 1
-                  ? `${t.navLegProgress(safeIndex + 1, route.legs.length)} · `
-                  : ''}
-                {formatEtaMinutes(currentLeg.durationMinutes, language)}
-                {currentLeg.stops ? ` · ${formatMetroStops(currentLeg.stops, language)}` : ''}
-              </Text>
-              {badge && hasTransit && (
-                <Text style={styles.activeLegBadgeText} numberOfLines={1}>
-                  {badge.label}
-                </Text>
-              )}
-            </View>
-          </View>
-        )}
-
-        {hasTransit && route.legs.length > 1 && (
-          <View style={styles.stepperRow}>
-            <TouchableOpacity
-              style={[styles.stepperBtn, safeIndex === 0 && styles.stepperDisabled]}
-              disabled={safeIndex === 0}
-              onPress={() => onLegIndexChange(Math.max(0, safeIndex - 1))}
-              accessibilityRole="button"
-              accessibilityLabel={t.navPrevLeg}
-            >
-              <Feather name="chevron-left" size={14} color={COLORS.textPrimary} />
-              <Text style={styles.stepperText}>{t.navPrevLeg}</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[
-                styles.stepperBtn,
-                safeIndex >= route.legs.length - 1 && styles.stepperDisabled,
-              ]}
-              disabled={safeIndex >= route.legs.length - 1}
-              onPress={() =>
-                onLegIndexChange(Math.min(route.legs.length - 1, safeIndex + 1))
-              }
-              accessibilityRole="button"
-              accessibilityLabel={t.navNextLeg}
-            >
-              <Text style={styles.stepperText}>{t.navNextLeg}</Text>
-              <Feather name="chevron-right" size={14} color={COLORS.textPrimary} />
-            </TouchableOpacity>
-          </View>
-        )}
-
+      {/* Ultra-slim bottom control strip (~110dp, leaving ~75% live map!) */}
+      <View
+        style={[
+          styles.bottomStrip,
+          { paddingBottom: Math.max(insets.bottom, 12) },
+        ]}
+      >
         <View style={styles.progressTrack}>
           <View
             style={[
               styles.progressFill,
               {
                 width: `${progressPct}%`,
-                backgroundColor: paused ? COLORS.markerWaypoint : COLORS.accent,
+                backgroundColor: paused ? COLORS.markerWaypoint : COLORS.accentLight,
               },
             ]}
           />
         </View>
 
-        <View style={styles.metricsRow}>
-          <View style={styles.metricCol}>
-            <Text style={styles.metricValue} numberOfLines={1}>
-              {formatElapsedTime(elapsedSeconds)}
-            </Text>
-            <Text style={styles.metricLabel}>{t.elapsedTime}</Text>
+        <View style={styles.stripRow}>
+          <View style={styles.metricsGroup}>
+            <View style={styles.miniMetric}>
+              <Text style={styles.miniMetricVal} numberOfLines={1}>
+                {formatElapsedTime(elapsedSeconds)}
+              </Text>
+              <Text style={styles.miniMetricLbl} numberOfLines={1}>
+                {t.elapsedTime}
+              </Text>
+            </View>
+            <View style={styles.miniMetric}>
+              <Text style={styles.miniMetricVal} numberOfLines={1}>
+                {remainingText}
+              </Text>
+              <Text style={styles.miniMetricLbl} numberOfLines={1}>
+                {t.remainingDist}
+              </Text>
+            </View>
+            <View style={styles.miniMetric}>
+              <Text style={styles.miniMetricVal} numberOfLines={1}>
+                {thirdMetricVal}
+              </Text>
+              <Text style={styles.miniMetricLbl} numberOfLines={1}>
+                {thirdMetricLabel}
+              </Text>
+            </View>
           </View>
-          <View style={styles.metricDivider} />
-          <View style={styles.metricCol}>
-            <Text style={styles.metricValue} numberOfLines={1}>
-              {remainingText}
-            </Text>
-            <Text style={styles.metricLabel}>{t.remainingDist}</Text>
-          </View>
-          <View style={styles.metricDivider} />
-          <View style={styles.metricCol}>
-            <Text style={styles.metricValue} numberOfLines={1}>
-              {speedOrPace}
-            </Text>
-            <Text style={styles.metricLabel}>{thirdMetricLabel}</Text>
-          </View>
-        </View>
 
-        <View style={styles.activeActionsRow}>
-          <TouchableOpacity
-            style={styles.pauseBtn}
-            onPress={onTogglePause}
-            activeOpacity={0.78}
-            accessibilityRole="button"
-            accessibilityLabel={paused ? t.resumeTracking : t.pauseTracking}
-          >
-            <Feather
-              name={paused ? 'play' : 'pause'}
-              size={15}
-              color={COLORS.textPrimary}
-            />
-            <Text style={styles.pauseBtnText}>
-              {paused ? t.resumeTracking : t.pauseTracking}
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.exitBtn}
-            onPress={() => setConfirmExit(true)}
-            activeOpacity={0.85}
-            accessibilityRole="button"
-            accessibilityLabel={t.navExitNavigation}
-          >
-            <Feather name="x" size={16} color="#FFFFFF" />
-            <Text style={styles.exitBtnText}>{t.navExitNavigation}</Text>
-          </TouchableOpacity>
+          <View style={styles.controlsGroup}>
+            {hasTransit && route.legs.length > 1 && (
+              <>
+                <TouchableOpacity
+                  style={[styles.circleBtn, safeIndex === 0 && styles.ctrlDisabled]}
+                  disabled={safeIndex === 0}
+                  onPress={() => onLegIndexChange(Math.max(0, safeIndex - 1))}
+                  accessibilityRole="button"
+                  accessibilityLabel={t.navPrevLeg}
+                >
+                  <Feather name="chevron-left" size={17} color={COLORS.textPrimary} />
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[
+                    styles.circleBtn,
+                    safeIndex >= route.legs.length - 1 && styles.ctrlDisabled,
+                  ]}
+                  disabled={safeIndex >= route.legs.length - 1}
+                  onPress={() =>
+                    onLegIndexChange(Math.min(route.legs.length - 1, safeIndex + 1))
+                  }
+                  accessibilityRole="button"
+                  accessibilityLabel={t.navNextLeg}
+                >
+                  <Feather name="chevron-right" size={17} color={COLORS.textPrimary} />
+                </TouchableOpacity>
+              </>
+            )}
+
+            <TouchableOpacity
+              style={styles.circleBtn}
+              onPress={onTogglePause}
+              activeOpacity={0.78}
+              accessibilityRole="button"
+              accessibilityLabel={paused ? t.resumeTracking : t.pauseTracking}
+            >
+              <Feather
+                name={paused ? 'play' : 'pause'}
+                size={15}
+                color={COLORS.textPrimary}
+              />
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.exitCircleBtn}
+              onPress={() => setConfirmExit(true)}
+              activeOpacity={0.85}
+              accessibilityRole="button"
+              accessibilityLabel={t.navExitNavigation}
+            >
+              <Feather name="x" size={18} color="#FFFFFF" />
+            </TouchableOpacity>
+          </View>
         </View>
       </View>
 
@@ -557,12 +577,10 @@ const styles = StyleSheet.create({
     marginBottom: SPACING.sm,
   },
   backBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: COLORS.bgSegmentTrack,
-    borderWidth: 1,
-    borderColor: COLORS.border,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -572,98 +590,95 @@ const styles = StyleSheet.create({
   },
   detailsTitle: {
     color: COLORS.textPrimary,
-    fontSize: 15,
+    fontSize: 16,
     ...FONTS.bold,
+    fontVariant: ['tabular-nums'],
+  },
+  detailsSubInline: {
+    color: COLORS.textMuted,
+    fontSize: 12.5,
+    ...FONTS.medium,
   },
   detailsSub: {
-    color: COLORS.textSecondary,
-    fontSize: 12,
+    color: COLORS.textMuted,
+    fontSize: 11,
     ...FONTS.medium,
-    fontVariant: ['tabular-nums'],
   },
   headerStartBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    height: 36,
-    paddingHorizontal: 12,
-    borderRadius: RADIUS.md,
+    height: 34,
+    paddingHorizontal: 13,
+    borderRadius: RADIUS.pill,
     backgroundColor: COLORS.accent,
   },
   headerStartText: {
     color: '#FFFFFF',
-    fontSize: 13,
+    fontSize: 12.5,
     ...FONTS.semibold,
   },
   stepsScroll: {
     flexShrink: 1,
   },
   stepsScrollContent: {
-    paddingBottom: SPACING.sm,
+    paddingBottom: SPACING.xs,
   },
   legRow: {
     flexDirection: 'row',
-    gap: SPACING.sm,
+    gap: SPACING.sm + 2,
   },
   timelineCol: {
-    width: 14,
+    width: 12,
     alignItems: 'center',
   },
   timelineDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    marginTop: 12,
+    width: 9,
+    height: 9,
+    borderRadius: 4.5,
+    marginTop: 6,
   },
   timelineLine: {
     width: 2.5,
     flex: 1,
     marginTop: 4,
-    marginBottom: -8,
+    marginBottom: -4,
     borderRadius: 2,
   },
-  legCard: {
+  legBody: {
     flex: 1,
-    backgroundColor: COLORS.bgPrimary,
-    borderRadius: RADIUS.md,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    padding: SPACING.sm + 2,
+    paddingBottom: SPACING.sm + 2,
     marginBottom: SPACING.sm,
-    gap: 4,
+    gap: 3,
+  },
+  legBodyDivider: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: COLORS.border,
   },
   legTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING.sm,
+    gap: 7,
   },
   legLineBadge: {
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 5,
   },
   legLineBadgeText: {
     color: '#FFFFFF',
-    fontSize: 11,
+    fontSize: 10.5,
     ...FONTS.bold,
-  },
-  legModeIcon: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
-    backgroundColor: COLORS.bgSegmentTrack,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   legTitle: {
     flex: 1,
     color: COLORS.textPrimary,
-    fontSize: 13,
+    fontSize: 13.5,
     ...FONTS.semibold,
   },
   legMeta: {
     color: COLORS.textSecondary,
-    fontSize: 12,
+    fontSize: 11.5,
     ...FONTS.regular,
     fontVariant: ['tabular-nums'],
   },
@@ -695,11 +710,9 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
     gap: 6,
     marginTop: 4,
-    padding: SPACING.xs + 2,
+    padding: 7,
     borderRadius: RADIUS.sm,
     backgroundColor: 'rgba(229, 160, 55, 0.12)',
-    borderWidth: 1,
-    borderColor: 'rgba(229, 160, 55, 0.28)',
   },
   legAlertCol: {
     flex: 1,
@@ -717,11 +730,11 @@ const styles = StyleSheet.create({
     textDecorationLine: 'underline',
   },
   turnsSection: {
-    marginTop: SPACING.xs,
-    borderTopWidth: 1,
+    marginTop: 2,
+    borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: COLORS.border,
     paddingTop: SPACING.sm,
-    gap: SPACING.xs + 2,
+    gap: 5,
   },
   turnRow: {
     flexDirection: 'row',
@@ -733,231 +746,170 @@ const styles = StyleSheet.create({
     color: COLORS.textSecondary,
     fontSize: 12,
     lineHeight: 17,
-    ...FONTS.regular,
   },
   disclaimerText: {
     color: COLORS.textMuted,
-    fontSize: 11,
-    lineHeight: 16,
-    marginTop: SPACING.xs,
+    fontSize: 10.5,
+    lineHeight: 14,
+    marginTop: 2,
   },
 
-  activeSheet: {
+  // Split Active Navigation HUD
+  topBannerWrap: {
+    position: 'absolute',
+    left: SPACING.md,
+    right: SPACING.md,
+    zIndex: 26,
+    gap: 6,
+  },
+  topBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm + 2,
+    backgroundColor: 'rgba(22, 26, 23, 0.96)',
+    borderRadius: 18,
+    borderLeftWidth: 4,
+    paddingVertical: 10,
+    paddingHorizontal: SPACING.md,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.38,
+    shadowRadius: 12,
+    elevation: 10,
+  },
+  bannerBadge: {
+    minWidth: 38,
+    height: 38,
+    paddingHorizontal: 6,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  bannerLineText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    ...FONTS.bold,
+  },
+  bannerTextCol: {
+    flex: 1,
+    minWidth: 0,
+  },
+  bannerTitle: {
+    color: COLORS.textPrimary,
+    fontSize: 15,
+    ...FONTS.bold,
+  },
+  bannerSub: {
+    color: COLORS.textSecondary,
+    fontSize: 11.5,
+    ...FONTS.medium,
+    fontVariant: ['tabular-nums'],
+    marginTop: 1,
+  },
+  bannerFollowBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  bannerFollowActive: {
+    backgroundColor: COLORS.accent,
+  },
+  offRoutePill: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(34, 28, 16, 0.95)',
+    borderRadius: RADIUS.pill,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+  },
+  offRouteText: {
+    color: COLORS.markerWaypoint,
+    fontSize: 11.5,
+    ...FONTS.semibold,
+  },
+
+  bottomStrip: {
     position: 'absolute',
     bottom: 0,
     left: 0,
     right: 0,
-    backgroundColor: COLORS.bgSecondary,
-    borderTopLeftRadius: RADIUS.xl,
-    borderTopRightRadius: RADIUS.xl,
-    borderTopWidth: 1,
-    borderTopColor: COLORS.border,
-    paddingHorizontal: SPACING.lg,
-    paddingTop: SPACING.md,
+    backgroundColor: 'rgba(22, 25, 23, 0.97)',
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    paddingHorizontal: SPACING.md,
+    paddingTop: 10,
     shadowColor: '#000',
-    shadowOffset: { width: 0, height: -6 },
-    shadowOpacity: 0.38,
-    shadowRadius: 16,
+    shadowOffset: { width: 0, height: -4 },
+    shadowOpacity: 0.35,
+    shadowRadius: 12,
     elevation: 24,
     zIndex: 25,
   },
-  activeHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: SPACING.sm,
-  },
-  activePill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: RADIUS.pill,
-    backgroundColor: COLORS.bgSegmentTrack,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  activeDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-  },
-  activePillText: {
-    color: COLORS.textPrimary,
-    fontSize: 13,
-    ...FONTS.semibold,
-    fontVariant: ['tabular-nums'],
-  },
-  followBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: COLORS.bgSegmentTrack,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  followBtnActive: {
-    backgroundColor: COLORS.accent,
-    borderColor: COLORS.accentLight,
-  },
-  offRouteBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: 'rgba(229, 160, 55, 0.14)',
-    borderWidth: 1,
-    borderColor: 'rgba(229, 160, 55, 0.38)',
-    borderRadius: RADIUS.md,
-    paddingHorizontal: SPACING.md,
-    paddingVertical: SPACING.xs + 2,
-    marginBottom: SPACING.sm,
-  },
-  offRouteText: {
-    flex: 1,
-    color: COLORS.markerWaypoint,
-    fontSize: 12,
-    ...FONTS.semibold,
-  },
-  activeLegCard: {
-    backgroundColor: COLORS.bgPrimary,
-    borderRadius: RADIUS.md,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderLeftWidth: 4,
-    paddingHorizontal: SPACING.md,
-    paddingVertical: SPACING.sm,
-    marginBottom: SPACING.sm,
-    gap: 4,
-  },
-  activeLegTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: SPACING.sm,
-  },
-  activeLegTitle: {
-    flex: 1,
-    color: COLORS.textPrimary,
-    fontSize: 14,
-    ...FONTS.semibold,
-  },
-  activeLegMetaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: SPACING.sm,
-  },
-  activeLegMeta: {
-    color: COLORS.textSecondary,
-    fontSize: 12,
-    ...FONTS.medium,
-  },
-  activeLegBadgeText: {
-    color: COLORS.textMuted,
-    fontSize: 11,
-    ...FONTS.medium,
-  },
-  stepperRow: {
-    flexDirection: 'row',
-    gap: SPACING.sm,
-    marginBottom: SPACING.sm,
-  },
-  stepperBtn: {
-    flex: 1,
-    height: 36,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 4,
-    borderRadius: RADIUS.md,
-    backgroundColor: COLORS.bgSegmentTrack,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  stepperDisabled: {
-    opacity: 0.4,
-  },
-  stepperText: {
-    color: COLORS.textPrimary,
-    fontSize: 12,
-    ...FONTS.semibold,
-  },
   progressTrack: {
-    height: 5,
-    borderRadius: 3,
+    height: 3,
+    borderRadius: 2,
     backgroundColor: 'rgba(255, 255, 255, 0.12)',
     overflow: 'hidden',
-    marginBottom: SPACING.sm,
+    marginBottom: 10,
   },
   progressFill: {
     height: '100%',
-    borderRadius: 3,
+    borderRadius: 2,
   },
-  metricsRow: {
+  stripRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: SPACING.xs + 2,
-    borderTopWidth: 1,
-    borderBottomWidth: 1,
-    borderColor: COLORS.border,
-    marginBottom: SPACING.md,
+    justifyContent: 'space-between',
+    gap: 8,
   },
-  metricCol: {
+  metricsGroup: {
     flex: 1,
+    flexDirection: 'row',
     alignItems: 'center',
+    gap: 10,
+    minWidth: 0,
   },
-  metricValue: {
+  miniMetric: {
+    flexShrink: 1,
+  },
+  miniMetricVal: {
     color: COLORS.textPrimary,
-    fontSize: 17,
+    fontSize: 14,
     ...FONTS.bold,
     fontVariant: ['tabular-nums'],
   },
-  metricLabel: {
+  miniMetricLbl: {
     color: COLORS.textMuted,
-    fontSize: 11,
-    marginTop: 1,
+    fontSize: 10,
+    ...FONTS.regular,
   },
-  metricDivider: {
-    width: 1,
-    height: 28,
-    backgroundColor: COLORS.border,
-  },
-  activeActionsRow: {
-    flexDirection: 'row',
-    gap: SPACING.sm,
-  },
-  pauseBtn: {
-    flex: 1.4,
-    height: 48,
-    borderRadius: RADIUS.lg,
-    backgroundColor: COLORS.bgSegmentTrack,
-    borderWidth: 1,
-    borderColor: COLORS.borderStrong,
+  controlsGroup: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 5,
+  },
+  circleBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: 'rgba(255, 255, 255, 0.09)',
+    alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
   },
-  pauseBtnText: {
-    color: COLORS.textPrimary,
-    fontSize: 14,
-    ...FONTS.semibold,
+  ctrlDisabled: {
+    opacity: 0.35,
   },
-  exitBtn: {
-    flex: 1,
-    height: 48,
-    borderRadius: RADIUS.lg,
+  exitCircleBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     backgroundColor: '#C9423B',
-    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
-  },
-  exitBtnText: {
-    color: '#FFFFFF',
-    fontSize: 14,
-    ...FONTS.semibold,
   },
 });

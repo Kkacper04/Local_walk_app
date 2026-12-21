@@ -1,7 +1,6 @@
 /**
- * AppTabBar.tsx — Custom safe-area-aware bottom tab bar (zero extra npm deps).
- * Switches between Nawigacja (Google Maps–style Warsaw transit & routing)
- * and Spacery (existing WalkLoop circular route generator).
+ * AppTabBar.tsx — Slim, safe-area-aware bottom tab bar (zero extra npm deps).
+ * Switches between Nawigacja and Spacery with clean hairline separation.
  */
 
 import React from 'react';
@@ -13,10 +12,10 @@ import { useI18n } from '../i18n';
 
 export type AppTabKey = 'navigation' | 'walks';
 
-export const APP_TAB_BAR_BASE_HEIGHT = 60;
+export const APP_TAB_BAR_BASE_HEIGHT = 54;
 
 export function getAppTabBarHeight(bottomInset: number): number {
-  return APP_TAB_BAR_BASE_HEIGHT + Math.max(bottomInset, 8);
+  return APP_TAB_BAR_BASE_HEIGHT + Math.max(bottomInset, 6);
 }
 
 export interface AppTabBarProps {
@@ -31,7 +30,7 @@ export function AppTabBar({ activeTab, onSelectTab, hidden = false }: AppTabBarP
 
   if (hidden) return null;
 
-  const padBottom = Math.max(insets.bottom, 8);
+  const padBottom = Math.max(insets.bottom, 6);
   const tabs: {
     key: AppTabKey;
     label: string;
@@ -59,7 +58,7 @@ export function AppTabBar({ activeTab, onSelectTab, hidden = false }: AppTabBarP
             key={tab.key}
             style={styles.tabBtn}
             onPress={() => onSelectTab(tab.key)}
-            activeOpacity={0.78}
+            activeOpacity={0.75}
             accessibilityRole="tab"
             accessibilityLabel={tab.label}
             accessibilityState={{ selected: isActive }}
@@ -67,7 +66,7 @@ export function AppTabBar({ activeTab, onSelectTab, hidden = false }: AppTabBarP
             <View style={[styles.iconPill, isActive && styles.iconPillActive]}>
               <Feather
                 name={tab.icon}
-                size={19}
+                size={18}
                 color={isActive ? COLORS.accentLight : COLORS.textMuted}
               />
             </View>
@@ -93,28 +92,23 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-around',
-    backgroundColor: COLORS.bgSecondary,
-    borderTopWidth: 1,
-    borderTopColor: COLORS.border,
-    paddingTop: 6,
-    paddingHorizontal: SPACING.md,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: -4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 10,
-    elevation: 28,
+    backgroundColor: 'rgba(20, 23, 21, 0.97)',
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: COLORS.borderStrong,
+    paddingTop: 4,
+    paddingHorizontal: SPACING.xl,
     zIndex: 30,
   },
   tabBtn: {
     flex: 1,
-    height: 48,
+    height: 44,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 2,
   },
   iconPill: {
-    width: 48,
-    height: 28,
+    width: 44,
+    height: 25,
     borderRadius: RADIUS.pill,
     alignItems: 'center',
     justifyContent: 'center',
@@ -123,7 +117,7 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.accentSoft,
   },
   label: {
-    fontSize: 11,
+    fontSize: 10.5,
     color: COLORS.textMuted,
     ...FONTS.medium,
   },

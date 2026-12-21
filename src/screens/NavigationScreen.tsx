@@ -364,10 +364,10 @@ export function NavigationScreen({
         const fitBounds: LngLatBounds = bounds;
         cameraRef.current.fitBounds(fitBounds, {
           padding: {
-            top: Math.max(insets.top, 12) + searchBarHeight + 36,
-            right: 48,
-            bottom: tabBarHeight + Math.min(sheetHeight, windowHeight * 0.48) + 32,
-            left: 48,
+            top: Math.max(insets.top, 12) + searchBarHeight + 44,
+            right: 52,
+            bottom: tabBarHeight + Math.min(sheetHeight, windowHeight * 0.42) + 32,
+            left: 52,
           },
           duration: 850,
         });
@@ -594,8 +594,8 @@ export function NavigationScreen({
   const casingColor = isLightMap ? COLORS.routeCasingLight : COLORS.routeCasingDark;
   const topOffset = Math.max(insets.top, 12) + 8;
   const sheetMaxHeight = Math.max(
-    240,
-    Math.round(Math.min(windowHeight * 0.48, windowHeight - topOffset - 160 - tabBarHeight))
+    200,
+    Math.round(Math.min(windowHeight * 0.42, windowHeight - topOffset - 150 - tabBarHeight))
   );
   const activeAlertsCount = alertsSnapshot?.active.length ?? 0;
   const alertsOffline =
@@ -644,15 +644,15 @@ export function NavigationScreen({
           />
         </GeoJSONSource>
 
-        {/* Selected walking legs (dashed) */}
+        {/* Selected walking legs (high-contrast dashed blue like Google Maps) */}
         <GeoJSONSource id="nav-walk-legs" data={routesGeoJSON.selectedWalkLegs}>
           <Layer
             id="nav-walk-legs-casing"
             type="line"
             paint={{
               'line-color': casingColor,
-              'line-width': 6.5,
-              'line-opacity': 0.7,
+              'line-width': 8,
+              'line-opacity': 0.92,
             }}
             layout={{ 'line-cap': 'round', 'line-join': 'round' }}
           />
@@ -660,9 +660,9 @@ export function NavigationScreen({
             id="nav-walk-legs-line"
             type="line"
             paint={{
-              'line-color': isLightMap ? '#374151' : '#D1D5DB',
-              'line-width': 3.5,
-              'line-dasharray': [1.6, 1.8],
+              'line-color': isLightMap ? '#1D4ED8' : '#7CC4FA',
+              'line-width': 4.5,
+              'line-dasharray': [1.8, 1.5],
             }}
             layout={{ 'line-cap': 'round', 'line-join': 'round' }}
           />
@@ -751,23 +751,23 @@ export function NavigationScreen({
           />
         </GeoJSONSource>
 
-        {/* Destination pin */}
+        {/* Destination pin (clear focal hierarchy) */}
         {destGeoJSON && (
           <GeoJSONSource id="nav-dest-pin" data={destGeoJSON}>
             <Layer
               id="nav-dest-halo"
               type="circle"
               paint={{
-                'circle-radius': 17,
+                'circle-radius': 15,
                 'circle-color': COLORS.route,
-                'circle-opacity': 0.2,
+                'circle-opacity': 0.22,
               }}
             />
             <Layer
               id="nav-dest-circle"
               type="circle"
               paint={{
-                'circle-radius': 9,
+                'circle-radius': 8.5,
                 'circle-color': COLORS.route,
                 'circle-stroke-width': 3,
                 'circle-stroke-color': '#FFFFFF',
@@ -805,7 +805,7 @@ export function NavigationScreen({
           style={[
             styles.recenterBtn,
             isLightMap ? styles.floatingLight : styles.floatingDark,
-            { bottom: tabBarHeight + sheetHeight + 12 },
+            { bottom: tabBarHeight + sheetHeight + 14 },
           ]}
           onPress={() => void handleRecenter()}
           activeOpacity={0.8}
@@ -814,7 +814,7 @@ export function NavigationScreen({
         >
           <Feather
             name="crosshair"
-            size={20}
+            size={19}
             color={isLightMap ? '#141615' : COLORS.textPrimary}
           />
         </TouchableOpacity>
@@ -858,10 +858,6 @@ export function NavigationScreen({
 
           {!destination ? (
             <View style={styles.emptyWrap}>
-              <Text style={styles.emptyTitle}>{t.navEmptyTitle}</Text>
-              <Text style={styles.emptySub} numberOfLines={2}>
-                {t.navEmptySub}
-              </Text>
               <Text style={styles.quickHeader}>{t.navQuickDestinations}</Text>
               <ScrollView
                 horizontal
@@ -873,12 +869,12 @@ export function NavigationScreen({
                     key={place.id}
                     style={styles.quickChip}
                     onPress={() => handlePickQuickDest(place.id)}
-                    activeOpacity={0.78}
+                    activeOpacity={0.76}
                     accessibilityRole="button"
                     accessibilityLabel={place.title}
                   >
-                    <Feather name="map-pin" size={13} color={COLORS.route} />
-                    <View>
+                    <View style={styles.quickDot} />
+                    <View style={styles.quickTextCol}>
                       <Text style={styles.quickChipTitle} numberOfLines={1}>
                         {place.title}
                       </Text>
@@ -967,7 +963,11 @@ export function NavigationScreen({
                 {hasAnyTransitRoute && !anyLiveRoute && (
                   <Text style={styles.disclaimerText}>{t.navScheduleDisclaimer}</Text>
                 )}
-                <Text style={styles.attributionText}>{t.navDataAttribution}</Text>
+                <Text style={styles.attributionText}>
+                  {mode === 'transit'
+                    ? t.navDataAttribution
+                    : 'OpenStreetMap · OSRM'}
+                </Text>
               </ScrollView>
             </View>
           )}
@@ -1109,23 +1109,27 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   floatingDark: {
-    backgroundColor: 'rgba(26, 29, 27, 0.92)',
-    borderWidth: 1,
-    borderColor: COLORS.borderStrong,
+    backgroundColor: 'rgba(26, 29, 27, 0.94)',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.30,
+    shadowRadius: 8,
     elevation: 6,
   },
   floatingLight: {
-    backgroundColor: 'rgba(255, 255, 255, 0.95)',
-    borderWidth: 1,
-    borderColor: 'rgba(17, 19, 18, 0.10)',
+    backgroundColor: 'rgba(255, 255, 255, 0.96)',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.14,
+    shadowRadius: 8,
     elevation: 4,
   },
   recenterBtn: {
     position: 'absolute',
-    right: 16,
-    width: 46,
-    height: 46,
-    borderRadius: 23,
+    right: 14,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
     zIndex: 10,
@@ -1134,37 +1138,36 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: 0,
     right: 0,
-    backgroundColor: COLORS.bgSecondary,
-    borderTopLeftRadius: RADIUS.xl,
-    borderTopRightRadius: RADIUS.xl,
-    borderTopWidth: 1,
-    borderTopColor: COLORS.border,
-    paddingHorizontal: SPACING.lg,
-    paddingTop: SPACING.sm,
-    paddingBottom: SPACING.md,
+    backgroundColor: 'rgba(22, 25, 23, 0.97)',
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    paddingHorizontal: SPACING.md,
+    paddingTop: 8,
+    paddingBottom: 10,
     shadowColor: '#000',
-    shadowOffset: { width: 0, height: -6 },
-    shadowOpacity: 0.35,
-    shadowRadius: 16,
+    shadowOffset: { width: 0, height: -4 },
+    shadowOpacity: 0.32,
+    shadowRadius: 12,
     elevation: 20,
     zIndex: 15,
   },
   grabberRow: {
     alignItems: 'center',
-    paddingBottom: SPACING.sm,
+    paddingBottom: 8,
   },
   grabber: {
-    width: 36,
-    height: 4,
+    width: 34,
+    height: 3.5,
     borderRadius: 2,
-    backgroundColor: 'rgba(255, 255, 255, 0.22)',
+    backgroundColor: 'rgba(255, 255, 255, 0.20)',
   },
   emptyWrap: {
     gap: 6,
+    paddingHorizontal: 2,
   },
   emptyTitle: {
     color: COLORS.textPrimary,
-    fontSize: 16,
+    fontSize: 15,
     ...FONTS.bold,
   },
   emptySub: {
@@ -1174,28 +1177,34 @@ const styles = StyleSheet.create({
   },
   quickHeader: {
     color: COLORS.textMuted,
-    fontSize: 11,
+    fontSize: 10.5,
     ...FONTS.semibold,
     textTransform: 'uppercase',
-    letterSpacing: 0.5,
-    marginTop: 4,
+    letterSpacing: 0.6,
   },
   quickRow: {
     flexDirection: 'row',
-    gap: SPACING.sm,
-    paddingVertical: 4,
+    gap: 8,
+    paddingVertical: 2,
   },
   quickChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    borderRadius: RADIUS.md,
-    backgroundColor: COLORS.bgPrimary,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    maxWidth: 210,
+    gap: 9,
+    paddingHorizontal: 13,
+    paddingVertical: 10,
+    borderRadius: 14,
+    backgroundColor: 'rgba(255, 255, 255, 0.05)',
+    maxWidth: 215,
+  },
+  quickDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: COLORS.route,
+  },
+  quickTextCol: {
+    flexShrink: 1,
   },
   quickChipTitle: {
     color: COLORS.textPrimary,
@@ -1287,8 +1296,8 @@ const styles = StyleSheet.create({
     ...FONTS.medium,
   },
   routesListContent: {
-    gap: SPACING.sm,
-    paddingBottom: SPACING.xs,
+    gap: 6,
+    paddingBottom: 2,
   },
   disclaimerText: {
     color: COLORS.textMuted,
@@ -1365,15 +1374,13 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   alertCard: {
-    backgroundColor: COLORS.bgSecondary,
-    borderRadius: RADIUS.md,
-    borderWidth: 1,
-    borderColor: COLORS.border,
+    backgroundColor: 'rgba(255, 255, 255, 0.04)',
+    borderRadius: 14,
     padding: SPACING.md,
     gap: 6,
   },
   alertCardMuted: {
-    opacity: 0.65,
+    opacity: 0.6,
   },
   alertBadgesRow: {
     flexDirection: 'row',
@@ -1394,9 +1401,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: 5,
-    backgroundColor: COLORS.bgSegmentTrack,
-    borderWidth: 1,
-    borderColor: COLORS.borderStrong,
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
   },
   lineChipText: {
     color: COLORS.textPrimary,
