@@ -67,6 +67,7 @@ export function DestinationSearchBar({
   const surfaceStyle = isLightMap ? styles.surfaceLight : styles.surfaceDark;
   const textMain = isLightMap ? '#141615' : COLORS.textPrimary;
   const textSub = isLightMap ? '#5A615B' : COLORS.textMuted;
+  const gpsAccent = isLightMap ? COLORS.accent : COLORS.accentLight;
   const hairline = isLightMap ? 'rgba(17, 19, 18, 0.10)' : COLORS.border;
   const alertDotColor =
     activeAlertsCount > 0
@@ -97,14 +98,14 @@ export function DestinationSearchBar({
             <Text
               style={[
                 styles.fieldText,
-                { color: originIsGps ? COLORS.accentLight : textMain },
+                { color: originIsGps ? gpsAccent : textMain },
               ]}
               numberOfLines={1}
             >
               {originLabel}
             </Text>
             {originIsGps && (
-              <Feather name="crosshair" size={13} color={COLORS.accentLight} />
+              <Feather name="crosshair" size={13} color={gpsAccent} />
             )}
           </TouchableOpacity>
 

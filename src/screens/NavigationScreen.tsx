@@ -575,7 +575,8 @@ export function NavigationScreen({
     Math.round(Math.min(windowHeight * 0.48, windowHeight - topOffset - 160 - tabBarHeight))
   );
   const activeAlertsCount = alertsSnapshot?.active.length ?? 0;
-  const alertsOffline = !alertsSnapshot || Boolean(alertsSnapshot.offlineFallback);
+  const alertsOffline =
+    !alertsLoading && (!alertsSnapshot || Boolean(alertsSnapshot.offlineFallback));
   const hasFallbackRoute = routes.some((r) => r.fallbackGeometry);
   const anyLiveRoute = routes.some((r) => r.isLive);
 
@@ -995,6 +996,12 @@ export function NavigationScreen({
           </View>
 
           <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.alertsList}>
+            {alertsLoading && !alertsSnapshot && (
+              <View style={styles.allGoodBox}>
+                <ActivityIndicator size="small" color={COLORS.accentLight} />
+              </View>
+            )}
+
             {alertsOffline && (
               <View style={styles.offlineBanner}>
                 <Feather name="wifi-off" size={15} color={COLORS.error} />
@@ -1002,7 +1009,7 @@ export function NavigationScreen({
               </View>
             )}
 
-            {!alertsOffline && activeAlertsCount === 0 && (
+            {!alertsLoading && !alertsOffline && activeAlertsCount === 0 && (
               <View style={styles.allGoodBox}>
                 <Feather name="check-circle" size={22} color={COLORS.success} />
                 <Text style={styles.allGoodText}>{t.navAlertsNone}</Text>
