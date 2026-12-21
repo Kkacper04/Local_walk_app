@@ -27,6 +27,7 @@ const { clearZtmTransitCaches } = await import('../src/services/ztmTransit.ts');
 const {
   fetchCarRoute,
   findMetroItineraries,
+  findMultiTransferItineraries,
   getTransitLegColor,
   planRoutes,
 } = await import('../src/services/transitRouting.ts');
@@ -559,6 +560,100 @@ test('planRoutes guarantees at most ONE fastest label, sets hasTransitLeg, filte
     if (prevProxy === undefined) delete process.env.EXPO_PUBLIC_ZTM_PROXY_URL;
     else process.env.EXPO_PUBLIC_ZTM_PROXY_URL = prevProxy;
   }
+});
+
+test('planRoutes handles 13.4 km Młociny -> Łazienki tram-only trip even when Overpass returns empty', async () => {
+  const originalFetch = globalThis.fetch;
+  const prevProxy = process.env.EXPO_PUBLIC_ZTM_PROXY_URL;
+  delete process.env.EXPO_PUBLIC_ZTM_PROXY_URL;
+  clearZtmTransitCaches();
+
+  const mlociny = { latitude: 52.2907, longitude: 20.9293 };
+  const lazienki = { latitude: 52.2122, longitude: 21.0285 };
+  const depMs = Date.parse('2026-12-21T10:00:00Z');
+
+  try {
+    globalThis.fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('wtp.waw.pl')) return new Response('[]', { status: 200 });
+      if (url.includes('overpass')) return new Response(JSON.stringify({ elements: [] }), { status: 200 });
+      // Return realistic walk distance based on requested OSRM coordinates
+      const match = url.match(/\/([0-9.-]+),([0-9.-]+);([0-9.-]+),([0-9.-]+)/);
+      if (match) {
+        const [, lon1, lat1, lon2, lat2] = match.map(Number);
+        const dx = (lon2 - lon1) * 68000;
+        const dy = (lat2 - lat1) * 111320;
+        const distM = Math.max(100, Math.round(Math.hypot(dx, dy) * 1.2));
+        return makeOsrmResponse(distM, Math.round((distM / 1.33)), { latitude: lat1, longitude: lon1 }, { latitude: lat2, longitude: lon2 });
+      }
+      return makeOsrmResponse(13400, 9660, mlociny, lazienki);
+    };
+
+    const routes = await planRoutes(mlociny, lazienki, 'transit', {
+      departureTimeMs: depMs,
+      preferredVehicleTypes: ['tram'],
+    });
+    assert.ok(routes.length >= 1);
+    assert.equal(routes[0].hasTransitLeg, true);
+    assert.notEqual(routes[0].label, 'walk_only');
+    assert.ok(routes[0].legs.some((l) => l.mode === 'tram'));
+    assert.ok(routes[0].totalDurationMinutes < 100);
+    assert.ok(routes[0].transfers <= 5);
+  } finally {
+    globalThis.fetch = originalFetch;
+    clearZtmTransitCaches();
+    if (prevProxy === undefined) delete process.env.EXPO_PUBLIC_ZTM_PROXY_URL;
+    else process.env.EXPO_PUBLIC_ZTM_PROXY_URL = prevProxy;
+  }
+});
+
+test('findMultiTransferItineraries supports 1..5 transfers and respects maxTransfers cap', () => {
+  // Build a synthetic 6-line chain requiring exactly 5 transfers
+  const lines = [];
+  for (let i = 0; i < 6; i++) {
+    lines.push({
+      line: `T${i + 1}`,
+      vehicleType: 'tram',
+      color: '#E07A2F',
+      avgMinutesPerStop: 2,
+      stops: [
+        { id: `n${i}`, name: `Stop ${i}`, coordinate: { latitude: 52.20, longitude: 21.00 + i * 0.01 } },
+        { id: `n${i + 1}`, name: `Stop ${i + 1}`, coordinate: { latitude: 52.20, longitude: 21.00 + (i + 1) * 0.01 } },
+      ],
+    });
+  }
+
+  const origin = { latitude: 52.20, longitude: 21.00 };
+  const dest = { latitude: 52.20, longitude: 21.06 };
+
+  // With maxTransfers = 4, destination is unreachable
+  const capped4 = findMultiTransferItineraries(origin, dest, lines, {
+    maxTransfers: 4,
+    maxAccessWalkKm: 0.2,
+    maxTransferWalkKm: 0.05,
+  });
+  assert.equal(capped4.length, 0);
+
+  // With maxTransfers = 5, finds exact 5-transfer chain T1->T2->T3->T4->T5->T6
+  const capped5 = findMultiTransferItineraries(origin, dest, lines, {
+    maxTransfers: 5,
+    maxAccessWalkKm: 0.2,
+    maxTransferWalkKm: 0.05,
+  });
+  assert.equal(capped5.length, 1);
+  assert.equal(capped5[0].transfers, 5);
+  assert.deepEqual(
+    capped5[0].legs.map((l) => l.line),
+    ['T1', 'T2', 'T3', 'T4', 'T5', 'T6']
+  );
+
+  // Also test 1-transfer sub-trip (T1->T2)
+  const oneTransfer = findMultiTransferItineraries(origin, { latitude: 52.20, longitude: 21.02 }, lines, {
+    maxTransfers: 5,
+    maxAccessWalkKm: 0.2,
+    maxTransferWalkKm: 0.05,
+  });
+  assert.equal(oneTransfer[0].transfers, 1);
 });
 
 test('planRoutes respects caller AbortSignal', async () => {
