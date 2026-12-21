@@ -391,6 +391,8 @@ export function getRouteLabelText(
       return language === 'en' ? 'Walk only' : 'Tylko pieszo';
     case 'direct':
       return language === 'en' ? 'Direct' : 'Bezpośrednia';
+    case 'alternative':
+      return language === 'en' ? 'Alternative' : 'Alternatywa';
   }
 }
 

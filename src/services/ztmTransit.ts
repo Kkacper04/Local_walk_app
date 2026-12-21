@@ -159,6 +159,11 @@ const VALID_VEHICLE_TYPES = new Set<TransitVehicleType>([
 
 let cachedAlerts: TransitAlertsSnapshot | null = null;
 const cachedOverpassStops = new Map<string, { fetchedAt: number; stops: TransitStop[] }>();
+const cachedTramTrackPaths = new Map<string, { fetchedAt: number; result: SurfaceRouteGeometry }>();
+const TRAM_CACHE_TTL_MS = 10 * 60 * 1000;
+const TRAM_OVERPASS_TIMEOUT_MS = 5000;
+const CAR_GEOM_ROUTER_BASE = 'https://routing.openstreetmap.de/routed-car/route/v1/driving';
+const CAR_GEOM_TIMEOUT_MS = 6000;
 
 function emptyByVehicleType(): Record<TransitVehicleType, TransitAlert[]> {
   return { metro: [], tram: [], bus: [], skm: [], wkd: [] };
@@ -194,6 +199,7 @@ function createAbortError(): Error {
 export function clearZtmTransitCaches(): void {
   cachedAlerts = null;
   cachedOverpassStops.clear();
+  cachedTramTrackPaths.clear();
 }
 
 /**
@@ -397,7 +403,11 @@ export function parseWtpServiceAlerts(
     const archivedVal = meta._ztm_is_archived;
     const isArchived =
       archivedVal === '1' || archivedVal === 1 || archivedVal === true;
-    const startsEnded = /^zako[nń]czon[ey]\b/i.test(title);
+    const startsEnded =
+      /^(?:["„'»\s]*)(?:zako[nń]czon[eyo]|odwo[łl]an[eyo]|przywr[oó]cono\s+(?:ruch|kursowanie|podstawow))\b/i.test(
+        title
+      ) ||
+      /^(?:zako[nń]czon[eyo]\s+utrudnieni|przywr[oó]cono\s+ruch)/i.test(fullSummary);
     const isActive = !isArchived && !startsEnded;
 
     const rawLink = typeof record.link === 'string' ? record.link.trim() : '';
@@ -582,11 +592,21 @@ function parseOverpassStopElements(
     }
 
     const lines = new Set<string>();
-    const rawRefs = typeof tags.route_ref === 'string' ? tags.route_ref : '';
-    for (const token of rawRefs.split(/[;,/\s]+/)) {
-      const cleaned = token.trim().toUpperCase();
-      if (/^(?:M[12]|S\d{1,2}|WKD|L\d{1,2}|N\d{2}|E-\d|\d{1,3})$/.test(cleaned)) {
-        lines.add(cleaned);
+    // Inspect route_ref, lines, and network:ref (do NOT treat pole ref like '01'/'02' as line numbers)
+    for (const field of ['route_ref', 'lines', 'network:ref'] as const) {
+      const rawRefs = typeof tags[field] === 'string' ? (tags[field] as string) : '';
+      if (!rawRefs) continue;
+      for (const token of rawRefs.split(/[;,/\s]+/)) {
+        const cleaned = token.trim().toUpperCase();
+        if (/^(?:M[12]|S\d{1,2}|WKD|L\d{1,2}|N\d{2}|E-\d|\d{1,3})$/.test(cleaned)) {
+          lines.add(cleaned);
+        }
+      }
+    }
+    if (typeof tags.ref === 'string') {
+      const refUpper = tags.ref.trim().toUpperCase();
+      if (/^(?:M[12]|S\d{1,2}|WKD|L\d{1,2}|N\d{2}|E-\d)$/.test(refUpper)) {
+        lines.add(refUpper);
       }
     }
 
@@ -1125,4 +1145,515 @@ export async function fetchLiveVehicles(options?: {
     clearTimeout(timeoutId);
     options?.signal?.removeEventListener('abort', onExternalAbort);
   }
+}
+
+export interface RailStation {
+  id: string;
+  name: string;
+  coordinate: LatLng;
+}
+
+export interface RailCorridor {
+  line: string;
+  vehicleType: 'skm' | 'wkd';
+  color: string;
+  avgMinutesPerStop: number;
+  stations: RailStation[];
+}
+
+export interface RailItineraryCandidate {
+  id: string;
+  line: string;
+  vehicleType: 'skm' | 'wkd';
+  color: string;
+  headsign: string;
+  fromStation: RailStation;
+  toStation: RailStation;
+  stations: RailStation[];
+  coordinates: LatLng[];
+  stops: number;
+  distanceKm: number;
+  estimatedMinutes: number;
+  accessWalkKm: number;
+  egressWalkKm: number;
+  estimatedTotalMin: number;
+}
+
+export interface SurfaceRouteGeometry {
+  coordinates: LatLng[];
+  distanceKm: number;
+  isRealGeometry: boolean;
+}
+
+/**
+ * Curated Warsaw SKM (S1/S2/S3) and WKD rail corridors with real station coordinates
+ * so rail transit legs follow actual corridors instead of 2-point straight lines.
+ */
+export const WARSAW_RAIL_CORRIDORS: readonly RailCorridor[] = [
+  {
+    line: 'S1',
+    vehicleType: 'skm',
+    color: '#2E7D32',
+    avgMinutesPerStop: 3.1,
+    stations: [
+      { id: 's1-pruszkow', name: 'Pruszków', coordinate: { latitude: 52.1672, longitude: 20.8056 } },
+      { id: 's1-piastow', name: 'Piastów', coordinate: { latitude: 52.1816, longitude: 20.8404 } },
+      { id: 's1-ursus-niedzwiadek', name: 'Warszawa Ursus Niedźwiadek', coordinate: { latitude: 52.1932, longitude: 20.8698 } },
+      { id: 's1-ursus', name: 'Warszawa Ursus', coordinate: { latitude: 52.1991, longitude: 20.8810 } },
+      { id: 's1-wlochy', name: 'Warszawa Włochy', coordinate: { latitude: 52.2072, longitude: 20.9098 } },
+      { id: 's1-zachodnia', name: 'Warszawa Zachodnia', coordinate: { latitude: 52.2197, longitude: 20.9656 } },
+      { id: 's1-ochota', name: 'Warszawa Ochota', coordinate: { latitude: 52.2255, longitude: 20.9899 } },
+      { id: 's1-srodmiescie', name: 'Warszawa Śródmieście', coordinate: { latitude: 52.2292, longitude: 21.0079 } },
+      { id: 's1-powisle', name: 'Warszawa Powiśle', coordinate: { latitude: 52.2355, longitude: 21.0282 } },
+      { id: 's1-stadion', name: 'Warszawa Stadion', coordinate: { latitude: 52.2427, longitude: 21.0449 } },
+      { id: 's1-wschodnia', name: 'Warszawa Wschodnia', coordinate: { latitude: 52.2516, longitude: 21.0522 } },
+      { id: 's1-olszynka', name: 'Warszawa Olszynka Grochowska', coordinate: { latitude: 52.2367, longitude: 21.1038 } },
+      { id: 's1-goclawek', name: 'Warszawa Gocławek', coordinate: { latitude: 52.2302, longitude: 21.1243 } },
+      { id: 's1-wawer', name: 'Warszawa Wawer', coordinate: { latitude: 52.2165, longitude: 21.1636 } },
+    ],
+  },
+  {
+    line: 'S2',
+    vehicleType: 'skm',
+    color: '#2E7D32',
+    avgMinutesPerStop: 3.0,
+    stations: [
+      { id: 's2-lotnisko', name: 'Warszawa Lotnisko Chopina', coordinate: { latitude: 52.1656, longitude: 20.9675 } },
+      { id: 's2-sluzewiec', name: 'Warszawa Służewiec', coordinate: { latitude: 52.1763, longitude: 20.9923 } },
+      { id: 's2-zwirki', name: 'Warszawa Żwirki i Wigury', coordinate: { latitude: 52.1899, longitude: 20.9810 } },
+      { id: 's2-rakowiec', name: 'Warszawa Rakowiec', coordinate: { latitude: 52.2016, longitude: 20.9718 } },
+      { id: 's2-al-jerozolimskie', name: 'Warszawa Al. Jerozolimskie', coordinate: { latitude: 52.2055, longitude: 20.9469 } },
+      { id: 's2-zachodnia', name: 'Warszawa Zachodnia', coordinate: { latitude: 52.2197, longitude: 20.9656 } },
+      { id: 's2-ochota', name: 'Warszawa Ochota', coordinate: { latitude: 52.2255, longitude: 20.9899 } },
+      { id: 's2-srodmiescie', name: 'Warszawa Śródmieście', coordinate: { latitude: 52.2292, longitude: 21.0079 } },
+      { id: 's2-powisle', name: 'Warszawa Powiśle', coordinate: { latitude: 52.2355, longitude: 21.0282 } },
+      { id: 's2-stadion', name: 'Warszawa Stadion', coordinate: { latitude: 52.2427, longitude: 21.0449 } },
+      { id: 's2-wschodnia', name: 'Warszawa Wschodnia', coordinate: { latitude: 52.2516, longitude: 21.0522 } },
+      { id: 's2-rembertow', name: 'Warszawa Rembertów', coordinate: { latitude: 52.2587, longitude: 21.1604 } },
+    ],
+  },
+  {
+    line: 'S3',
+    vehicleType: 'skm',
+    color: '#2E7D32',
+    avgMinutesPerStop: 3.1,
+    stations: [
+      { id: 's3-lotnisko', name: 'Warszawa Lotnisko Chopina', coordinate: { latitude: 52.1656, longitude: 20.9675 } },
+      { id: 's3-sluzewiec', name: 'Warszawa Służewiec', coordinate: { latitude: 52.1763, longitude: 20.9923 } },
+      { id: 's3-zwirki', name: 'Warszawa Żwirki i Wigury', coordinate: { latitude: 52.1899, longitude: 20.9810 } },
+      { id: 's3-rakowiec', name: 'Warszawa Rakowiec', coordinate: { latitude: 52.2016, longitude: 20.9718 } },
+      { id: 's3-al-jerozolimskie', name: 'Warszawa Al. Jerozolimskie', coordinate: { latitude: 52.2055, longitude: 20.9469 } },
+      { id: 's3-zachodnia', name: 'Warszawa Zachodnia', coordinate: { latitude: 52.2197, longitude: 20.9656 } },
+      { id: 's3-wola', name: 'Warszawa Wola', coordinate: { latitude: 52.2330, longitude: 20.9598 } },
+      { id: 's3-mlynow', name: 'Warszawa Młynów', coordinate: { latitude: 52.2383, longitude: 20.9600 } },
+      { id: 's3-kolo', name: 'Warszawa Koło', coordinate: { latitude: 52.2481, longitude: 20.9562 } },
+      { id: 's3-powazki', name: 'Warszawa Powązki', coordinate: { latitude: 52.2571, longitude: 20.9685 } },
+      { id: 's3-gdanska', name: 'Warszawa Gdańska', coordinate: { latitude: 52.2587, longitude: 20.9953 } },
+      { id: 's3-zoo', name: 'Warszawa ZOO', coordinate: { latitude: 52.2621, longitude: 21.0156 } },
+      { id: 's3-praga', name: 'Warszawa Praga', coordinate: { latitude: 52.2738, longitude: 21.0273 } },
+      { id: 's3-torunska', name: 'Warszawa Toruńska', coordinate: { latitude: 52.2881, longitude: 21.0161 } },
+      { id: 's3-zeran', name: 'Warszawa Żerań', coordinate: { latitude: 52.3019, longitude: 21.0075 } },
+    ],
+  },
+  {
+    line: 'WKD',
+    vehicleType: 'wkd',
+    color: '#00838F',
+    avgMinutesPerStop: 2.8,
+    stations: [
+      { id: 'wkd-srodmiescie', name: 'Warszawa Śródmieście WKD', coordinate: { latitude: 52.2279, longitude: 21.0019 } },
+      { id: 'wkd-ochota', name: 'Warszawa Ochota WKD', coordinate: { latitude: 52.2254, longitude: 20.9891 } },
+      { id: 'wkd-zachodnia', name: 'Warszawa Zachodnia WKD', coordinate: { latitude: 52.2194, longitude: 20.9652 } },
+      { id: 'wkd-reduta', name: 'Warszawa Reduta Ordona', coordinate: { latitude: 52.2141, longitude: 20.9481 } },
+      { id: 'wkd-al-jerozolimskie', name: 'Warszawa Al. Jerozolimskie WKD', coordinate: { latitude: 52.2052, longitude: 20.9465 } },
+      { id: 'wkd-rakow', name: 'Warszawa Raków', coordinate: { latitude: 52.1952, longitude: 20.9355 } },
+      { id: 'wkd-salomea', name: 'Warszawa Salomea', coordinate: { latitude: 52.1897, longitude: 20.9228 } },
+      { id: 'wkd-opacz', name: 'Opacz', coordinate: { latitude: 52.1817, longitude: 20.8998 } },
+      { id: 'wkd-michalowice', name: 'Michałowice', coordinate: { latitude: 52.1766, longitude: 20.8780 } },
+      { id: 'wkd-pruszkow', name: 'Pruszków WKD', coordinate: { latitude: 52.1645, longitude: 20.8124 } },
+    ],
+  },
+];
+
+/**
+ * Pure graph solver finding Warsaw SKM (S1/S2/S3) and WKD corridor itineraries
+ * using curated real station sequences.
+ */
+export function findRailItineraries(
+  origin: LatLng,
+  destination: LatLng,
+  allowedTypes?: readonly TransitVehicleType[],
+  maxAccessWalkKm: number = 2.6
+): RailItineraryCandidate[] {
+  if (!isValidLatLng(origin) || !isValidLatLng(destination)) return [];
+
+  const allowSkm = !allowedTypes || allowedTypes.length === 0 || allowedTypes.includes('skm');
+  const allowWkd = !allowedTypes || allowedTypes.length === 0 || allowedTypes.includes('wkd');
+  if (!allowSkm && !allowWkd) return [];
+
+  const candidates: RailItineraryCandidate[] = [];
+
+  for (const corridor of WARSAW_RAIL_CORRIDORS) {
+    if (corridor.vehicleType === 'skm' && !allowSkm) continue;
+    if (corridor.vehicleType === 'wkd' && !allowWkd) continue;
+
+    let startIdx = 0;
+    let startDist = Infinity;
+    let endIdx = 0;
+    let endDist = Infinity;
+
+    for (let i = 0; i < corridor.stations.length; i++) {
+      const s = corridor.stations[i];
+      const dStart = getDistanceKm(origin, s.coordinate);
+      if (dStart < startDist) {
+        startDist = dStart;
+        startIdx = i;
+      }
+      const dEnd = getDistanceKm(destination, s.coordinate);
+      if (dEnd < endDist) {
+        endDist = dEnd;
+        endIdx = i;
+      }
+    }
+
+    if (
+      startIdx === endIdx ||
+      startDist > maxAccessWalkKm ||
+      endDist > maxAccessWalkKm
+    ) {
+      continue;
+    }
+
+    const forward = endIdx > startIdx;
+    const segmentStations = forward
+      ? corridor.stations.slice(startIdx, endIdx + 1)
+      : corridor.stations.slice(endIdx, startIdx + 1).reverse();
+    const coordinates = segmentStations.map((s) => s.coordinate);
+
+    let distanceKm = 0;
+    for (let i = 1; i < coordinates.length; i++) {
+      distanceKm += getDistanceKm(coordinates[i - 1], coordinates[i]);
+    }
+    const stops = segmentStations.length - 1;
+    const estimatedMinutes = Math.max(2, Math.round(stops * corridor.avgMinutesPerStop));
+    const accessWalkMin = (startDist * 1.25 / 4.8) * 60;
+    const egressWalkMin = (endDist * 1.25 / 4.8) * 60;
+    const headsign = forward
+      ? corridor.stations[corridor.stations.length - 1].name
+      : corridor.stations[0].name;
+
+    candidates.push({
+      id: `rail-${corridor.line}-${segmentStations[0].id}-${segmentStations[segmentStations.length - 1].id}`,
+      line: corridor.line,
+      vehicleType: corridor.vehicleType,
+      color: corridor.color,
+      headsign,
+      fromStation: segmentStations[0],
+      toStation: segmentStations[segmentStations.length - 1],
+      stations: segmentStations,
+      coordinates,
+      stops,
+      distanceKm,
+      estimatedMinutes,
+      accessWalkKm: startDist,
+      egressWalkKm: endDist,
+      estimatedTotalMin: Math.round(accessWalkMin + 6 + estimatedMinutes + egressWalkMin),
+    });
+  }
+
+  candidates.sort((a, b) => a.estimatedTotalMin - b.estimatedTotalMin || b.stops - a.stops);
+  return candidates;
+}
+
+function measurePolylineKm(coords: LatLng[]): number {
+  let total = 0;
+  for (let i = 1; i < coords.length; i++) {
+    total += getDistanceKm(coords[i - 1], coords[i]);
+  }
+  return total;
+}
+
+function solveTramTrackShortestPath(
+  raw: unknown,
+  from: LatLng,
+  to: LatLng,
+  maxSnapKm: number = 0.3
+): SurfaceRouteGeometry | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const elements = (raw as { elements?: unknown }).elements;
+  if (!Array.isArray(elements) || elements.length === 0) return null;
+
+  const nodes = new Map<string, LatLng>();
+  const adjacency = new Map<string, { id: string; weight: number }[]>();
+  const toKey = (pt: LatLng) => `${pt.latitude.toFixed(5)},${pt.longitude.toFixed(5)}`;
+
+  const addEdge = (a: string, b: string, weight: number) => {
+    if (a === b) return;
+    let listA = adjacency.get(a);
+    if (!listA) {
+      listA = [];
+      adjacency.set(a, listA);
+    }
+    listA.push({ id: b, weight });
+    let listB = adjacency.get(b);
+    if (!listB) {
+      listB = [];
+      adjacency.set(b, listB);
+    }
+    listB.push({ id: a, weight });
+  };
+
+  for (const el of elements) {
+    if (!el || typeof el !== 'object') continue;
+    const geom = (el as { geometry?: unknown }).geometry;
+    if (!Array.isArray(geom) || geom.length < 2) continue;
+
+    let prevKey: string | null = null;
+    let prevCoord: LatLng | null = null;
+    for (const pt of geom) {
+      if (!pt || typeof pt !== 'object') continue;
+      const lat = (pt as { lat?: unknown }).lat;
+      const lon = (pt as { lon?: unknown }).lon;
+      if (typeof lat !== 'number' || typeof lon !== 'number' || !Number.isFinite(lat) || !Number.isFinite(lon)) {
+        prevKey = null;
+        prevCoord = null;
+        continue;
+      }
+      const coord: LatLng = { latitude: lat, longitude: lon };
+      const key = toKey(coord);
+      if (!nodes.has(key)) nodes.set(key, coord);
+      if (prevKey && prevCoord) {
+        addEdge(prevKey, key, getDistanceKm(prevCoord, coord));
+      }
+      prevKey = key;
+      prevCoord = coord;
+    }
+  }
+
+  if (nodes.size < 2) return null;
+
+  let startKey: string | null = null;
+  let startBest = Infinity;
+  let endKey: string | null = null;
+  let endBest = Infinity;
+
+  for (const [key, coord] of nodes) {
+    const dStart = getDistanceKm(from, coord);
+    if (dStart < startBest) {
+      startBest = dStart;
+      startKey = key;
+    }
+    const dEnd = getDistanceKm(to, coord);
+    if (dEnd < endBest) {
+      endBest = dEnd;
+      endKey = key;
+    }
+  }
+
+  if (!startKey || !endKey || startKey === endKey || startBest > maxSnapKm || endBest > maxSnapKm) {
+    return null;
+  }
+
+  // Dijkstra shortest path over OSM tramway nodes (small local subgraph)
+  const dist = new Map<string, number>([[startKey, 0]]);
+  const prev = new Map<string, string>();
+  const visited = new Set<string>();
+  const queue: { id: string; d: number }[] = [{ id: startKey, d: 0 }];
+
+  while (queue.length > 0 && visited.size < 2500) {
+    let minIdx = 0;
+    for (let i = 1; i < queue.length; i++) {
+      if (queue[i].d < queue[minIdx].d) minIdx = i;
+    }
+    const current = queue.splice(minIdx, 1)[0];
+    if (visited.has(current.id)) continue;
+    visited.add(current.id);
+    if (current.id === endKey) break;
+
+    const neighbors = adjacency.get(current.id);
+    if (!neighbors) continue;
+    for (const edge of neighbors) {
+      if (visited.has(edge.id)) continue;
+      const nd = current.d + edge.weight;
+      if (nd < (dist.get(edge.id) ?? Infinity)) {
+        dist.set(edge.id, nd);
+        prev.set(edge.id, current.id);
+        queue.push({ id: edge.id, d: nd });
+      }
+    }
+  }
+
+  if (!prev.has(endKey)) return null;
+
+  const path: LatLng[] = [];
+  let cursor: string | undefined = endKey;
+  while (cursor) {
+    const coord = nodes.get(cursor);
+    if (coord) path.push(coord);
+    if (cursor === startKey) break;
+    cursor = prev.get(cursor);
+  }
+  path.reverse();
+  if (path.length < 2) return null;
+
+  return {
+    coordinates: path,
+    distanceKm: measurePolylineKm(path),
+    isRealGeometry: true,
+  };
+}
+
+async function fetchOsrmRoadGeometry(
+  from: LatLng,
+  to: LatLng,
+  intermediateStops: readonly LatLng[] = [],
+  externalSignal?: AbortSignal
+): Promise<SurfaceRouteGeometry | null> {
+  if (externalSignal?.aborted) throw createAbortError();
+  const points = [from, ...intermediateStops.filter(isValidLatLng), to];
+  const coordStr = points.map((p) => `${p.longitude},${p.latitude}`).join(';');
+  const url = `${CAR_GEOM_ROUTER_BASE}/${coordStr}?overview=full&geometries=geojson`;
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), CAR_GEOM_TIMEOUT_MS);
+  const onExternalAbort = () => controller.abort();
+  externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+
+  try {
+    const response = await fetch(url, {
+      signal: controller.signal,
+      headers: { Accept: 'application/json', 'User-Agent': OVERPASS_USER_AGENT },
+    });
+    if (!response.ok) return null;
+
+    const json = (await response.json()) as Record<string, unknown>;
+    if (!json || json.code !== 'Ok' || !Array.isArray(json.routes) || !json.routes[0]) {
+      return null;
+    }
+    const route = json.routes[0] as Record<string, unknown>;
+    const geom = route.geometry as Record<string, unknown> | undefined;
+    if (!geom || !Array.isArray(geom.coordinates)) return null;
+
+    const coords: LatLng[] = geom.coordinates
+      .filter(
+        (pt: unknown): pt is [number, number] =>
+          Array.isArray(pt) &&
+          pt.length >= 2 &&
+          Number.isFinite(pt[0]) &&
+          Number.isFinite(pt[1])
+      )
+      .map(([lng, lat]) => ({ latitude: lat, longitude: lng }));
+
+    if (coords.length < 2) return null;
+    const distanceKm =
+      typeof route.distance === 'number' && Number.isFinite(route.distance)
+        ? Math.max(0.05, route.distance / 1000)
+        : measurePolylineKm(coords);
+    return { coordinates: coords, distanceKm, isRealGeometry: true };
+  } catch {
+    if (externalSignal?.aborted) throw createAbortError();
+    return null;
+  } finally {
+    clearTimeout(timeoutId);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
+  }
+}
+
+/**
+ * Fetches real Warsaw track/street geometry for tram, bus, SKM, or WKD legs so
+ * transit polylines follow actual tracks, streets, and bridges instead of 2-point lines.
+ *
+ * - `tram`: tries cached Overpass `way["railway"="tram"]` shortest path first, then OSRM `routed-car`.
+ * - `bus`: uses OSRM `routed-car` between ordered stops.
+ * - `skm` / `wkd`: prefers curated rail corridor stations when matched, else OSRM `routed-car`.
+ */
+export async function fetchSurfaceRouteGeometry(
+  mode: 'tram' | 'bus' | 'skm' | 'wkd',
+  from: LatLng,
+  to: LatLng,
+  options?: {
+    line?: string;
+    intermediateStops?: LatLng[];
+    signal?: AbortSignal;
+  }
+): Promise<SurfaceRouteGeometry> {
+  if (!isValidLatLng(from) || !isValidLatLng(to)) {
+    return { coordinates: [], distanceKm: 0, isRealGeometry: false };
+  }
+  if (options?.signal?.aborted) {
+    throw createAbortError();
+  }
+
+  // 1. For tram legs, try Overpass railway=tram track graph in padded bbox
+  if (mode === 'tram') {
+    const cacheKey = `${from.latitude.toFixed(3)},${from.longitude.toFixed(3)}->${to.latitude.toFixed(3)},${to.longitude.toFixed(3)}`;
+    const cached = cachedTramTrackPaths.get(cacheKey);
+    if (cached && Date.now() - cached.fetchedAt < TRAM_CACHE_TTL_MS) {
+      return cached.result;
+    }
+
+    const pad = 0.008;
+    const south = Math.max(-90, Math.min(from.latitude, to.latitude) - pad).toFixed(5);
+    const north = Math.min(90, Math.max(from.latitude, to.latitude) + pad).toFixed(5);
+    const west = Math.max(-180, Math.min(from.longitude, to.longitude) - pad).toFixed(5);
+    const east = Math.min(180, Math.max(from.longitude, to.longitude) + pad).toFixed(5);
+    const query = `[out:json][timeout:4];way["railway"="tram"](${south},${west},${north},${east});out geom;`;
+    const body = `data=${encodeURIComponent(query)}`;
+
+    for (const endpoint of WARSAW_TRANSIT_DATA_SOURCES.overpassEndpoints) {
+      if (options?.signal?.aborted) throw createAbortError();
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), TRAM_OVERPASS_TIMEOUT_MS);
+      const onExternalAbort = () => controller.abort();
+      options?.signal?.addEventListener('abort', onExternalAbort, { once: true });
+
+      try {
+        const response = await fetch(endpoint, {
+          method: 'POST',
+          signal: controller.signal,
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            Accept: 'application/json',
+            'User-Agent': OVERPASS_USER_AGENT,
+          },
+          body,
+        });
+        if (!response.ok) continue;
+        const json = await response.json();
+        const solved = solveTramTrackShortestPath(json, from, to);
+        if (solved) {
+          if (cachedTramTrackPaths.size >= 24) {
+            const oldestKey = cachedTramTrackPaths.keys().next().value;
+            if (oldestKey !== undefined) cachedTramTrackPaths.delete(oldestKey);
+          }
+          cachedTramTrackPaths.set(cacheKey, { fetchedAt: Date.now(), result: solved });
+          return solved;
+        }
+      } catch {
+        if (options?.signal?.aborted) throw createAbortError();
+      } finally {
+        clearTimeout(timeoutId);
+        options?.signal?.removeEventListener('abort', onExternalAbort);
+      }
+    }
+  }
+
+  // 2. Street/bridge geometry via OSRM routed-car (for bus, tram fallback, or unmapped rail)
+  const roadGeom = await fetchOsrmRoadGeometry(
+    from,
+    to,
+    options?.intermediateStops ?? [],
+    options?.signal
+  );
+  if (roadGeom) {
+    return roadGeom;
+  }
+
+  // 3. Final offline fallback (explicitly flagged isRealGeometry: false)
+  const straightKm = Math.max(0.05, getDistanceKm(from, to) * 1.22);
+  return {
+    coordinates: [from, to],
+    distanceKm: straightKm,
+    isRealGeometry: false,
+  };
 }

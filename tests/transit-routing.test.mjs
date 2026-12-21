@@ -299,9 +299,11 @@ test('planRoutes skips mismatched tram-to-bus surface pairs and picks reachable 
     const mismatchedOptions = await planRoutes(origin, dest, 'transit', {
       departureTimeMs: depMs,
       includeAlerts: false,
+      preferredVehicleTypes: ['tram', 'bus'],
     });
     assert.equal(mismatchedOptions.length, 1);
     assert.equal(mismatchedOptions[0].label, 'walk_only');
+    assert.equal(mismatchedOptions[0].hasTransitLeg, false);
 
     // 2. Shared bus line with an unreachable early departure -> skips early one, waits for reachable departure
     clearZtmTransitCaches();
@@ -402,6 +404,160 @@ test('planRoutes skips WTP/Overpass fetches for very short walking trips (< 0.9 
     assert.ok(!seenUrls.some((u) => u.includes('overpass')));
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+test('planRoutes guarantees at most ONE fastest label, sets hasTransitLeg, filters preferredVehicleTypes, and uses multi-point bus/tram geometry', async () => {
+  const originalFetch = globalThis.fetch;
+  const prevProxy = process.env.EXPO_PUBLIC_ZTM_PROXY_URL;
+  delete process.env.EXPO_PUBLIC_ZTM_PROXY_URL;
+  clearZtmTransitCaches();
+
+  const origin = { latitude: 52.2301, longitude: 21.0106 }; // near Centrum (M1) / Śródmieście (SKM)
+  const dest = { latitude: 52.2542, longitude: 21.0352 }; // near Dworzec Wileński (M2) / Wschodnia (SKM)
+  const depMs = Date.parse('2026-12-21T10:00:00Z');
+
+  try {
+    globalThis.fetch = async (input, init) => {
+      const url = String(input);
+      if (url.includes('wtp.waw.pl')) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.includes('overpass')) {
+        const body = String(init?.body ?? '');
+        if (body.includes('railway"="tram"')) {
+          return new Response(
+            JSON.stringify({
+              elements: [
+                {
+                  type: 'way',
+                  id: 901,
+                  geometry: [
+                    { lat: 52.2304, lon: 21.0108 },
+                    { lat: 52.2360, lon: 21.0220 },
+                    { lat: 52.2440, lon: 21.0310 },
+                    { lat: 52.2540, lon: 21.0350 },
+                  ],
+                },
+              ],
+            }),
+            { status: 200 }
+          );
+        }
+        const isOrigin = body.includes('52.23010');
+        return new Response(
+          JSON.stringify({
+            elements: isOrigin
+              ? [
+                  {
+                    type: 'node',
+                    id: 41,
+                    lat: 52.2304,
+                    lon: 21.0108,
+                    tags: { name: 'Centrum 07', railway: 'tram_stop', tram: 'yes', route_ref: '9;22' },
+                  },
+                  {
+                    type: 'node',
+                    id: 42,
+                    lat: 52.2302,
+                    lon: 21.0110,
+                    tags: { name: 'Centrum 01', highway: 'bus_stop', bus: 'yes', route_ref: '517' },
+                  },
+                ]
+              : [
+                  {
+                    type: 'node',
+                    id: 51,
+                    lat: 52.2540,
+                    lon: 21.0350,
+                    tags: { name: 'Wileński Tram', railway: 'tram_stop', tram: 'yes', route_ref: '9' },
+                  },
+                  {
+                    type: 'node',
+                    id: 52,
+                    lat: 52.2541,
+                    lon: 21.0355,
+                    tags: { name: 'Wileński Bus', highway: 'bus_stop', bus: 'yes', route_ref: '517' },
+                  },
+                ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('routed-car')) {
+        return new Response(
+          JSON.stringify({
+            code: 'Ok',
+            routes: [
+              {
+                distance: 4200,
+                duration: 600,
+                geometry: {
+                  coordinates: [
+                    [21.0110, 52.2302],
+                    [21.0220, 52.2380],
+                    [21.0310, 52.2460],
+                    [21.0355, 52.2541],
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      return makeOsrmResponse(400, 300, origin, dest); // 5 min walk
+    };
+
+    const allRoutes = await planRoutes(origin, dest, 'transit', {
+      departureTimeMs: depMs,
+      maxOptions: 6,
+    });
+    assert.ok(allRoutes.length >= 3);
+
+    // Strictly sorted by duration asc
+    for (let i = 1; i < allRoutes.length; i++) {
+      assert.ok(allRoutes[i].totalDurationMinutes >= allRoutes[i - 1].totalDurationMinutes);
+    }
+
+    // At most ONE 'fastest' label and at most ONE 'fewest_transfers' label
+    const fastestLabels = allRoutes.filter((r) => r.label === 'fastest');
+    const fewestLabels = allRoutes.filter((r) => r.label === 'fewest_transfers');
+    assert.ok(fastestLabels.length <= 1, `Expected <=1 fastest, got ${fastestLabels.length}`);
+    assert.ok(fewestLabels.length <= 1, `Expected <=1 fewest_transfers, got ${fewestLabels.length}`);
+    if (allRoutes[0].hasTransitLeg) {
+      assert.equal(allRoutes[0].label, 'fastest');
+    }
+
+    // Tram and Bus legs carry multi-point real geometry (> 2 points)
+    const tramLeg = allRoutes.flatMap((r) => r.legs).find((l) => l.mode === 'tram');
+    const busLeg = allRoutes.flatMap((r) => r.legs).find((l) => l.mode === 'bus');
+    assert.ok(tramLeg && tramLeg.coordinates.length >= 3);
+    assert.ok(busLeg && busLeg.coordinates.length >= 3);
+
+    // walk_only alternative has hasTransitLeg === false
+    const walkAlt = allRoutes.find((r) => r.label === 'walk_only');
+    assert.ok(walkAlt);
+    assert.equal(walkAlt.hasTransitLeg, false);
+
+    // Filtering by SKM returns real multi-station SKM corridor
+    clearZtmTransitCaches();
+    const skmOnly = await planRoutes(
+      { latitude: 52.2292, longitude: 21.0079 },
+      { latitude: 52.2516, longitude: 21.0522 },
+      'transit',
+      { departureTimeMs: depMs, preferredVehicleTypes: ['skm'] }
+    );
+    const skmRoute = skmOnly.find((r) => r.legs.some((l) => l.mode === 'skm'));
+    assert.ok(skmRoute);
+    assert.equal(skmRoute.hasTransitLeg, true);
+    const skmLeg = skmRoute.legs.find((l) => l.mode === 'skm');
+    assert.ok(skmLeg && skmLeg.coordinates.length >= 4);
+  } finally {
+    globalThis.fetch = originalFetch;
+    clearZtmTransitCaches();
+    if (prevProxy === undefined) delete process.env.EXPO_PUBLIC_ZTM_PROXY_URL;
+    else process.env.EXPO_PUBLIC_ZTM_PROXY_URL = prevProxy;
   }
 });
 

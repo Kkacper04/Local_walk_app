@@ -26,9 +26,12 @@ import {
 } from './osrm';
 import {
   fetchStopDepartures,
+  fetchSurfaceRouteGeometry,
   fetchWtpServiceAlerts,
   findNearbyTransitStops,
+  findRailItineraries,
   type DepartureStatus,
+  type RailItineraryCandidate,
   type TransitAlert,
   type TransitDataSource,
   type TransitStop,
@@ -90,7 +93,8 @@ export interface TransitLeg {
 export interface PlannedRoute {
   id: string;
   mode: TravelMode;
-  label: 'fastest' | 'fewest_transfers' | 'walk_only' | 'direct';
+  label: 'fastest' | 'fewest_transfers' | 'walk_only' | 'direct' | 'alternative';
+  hasTransitLeg: boolean;
   badges: string[];
   totalDurationMinutes: number;
   totalDistanceKm: number;
@@ -115,6 +119,7 @@ export interface PlanRoutesOptions {
   includeAlerts?: boolean;
   includeNearbyStops?: boolean;
   maxOptions?: number;
+  preferredVehicleTypes?: TransitVehicleType[];
   signal?: AbortSignal;
 }
 
@@ -742,6 +747,7 @@ async function buildSingleModeRoute(
     id: `${mode}-direct`,
     mode,
     label: mode === 'walking' ? 'walk_only' : 'direct',
+    hasTransitLeg: false,
     badges: [],
     totalDurationMinutes: durationMinutes,
     totalDistanceKm: route.distanceKm,
@@ -968,7 +974,8 @@ async function buildMetroPlannedRoute(
   return {
     id: candidate.id,
     mode: 'transit',
-    label: candidate.transfers === 0 ? 'fewest_transfers' : 'fastest',
+    label: 'alternative',
+    hasTransitLeg: true,
     badges: candidate.segments.map((s) => s.line),
     totalDurationMinutes,
     totalDistanceKm,
@@ -996,10 +1003,14 @@ async function buildSurfaceTransitRoute(
   destStops: TransitStop[],
   departureTimeMs: number,
   activeAlerts: TransitAlert[],
+  targetVehicleType?: 'tram' | 'bus',
   signal?: AbortSignal
 ): Promise<PlannedRoute | null> {
+  const matchesTarget = (vt: 'tram' | 'bus') =>
+    !targetVehicleType || vt === targetVehicleType;
   const isSurface = (s: TransitStop) =>
-    s.vehicleTypes.includes('tram') || s.vehicleTypes.includes('bus');
+    (matchesTarget('tram') && s.vehicleTypes.includes('tram')) ||
+    (matchesTarget('bus') && s.vehicleTypes.includes('bus'));
   const nearOrigin = originStops.filter(
     (s) => isSurface(s) && s.distanceKm <= MAX_SURFACE_ACCESS_WALK_KM
   );
@@ -1028,9 +1039,13 @@ async function buildSurfaceTransitRoute(
       if (distKm < 0.7) continue;
 
       const commonVt: 'tram' | 'bus' | null =
-        s.vehicleTypes.includes('tram') && e.vehicleTypes.includes('tram')
+        matchesTarget('tram') &&
+        s.vehicleTypes.includes('tram') &&
+        e.vehicleTypes.includes('tram')
           ? 'tram'
-          : s.vehicleTypes.includes('bus') && e.vehicleTypes.includes('bus')
+          : matchesTarget('bus') &&
+              s.vehicleTypes.includes('bus') &&
+              e.vehicleTypes.includes('bus')
             ? 'bus'
             : null;
       if (!commonVt) continue;
@@ -1069,13 +1084,21 @@ async function buildSurfaceTransitRoute(
   );
   const lineLabel = sharedLine ?? fallbackLine ?? (isTram ? 'TRAM' : 'BUS');
   const speedKmh = isTram ? TRAM_SPEED_KMH : BUS_SPEED_KMH;
-  const rideDistanceKm = transitStraightKm * 1.22;
-  const rideMinutes = Math.max(2, Math.round((rideDistanceKm / speedKmh) * 60));
 
-  const [accessRes, egressRes] = await Promise.all([
+  const [accessRes, egressRes, surfaceGeom] = await Promise.all([
     fetchWalkLegSafe(origin, startStop.coordinate, signal),
     fetchWalkLegSafe(endStop.coordinate, destination, signal),
+    fetchSurfaceRouteGeometry(
+      vehicleType,
+      startStop.coordinate,
+      endStop.coordinate,
+      { line: lineLabel, signal }
+    ),
   ]);
+
+  const rideDistanceKm =
+    surfaceGeom.distanceKm > 0 ? surfaceGeom.distanceKm : transitStraightKm * 1.22;
+  const rideMinutes = Math.max(2, Math.round((rideDistanceKm / speedKmh) * 60));
 
   const accessMin =
     accessRes.route.distanceKm >= 0.04 ? Math.max(1, accessRes.route.durationMin) : 0;
@@ -1110,8 +1133,10 @@ async function buildSurfaceTransitRoute(
   const legs: TransitLeg[] = [];
   const steps: TransitStep[] = [];
   const warnings: string[] = [];
+  const fallbackGeometry =
+    accessRes.fallback || egressRes.fallback || !surfaceGeom.isRealGeometry;
 
-  if (accessRes.fallback || egressRes.fallback) {
+  if (fallbackGeometry) {
     warnings.push('routing_unavailable');
   }
   if (!sharedLine) {
@@ -1120,7 +1145,7 @@ async function buildSurfaceTransitRoute(
 
   if (accessMin > 0) {
     legs.push({
-      id: `surface-${startStop.id}-walk-access`,
+      id: `surface-${vehicleType}-${startStop.id}-walk-access`,
       mode: 'walk',
       color: getTransitLegColor('walk'),
       fromName: 'Start',
@@ -1140,7 +1165,7 @@ async function buildSurfaceTransitRoute(
     });
     cursorMs += accessMin * 60000;
     steps.push(
-      ...routeStepsToTransitSteps(`surface-ws`, 'walk', accessRes.route)
+      ...routeStepsToTransitSteps(`surface-${vehicleType}-ws`, 'walk', accessRes.route)
     );
   }
 
@@ -1154,7 +1179,7 @@ async function buildSurfaceTransitRoute(
   const legAlerts = matchAlertsForLeg(activeAlerts, vehicleType, lineLabel);
 
   legs.push({
-    id: `surface-${startStop.id}-${endStop.id}`,
+    id: `surface-${vehicleType}-${startStop.id}-${endStop.id}`,
     mode: vehicleType,
     line: lineLabel,
     vehicleType,
@@ -1174,12 +1199,12 @@ async function buildSurfaceTransitRoute(
     status: legStatus,
     isLive: legIsLive,
     dataSource: legIsLive ? 'ztm_proxy_live' : 'warsaw_schedule_estimate',
-    coordinates: [startStop.coordinate, endStop.coordinate],
+    coordinates: surfaceGeom.coordinates,
     alerts: legAlerts,
   });
 
   steps.push({
-    id: `surface-ride-${startStop.id}`,
+    id: `surface-${vehicleType}-ride-${startStop.id}`,
     mode: vehicleType,
     instruction: `${isTram ? 'Tramwaj' : 'Autobus'} ${lineLabel} → ${endStop.name}`,
     line: lineLabel,
@@ -1196,7 +1221,7 @@ async function buildSurfaceTransitRoute(
 
   if (egressMin > 0) {
     legs.push({
-      id: `surface-${endStop.id}-walk-egress`,
+      id: `surface-${vehicleType}-${endStop.id}-walk-egress`,
       mode: 'walk',
       color: getTransitLegColor('walk'),
       fromName: endStop.name,
@@ -1216,7 +1241,7 @@ async function buildSurfaceTransitRoute(
     });
     cursorMs += egressMin * 60000;
     steps.push(
-      ...routeStepsToTransitSteps(`surface-we`, 'walk', egressRes.route)
+      ...routeStepsToTransitSteps(`surface-${vehicleType}-we`, 'walk', egressRes.route)
     );
   }
 
@@ -1225,7 +1250,8 @@ async function buildSurfaceTransitRoute(
   return {
     id: `surface-${vehicleType}-${lineLabel}-${startStop.id}-${endStop.id}`,
     mode: 'transit',
-    label: 'fewest_transfers',
+    label: 'alternative',
+    hasTransitLeg: true,
     badges: [lineLabel],
     totalDurationMinutes,
     totalDistanceKm:
@@ -1243,13 +1269,186 @@ async function buildSurfaceTransitRoute(
     steps,
     alerts: dedupeAlerts(legs),
     warnings,
-    ...(accessRes.fallback || egressRes.fallback ? { fallbackGeometry: true } : {}),
+    ...(fallbackGeometry ? { fallbackGeometry: true } : {}),
+  };
+}
+
+async function buildRailPlannedRoute(
+  candidate: RailItineraryCandidate,
+  origin: LatLng,
+  destination: LatLng,
+  departureTimeMs: number,
+  activeAlerts: TransitAlert[],
+  signal?: AbortSignal
+): Promise<PlannedRoute> {
+  const [accessRes, egressRes] = await Promise.all([
+    fetchWalkLegSafe(origin, candidate.fromStation.coordinate, signal),
+    fetchWalkLegSafe(candidate.toStation.coordinate, destination, signal),
+  ]);
+
+  const accessMin =
+    accessRes.route.distanceKm >= 0.04 ? Math.max(1, accessRes.route.durationMin) : 0;
+  const egressMin =
+    egressRes.route.distanceKm >= 0.04 ? Math.max(1, egressRes.route.durationMin) : 0;
+  const arriveAtStopMs = departureTimeMs + accessMin * 60000;
+
+  const boardingStop: TransitStop = {
+    id: candidate.fromStation.id,
+    name: candidate.fromStation.name,
+    vehicleTypes: [candidate.vehicleType],
+    lines: [candidate.line],
+    coordinate: candidate.fromStation.coordinate,
+    distanceKm: accessRes.route.distanceKm,
+    source: 'metro_static',
+  };
+  const depResult = await fetchStopDepartures(boardingStop, {
+    maxCount: 4,
+    nowMs: arriveAtStopMs,
+    signal,
+  });
+  const reachableDep =
+    depResult.departures.find((d) => d.line === candidate.line && d.etaMinutes >= 0) ??
+    depResult.departures[0];
+  const waitMin = reachableDep ? Math.max(0, reachableDep.etaMinutes) : 6;
+
+  let cursorMs = departureTimeMs;
+  const legs: TransitLeg[] = [];
+  const steps: TransitStep[] = [];
+  const warnings: string[] = [];
+  const fallbackGeometry = accessRes.fallback || egressRes.fallback;
+  if (fallbackGeometry) warnings.push('routing_unavailable');
+
+  if (accessMin > 0) {
+    legs.push({
+      id: `${candidate.id}-walk-access`,
+      mode: 'walk',
+      color: getTransitLegColor('walk'),
+      fromName: 'Start',
+      toName: candidate.fromStation.name,
+      fromCoord: origin,
+      toCoord: candidate.fromStation.coordinate,
+      distanceKm: accessRes.route.distanceKm,
+      durationMinutes: accessMin,
+      departureTime: new Date(cursorMs).toISOString(),
+      arrivalTime: new Date(cursorMs + accessMin * 60000).toISOString(),
+      delayMinutes: null,
+      status: 'scheduled',
+      isLive: false,
+      dataSource: 'warsaw_schedule_estimate',
+      coordinates: accessRes.route.coordinates,
+      alerts: [],
+    });
+    cursorMs += accessMin * 60000;
+    steps.push(...routeStepsToTransitSteps(`${candidate.id}-ws`, 'walk', accessRes.route));
+  }
+
+  const boardMs = cursorMs + waitMin * 60000;
+  const alightMs = boardMs + candidate.estimatedMinutes * 60000;
+  const legIsLive = Boolean(reachableDep?.isLive);
+  const legAlerts = matchAlertsForLeg(activeAlerts, candidate.vehicleType, candidate.line);
+
+  legs.push({
+    id: `${candidate.id}-rail`,
+    mode: candidate.vehicleType,
+    line: candidate.line,
+    vehicleType: candidate.vehicleType,
+    color: candidate.color,
+    headsign: candidate.headsign,
+    fromName: candidate.fromStation.name,
+    toName: candidate.toStation.name,
+    fromCoord: candidate.fromStation.coordinate,
+    toCoord: candidate.toStation.coordinate,
+    stops: candidate.stops,
+    intermediateStops: candidate.stations.map((s) => ({
+      id: s.id,
+      name: s.name,
+      coordinate: s.coordinate,
+    })),
+    distanceKm: candidate.distanceKm,
+    durationMinutes: candidate.estimatedMinutes,
+    departureTime: new Date(boardMs).toISOString(),
+    arrivalTime: new Date(alightMs).toISOString(),
+    etaMinutes: waitMin,
+    delayMinutes: legIsLive ? reachableDep?.delayMinutes ?? null : null,
+    status: legIsLive ? reachableDep?.status ?? 'scheduled' : 'scheduled',
+    isLive: legIsLive,
+    dataSource: legIsLive ? 'ztm_proxy_live' : 'warsaw_schedule_estimate',
+    coordinates: candidate.coordinates,
+    alerts: legAlerts,
+  });
+
+  steps.push({
+    id: `${candidate.id}-rail-step`,
+    mode: candidate.vehicleType,
+    instruction: `${candidate.vehicleType.toUpperCase()} ${candidate.line} w kierunku ${candidate.headsign}`,
+    line: candidate.line,
+    headsign: candidate.headsign,
+    fromName: candidate.fromStation.name,
+    toName: candidate.toStation.name,
+    stopsCount: candidate.stops,
+    distanceMeters: Math.round(candidate.distanceKm * 1000),
+    durationMinutes: candidate.estimatedMinutes,
+    coordinate: candidate.fromStation.coordinate,
+  });
+
+  cursorMs = alightMs;
+
+  if (egressMin > 0) {
+    legs.push({
+      id: `${candidate.id}-walk-egress`,
+      mode: 'walk',
+      color: getTransitLegColor('walk'),
+      fromName: candidate.toStation.name,
+      toName: 'Cel',
+      fromCoord: candidate.toStation.coordinate,
+      toCoord: destination,
+      distanceKm: egressRes.route.distanceKm,
+      durationMinutes: egressMin,
+      departureTime: new Date(cursorMs).toISOString(),
+      arrivalTime: new Date(cursorMs + egressMin * 60000).toISOString(),
+      delayMinutes: null,
+      status: 'scheduled',
+      isLive: false,
+      dataSource: 'warsaw_schedule_estimate',
+      coordinates: egressRes.route.coordinates,
+      alerts: [],
+    });
+    cursorMs += egressMin * 60000;
+    steps.push(...routeStepsToTransitSteps(`${candidate.id}-we`, 'walk', egressRes.route));
+  }
+
+  const totalDurationMinutes = Math.max(1, Math.round((cursorMs - departureTimeMs) / 60000));
+  const liveSummary = summarizeRouteLiveStatus(legs);
+  return {
+    id: candidate.id,
+    mode: 'transit',
+    label: 'alternative',
+    hasTransitLeg: true,
+    badges: [candidate.line],
+    totalDurationMinutes,
+    totalDistanceKm:
+      accessRes.route.distanceKm + candidate.distanceKm + egressRes.route.distanceKm,
+    departureTime: new Date(departureTimeMs).toISOString(),
+    arrivalTime: new Date(cursorMs).toISOString(),
+    nextDepartureInMinutes: accessMin + waitMin,
+    transfers: 0,
+    walkingMinutes: accessMin + egressMin,
+    delayMinutes: liveSummary.delayMinutes,
+    status: liveSummary.status,
+    isLive: liveSummary.isLive,
+    dataSource: liveSummary.dataSource,
+    legs,
+    steps,
+    alerts: dedupeAlerts(legs),
+    warnings,
+    ...(fallbackGeometry ? { fallbackGeometry: true } : {}),
   };
 }
 
 /**
  * Plans multimodal routes between `origin` and `destination` for Warsaw.
- * Returns ranked route options (`fastest`, `fewest_transfers`, `walk_only`, or `direct`).
+ * Supports optional `preferredVehicleTypes` filter (`metro | tram | bus | skm | wkd`).
+ * Guarantees deterministic sorting and at most ONE `'fastest'` label.
  */
 export async function planRoutes(
   origin: LatLng,
@@ -1265,7 +1464,7 @@ export async function planRoutes(
   }
 
   const departureTimeMs = options?.departureTimeMs ?? Date.now();
-  const maxOptions = Math.max(1, Math.min(6, options?.maxOptions ?? 4));
+  const maxOptions = Math.max(1, Math.min(8, options?.maxOptions ?? 6));
 
   if (mode !== 'transit') {
     const route = await buildSingleModeRoute(
@@ -1278,25 +1477,33 @@ export async function planRoutes(
     return [route];
   }
 
+  const preferredSet =
+    options?.preferredVehicleTypes && options.preferredVehicleTypes.length > 0
+      ? new Set<TransitVehicleType>(options.preferredVehicleTypes)
+      : null;
+  const allowType = (vt: TransitVehicleType) => !preferredSet || preferredSet.has(vt);
+
   const straightKm = getDistanceKm(origin, destination);
   const fetchTransitData = straightKm >= 0.9;
+  const needsOverpassStops =
+    fetchTransitData && (allowType('tram') || allowType('bus'));
 
   const [alertsSnapshot, originStops, destStops, walkBaseline] = await Promise.all([
     !fetchTransitData || options?.includeAlerts === false
       ? Promise.resolve(null)
       : fetchWtpServiceAlerts({ signal: options?.signal }).catch(() => null),
-    !fetchTransitData || options?.includeNearbyStops === false
+    !needsOverpassStops || options?.includeNearbyStops === false
       ? Promise.resolve([] as TransitStop[])
       : findNearbyTransitStops(origin, {
           radiusMeters: 900,
-          limit: 8,
+          limit: 12,
           signal: options?.signal,
         }).catch(() => [] as TransitStop[]),
-    !fetchTransitData || options?.includeNearbyStops === false
+    !needsOverpassStops || options?.includeNearbyStops === false
       ? Promise.resolve([] as TransitStop[])
       : findNearbyTransitStops(destination, {
           radiusMeters: 900,
-          limit: 8,
+          limit: 12,
           signal: options?.signal,
         }).catch(() => [] as TransitStop[]),
     buildSingleModeRoute(origin, destination, 'walking', departureTimeMs, options?.signal),
@@ -1305,70 +1512,154 @@ export async function planRoutes(
   const activeAlerts = alertsSnapshot?.active ?? [];
   const planned: PlannedRoute[] = [];
 
-  // Build up to 2 Metro itineraries when trip is long enough to benefit
   if (fetchTransitData) {
-    const metroCandidates = findMetroItineraries(origin, destination).slice(0, 2);
-    for (const cand of metroCandidates) {
-      if (cand.estimatedTotalMin <= walkBaseline.totalDurationMinutes * 1.15 || straightKm >= 2.0) {
-        const built = await buildMetroPlannedRoute(
-          cand,
-          origin,
-          destination,
-          departureTimeMs,
-          activeAlerts,
-          options?.signal
-        );
-        planned.push(built);
+    const builderTasks: Promise<PlannedRoute | null>[] = [];
+
+    // 1. Metro itineraries (direct + Świętokrzyska transfer)
+    if (allowType('metro')) {
+      const metroCandidates = findMetroItineraries(origin, destination).slice(0, 2);
+      for (const cand of metroCandidates) {
+        if (
+          preferredSet ||
+          cand.estimatedTotalMin <= walkBaseline.totalDurationMinutes * 1.15 ||
+          straightKm >= 2.0
+        ) {
+          builderTasks.push(
+            buildMetroPlannedRoute(
+              cand,
+              origin,
+              destination,
+              departureTimeMs,
+              activeAlerts,
+              options?.signal
+            )
+          );
+        }
       }
     }
 
-    const surfaceRoute = await buildSurfaceTransitRoute(
-      origin,
-      destination,
-      originStops,
-      destStops,
-      departureTimeMs,
-      activeAlerts,
-      options?.signal
-    );
-    if (surfaceRoute) {
-      planned.push(surfaceRoute);
+    // 2. Dedicated Tram route (Overpass track geometry -> OSRM road fallback)
+    if (allowType('tram') && originStops.length > 0 && destStops.length > 0) {
+      builderTasks.push(
+        buildSurfaceTransitRoute(
+          origin,
+          destination,
+          originStops,
+          destStops,
+          departureTimeMs,
+          activeAlerts,
+          'tram',
+          options?.signal
+        )
+      );
+    }
+
+    // 3. Dedicated Bus route (OSRM road/bridge geometry)
+    if (allowType('bus') && originStops.length > 0 && destStops.length > 0) {
+      builderTasks.push(
+        buildSurfaceTransitRoute(
+          origin,
+          destination,
+          originStops,
+          destStops,
+          departureTimeMs,
+          activeAlerts,
+          'bus',
+          options?.signal
+        )
+      );
+    }
+
+    // 4. SKM / WKD rail corridor itineraries
+    const railTypes: TransitVehicleType[] = [];
+    if (allowType('skm')) railTypes.push('skm');
+    if (allowType('wkd')) railTypes.push('wkd');
+    if (railTypes.length > 0) {
+      const railCandidates = findRailItineraries(origin, destination, railTypes).slice(0, 2);
+      for (const railCand of railCandidates) {
+        if (
+          preferredSet ||
+          railCand.estimatedTotalMin <= walkBaseline.totalDurationMinutes * 1.2 ||
+          straightKm >= 2.5
+        ) {
+          builderTasks.push(
+            buildRailPlannedRoute(
+              railCand,
+              origin,
+              destination,
+              departureTimeMs,
+              activeAlerts,
+              options?.signal
+            )
+          );
+        }
+      }
+    }
+
+    const builtResults = await Promise.all(builderTasks);
+    for (const r of builtResults) {
+      if (r) planned.push(r);
     }
   }
 
-  // Always include walk-only alternative
+  // Include walk-only alternative when showing all modes or when no matching transit option exists
+  const includeWalkAlt =
+    !preferredSet || planned.length === 0 || straightKm <= 4.5;
   const walkAlt: PlannedRoute = {
     ...walkBaseline,
     id: 'transit-walk-only',
     mode: 'transit',
     label: 'walk_only',
+    hasTransitLeg: false,
   };
-  planned.push(walkAlt);
+  if (includeWalkAlt) {
+    planned.push(walkAlt);
+  }
 
-  // Deduplicate by id, sort transit fastest first (keeping walk_only visible)
+  // Deduplicate by id and sort strictly by duration -> transfers -> walkingMinutes
   const uniqueMap = new Map<string, PlannedRoute>();
   for (const r of planned) {
     if (!uniqueMap.has(r.id)) uniqueMap.set(r.id, r);
   }
   const unique = Array.from(uniqueMap.values());
-  unique.sort((a, b) => a.totalDurationMinutes - b.totalDurationMinutes || a.transfers - b.transfers);
 
-  // Assign crisp semantic labels
-  if (unique.length > 0) {
-    const fastest = unique[0];
-    if (fastest.label !== 'walk_only') {
-      fastest.label = 'fastest';
+  // Reset all non-walk_only transit labels before deterministic post-sort assignment
+  for (const r of unique) {
+    if (r.hasTransitLeg) {
+      r.label = 'alternative';
     }
-    const fewestTransfers = unique.find(
-      (r) => r.id !== fastest.id && r.label !== 'walk_only' && r.transfers < fastest.transfers
+  }
+
+  unique.sort(
+    (a, b) =>
+      a.totalDurationMinutes - b.totalDurationMinutes ||
+      a.transfers - b.transfers ||
+      a.walkingMinutes - b.walkingMinutes
+  );
+
+  // Assign 'fastest' ONLY to unique[0] (if it's a public transit route)
+  // Assign 'fewest_transfers' ONLY to at most one OTHER transit route with fewer transfers
+  const fastestTransit = unique[0]?.hasTransitLeg ? unique[0] : null;
+  if (fastestTransit) {
+    fastestTransit.label = 'fastest';
+    const fewest = unique.find(
+      (r) =>
+        r.id !== fastestTransit.id &&
+        r.hasTransitLeg &&
+        r.transfers < fastestTransit.transfers
     );
-    if (fewestTransfers) {
-      fewestTransfers.label = 'fewest_transfers';
+    if (fewest) {
+      fewest.label = 'fewest_transfers';
     }
   }
 
   const trimmed = unique.slice(0, maxOptions);
-  if (!trimmed.some((r) => r.id === walkAlt.id) && maxOptions >= 2) {
+  if (
+    !preferredSet &&
+    includeWalkAlt &&
+    !trimmed.some((r) => r.id === walkAlt.id) &&
+    maxOptions >= 2
+  ) {
     trimmed[trimmed.length - 1] = walkAlt;
   }
   return trimmed;
