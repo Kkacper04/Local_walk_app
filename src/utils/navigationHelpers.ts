@@ -8,6 +8,7 @@
 import type { LatLng } from './geo';
 import type {
   DepartureStatus,
+  LiveVehiclePosition,
   TransitVehicleType,
 } from '../services/ztmTransit';
 import type {
@@ -530,6 +531,128 @@ export interface RouteMapGeoJSON {
   selectedWalkLegs: GeoJSON.FeatureCollection<GeoJSON.LineString>;
   altLegs: GeoJSON.FeatureCollection<GeoJSON.LineString>;
   stops: GeoJSON.FeatureCollection<GeoJSON.Point>;
+}
+
+/**
+ * Returns crisp, high-contrast display color for a live Warsaw vehicle marker.
+ */
+export function getLiveVehicleColor(type: TransitVehicleType): string {
+  switch (type) {
+    case 'tram':
+      return '#E58A1F';
+    case 'bus':
+      return '#7C3AED';
+    case 'metro':
+      return '#0052A5';
+    case 'skm':
+      return '#059669';
+    case 'wkd':
+      return '#2563EB';
+    default:
+      return '#7C3AED';
+  }
+}
+
+/**
+ * Returns a localized short vehicle-type display label.
+ */
+export function getVehicleTypeDisplayName(
+  type: TransitVehicleType,
+  language: NavLanguage = 'pl'
+): string {
+  const isEn = language === 'en';
+  switch (type) {
+    case 'tram':
+      return isEn ? 'Tram' : 'Tramwaj';
+    case 'bus':
+      return isEn ? 'Bus' : 'Autobus';
+    case 'metro':
+      return 'Metro';
+    case 'skm':
+      return 'SKM';
+    case 'wkd':
+      return 'WKD';
+    default:
+      return isEn ? 'Vehicle' : 'Pojazd';
+  }
+}
+
+/**
+ * Formats how recently a live vehicle GPS position was updated.
+ */
+export function formatVehicleAge(
+  updatedAtIso: string | undefined | null,
+  nowMs: number = Date.now(),
+  language: NavLanguage = 'pl'
+): string {
+  if (!updatedAtIso) return '';
+  const ts = Date.parse(updatedAtIso);
+  if (!Number.isFinite(ts)) return '';
+  const ageSec = Math.max(0, Math.round((nowMs - ts) / 1000));
+  if (ageSec < 10) return language === 'en' ? 'just now' : 'przed chwilą';
+  if (ageSec < 60) return language === 'en' ? `${ageSec}s ago` : `${ageSec} s temu`;
+  const ageMin = Math.round(ageSec / 60);
+  return language === 'en' ? `${ageMin} min ago` : `${ageMin} min temu`;
+}
+
+/**
+ * Builds a MapLibre-ready GeoJSON FeatureCollection for live Warsaw GPS vehicles.
+ * Safely drops entries with invalid coordinates and preserves honest null delays
+ * whenever no GTFS-matched proxy delay is present.
+ */
+export function buildLiveVehiclesGeoJson(
+  vehicles: readonly LiveVehiclePosition[]
+): GeoJSON.FeatureCollection<GeoJSON.Point> {
+  const features: GeoJSON.Feature<GeoJSON.Point>[] = [];
+  if (!Array.isArray(vehicles)) {
+    return { type: 'FeatureCollection', features };
+  }
+
+  for (const v of vehicles) {
+    if (!v || !v.coordinate) continue;
+    const { latitude, longitude } = v.coordinate;
+    if (
+      typeof latitude !== 'number' ||
+      typeof longitude !== 'number' ||
+      !Number.isFinite(latitude) ||
+      !Number.isFinite(longitude) ||
+      latitude < -90 ||
+      latitude > 90 ||
+      longitude < -180 ||
+      longitude > 180
+    ) {
+      continue;
+    }
+
+    const color = getLiveVehicleColor(v.vehicleType);
+    const hasDelay =
+      typeof v.delayMinutes === 'number' && Number.isFinite(v.delayMinutes);
+    const safeDelay = hasDelay ? v.delayMinutes : null;
+
+    features.push({
+      type: 'Feature',
+      properties: {
+        id: String(v.id ?? ''),
+        line: typeof v.line === 'string' ? v.line.trim().slice(0, 8) : '',
+        vehicleType: v.vehicleType,
+        color,
+        label: typeof v.label === 'string' ? v.label.trim().slice(0, 12) : '',
+        delayMinutes: safeDelay,
+        status: safeDelay !== null && v.status ? v.status : null,
+        updatedAt: typeof v.updatedAt === 'string' ? v.updatedAt : '',
+        dataSource: v.dataSource,
+      },
+      geometry: {
+        type: 'Point',
+        coordinates: [longitude, latitude],
+      },
+    });
+  }
+
+  return {
+    type: 'FeatureCollection',
+    features,
+  };
 }
 
 /**
