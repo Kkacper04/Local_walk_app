@@ -72,6 +72,7 @@ export interface BottomPanelProps {
   onDynamicIconsChange?: (enabled: boolean) => void;
   mapTheme?: 'dark' | 'light';
   onToggleMapTheme?: () => void;
+  bottomOffset?: number;
   onHeightChange?: (height: number) => void;
 }
 
@@ -116,6 +117,7 @@ export function BottomPanel({
   onDynamicIconsChange,
   mapTheme = 'dark',
   onToggleMapTheme,
+  bottomOffset = 0,
   onHeightChange,
 }: BottomPanelProps) {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -148,8 +150,9 @@ export function BottomPanel({
         style={[
           styles.sheet,
           {
-            maxHeight: sheetMaxHeight,
-            paddingBottom: Math.max(insets.bottom, 16),
+            bottom: bottomOffset,
+            maxHeight: Math.max(280, sheetMaxHeight - bottomOffset),
+            paddingBottom: bottomOffset > 0 ? 14 : Math.max(insets.bottom, 16),
           },
         ]}
       >
