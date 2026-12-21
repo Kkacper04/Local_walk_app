@@ -42,9 +42,14 @@ import type { PlaceSearchResult } from '../services/nominatim';
 import {
   fetchWtpServiceAlerts,
   fetchLiveVehicles,
+  clearZtmTransitCaches,
   type TransitAlertsSnapshot,
   type LiveVehiclePosition,
 } from '../services/ztmTransit';
+import {
+  getGtfsDbStatus,
+  type GtfsDbStatus,
+} from '../services/gtfsDatabase';
 import {
   planRoutes,
   type PlannedRoute,
@@ -73,6 +78,7 @@ import {
   ActiveNavigationHud,
 } from '../components/NavigationStepsSheet';
 import { PlaceSearchModal } from '../components/PlaceSearchModal';
+import { OfflineGtfsModal } from '../components/OfflineGtfsModal';
 
 type MapTheme = 'dark' | 'light';
 
@@ -206,6 +212,9 @@ export function NavigationScreen({
   const [liveVehicles, setLiveVehicles] = useState<LiveVehiclePosition[]>([]);
   const [selectedVehicle, setSelectedVehicle] = useState<LiveVehiclePosition | null>(null);
   const [appActive, setAppActive] = useState(AppState.currentState === 'active');
+  const [gtfsModalOpen, setGtfsModalOpen] = useState(false);
+  const [gtfsStatus, setGtfsStatus] = useState<GtfsDbStatus | null>(null);
+  const [vehiclesRefreshSeq, setVehiclesRefreshSeq] = useState(0);
 
   const cameraRef = useRef<CameraRef>(null);
   const mapLoadedRef = useRef(false);
@@ -364,6 +373,30 @@ export function NavigationScreen({
   useEffect(() => {
     loadAlerts(false);
   }, [loadAlerts]);
+
+  useEffect(() => {
+    let active = true;
+    getGtfsDbStatus()
+      .then((s) => {
+        if (active && isMountedRef.current) setGtfsStatus(s);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleGtfsDbChanged = useCallback(
+    (nextStatus: GtfsDbStatus) => {
+      clearZtmTransitCaches();
+      setGtfsStatus(nextStatus);
+      setVehiclesRefreshSeq((s) => s + 1);
+      if (destination) {
+        setRetrySeq((s) => s + 1);
+      }
+    },
+    [destination]
+  );
 
   const effectiveOriginCoord = origin?.coordinate ?? gpsCoord ?? DEFAULT_WARSAW_CENTER;
 
@@ -530,7 +563,7 @@ export function NavigationScreen({
       clearInterval(timer);
       vehiclesAbortRef.current?.abort();
     };
-  }, [shouldShowLiveVehicles, appActive, vehiclePollCenter]);
+  }, [shouldShowLiveVehicles, appActive, vehiclePollCenter, vehiclesRefreshSeq]);
 
   const liveVehiclesGeoJSON = useMemo(
     () => buildLiveVehiclesGeoJson(shouldShowLiveVehicles ? liveVehicles : []),
@@ -1108,7 +1141,30 @@ export function NavigationScreen({
 
           {!destination ? (
             <View style={styles.emptyWrap}>
-              <Text style={styles.quickHeader}>{t.navQuickDestinations}</Text>
+              <View style={styles.emptyHeaderRow}>
+                <Text style={styles.quickHeader}>{t.navQuickDestinations}</Text>
+                <TouchableOpacity
+                  style={styles.gtfsChip}
+                  onPress={() => setGtfsModalOpen(true)}
+                  activeOpacity={0.78}
+                  accessibilityRole="button"
+                  accessibilityLabel={t.gtfsModalTitle}
+                >
+                  <View
+                    style={[
+                      styles.gtfsChipDot,
+                      {
+                        backgroundColor: gtfsStatus?.ready
+                          ? COLORS.success
+                          : COLORS.textMuted,
+                      },
+                    ]}
+                  />
+                  <Text style={styles.gtfsChipText} numberOfLines={1}>
+                    {gtfsStatus?.ready ? t.gtfsChipReady : t.gtfsChipMissing}
+                  </Text>
+                </TouchableOpacity>
+              </View>
               <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
@@ -1215,7 +1271,23 @@ export function NavigationScreen({
                   );
                 })}
                 {hasAnyTransitRoute && !anyLiveRoute && (
-                  <Text style={styles.disclaimerText}>{t.navScheduleDisclaimer}</Text>
+                  <TouchableOpacity
+                    style={styles.disclaimerRow}
+                    onPress={() => setGtfsModalOpen(true)}
+                    activeOpacity={0.78}
+                    accessibilityRole="button"
+                    accessibilityLabel={t.gtfsModalTitle}
+                  >
+                    <Feather
+                      name="database"
+                      size={12}
+                      color={COLORS.accentLight}
+                      style={styles.disclaimerIcon}
+                    />
+                    <Text style={[styles.disclaimerText, styles.disclaimerFlex]}>
+                      {t.navScheduleDisclaimer}
+                    </Text>
+                  </TouchableOpacity>
                 )}
                 <Text style={styles.attributionText}>
                   {mode === 'transit'
@@ -1235,6 +1307,12 @@ export function NavigationScreen({
         near={effectiveOriginCoord}
         onSelectPlace={handleSelectPlace}
         onClose={() => setSearchTarget(null)}
+      />
+
+      <OfflineGtfsModal
+        visible={gtfsModalOpen}
+        onClose={() => setGtfsModalOpen(false)}
+        onDbChanged={handleGtfsDbChanged}
       />
 
       <Modal
@@ -1525,6 +1603,7 @@ const styles = StyleSheet.create({
     ...FONTS.semibold,
     textTransform: 'uppercase',
     letterSpacing: 0.6,
+    flexShrink: 1,
   },
   quickRow: {
     flexDirection: 'row',
@@ -1781,5 +1860,43 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
     letterSpacing: 0.5,
     marginTop: SPACING.md,
+  },
+  emptyHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: SPACING.sm,
+  },
+  gtfsChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: RADIUS.pill,
+    backgroundColor: 'rgba(255, 255, 255, 0.06)',
+  },
+  gtfsChipDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  gtfsChipText: {
+    color: COLORS.textSecondary,
+    fontSize: 10.5,
+    ...FONTS.medium,
+  },
+  disclaimerRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 6,
+    paddingVertical: 4,
+  },
+  disclaimerIcon: {
+    marginTop: 2,
+  },
+  disclaimerFlex: {
+    flex: 1,
+    marginTop: 0,
   },
 });
