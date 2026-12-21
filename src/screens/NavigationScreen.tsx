@@ -17,6 +17,7 @@ import {
   StatusBar,
   ActivityIndicator,
   Linking,
+  AppState,
   useWindowDimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -31,7 +32,7 @@ import {
   type CameraRef,
   type LngLatBounds,
 } from '@maplibre/maplibre-react-native';
-import { Feather } from '@expo/vector-icons';
+import { Feather, Ionicons } from '@expo/vector-icons';
 
 import { COLORS, SPACING, RADIUS, FONTS } from '../theme';
 import { useI18n } from '../i18n';
@@ -40,7 +41,9 @@ import { isSafeHttpsUrl } from '../services/metroAlerts';
 import type { PlaceSearchResult } from '../services/nominatim';
 import {
   fetchWtpServiceAlerts,
+  fetchLiveVehicles,
   type TransitAlertsSnapshot,
+  type LiveVehiclePosition,
 } from '../services/ztmTransit';
 import {
   planRoutes,
@@ -49,12 +52,17 @@ import {
 } from '../services/transitRouting';
 import {
   QUICK_WARSAW_DESTINATIONS,
+  buildLiveVehiclesGeoJson,
   buildRoutesGeoJSON,
   computeRouteBounds,
   flattenRouteCoordinates,
+  formatVehicleAge,
+  getLiveVehicleColor,
   getVehicleTypeColor,
+  getVehicleTypeDisplayName,
   hasPublicTransitLeg,
   mapFilterToVehicleTypes,
+  resolveDepartureBadge,
   type TransitVehicleFilter,
 } from '../utils/navigationHelpers';
 import { useRouteTracking } from '../hooks/useRouteTracking';
@@ -76,6 +84,9 @@ const MAP_STYLES: Record<MapTheme, string> = {
 const MAP_THEME_STORAGE_KEY = '@WalkLoop_mapTheme';
 const DEFAULT_WARSAW_CENTER: LatLng = { latitude: 52.2297, longitude: 21.0122 };
 const GPS_TIMEOUT_MS = 9000;
+const LIVE_VEHICLES_POLL_MS = 25000;
+const LIVE_VEHICLES_RADIUS_KM = 4;
+const LIVE_VEHICLES_MAX_COUNT = 80;
 
 export interface SavedPlaceRef {
   label: string;
@@ -191,20 +202,32 @@ export function NavigationScreen({
   const [sheetHeight, setSheetHeight] = useState(210);
   const [searchBarHeight, setSearchBarHeight] = useState(172);
   const [retrySeq, setRetrySeq] = useState(0);
+  const [liveVehiclesEnabled, setLiveVehiclesEnabled] = useState(true);
+  const [liveVehicles, setLiveVehicles] = useState<LiveVehiclePosition[]>([]);
+  const [selectedVehicle, setSelectedVehicle] = useState<LiveVehiclePosition | null>(null);
+  const [appActive, setAppActive] = useState(AppState.currentState === 'active');
 
   const cameraRef = useRef<CameraRef>(null);
   const mapLoadedRef = useRef(false);
   const planAbortRef = useRef<AbortController | null>(null);
   const alertsAbortRef = useRef<AbortController | null>(null);
+  const vehiclesAbortRef = useRef<AbortController | null>(null);
+  const liveVehiclesRef = useRef<LiveVehiclePosition[]>([]);
+  liveVehiclesRef.current = liveVehicles;
   const isMountedRef = useRef(true);
   const hadInitialRoutesRef = useRef((draftState?.routes?.length ?? 0) > 0);
 
   useEffect(() => {
     isMountedRef.current = true;
+    const appSub = AppState.addEventListener('change', (nextState) => {
+      setAppActive(nextState === 'active');
+    });
     return () => {
       isMountedRef.current = false;
+      appSub.remove();
       planAbortRef.current?.abort();
       alertsAbortRef.current?.abort();
+      vehiclesAbortRef.current?.abort();
     };
   }, []);
 
@@ -445,6 +468,84 @@ export function NavigationScreen({
     () => routes.find((r) => r.id === selectedRouteId) ?? routes[0] ?? null,
     [routes, selectedRouteId]
   );
+
+  const shouldShowLiveVehicles =
+    liveVehiclesEnabled &&
+    mode === 'transit' &&
+    !(trackingActive && selectedRoute && !hasPublicTransitLeg(selectedRoute));
+
+  const vehiclePollCenter = useMemo<LatLng>(() => {
+    if (destination) {
+      return {
+        latitude: (effectiveOriginCoord.latitude + destination.coordinate.latitude) / 2,
+        longitude: (effectiveOriginCoord.longitude + destination.coordinate.longitude) / 2,
+      };
+    }
+    return gpsCoord ?? DEFAULT_WARSAW_CENTER;
+  }, [destination, effectiveOriginCoord, gpsCoord]);
+
+  // Poll real live Warsaw GPS vehicles every 25s when enabled + foregrounded + transit mode
+  useEffect(() => {
+    if (!shouldShowLiveVehicles || !appActive) {
+      vehiclesAbortRef.current?.abort();
+      if (!shouldShowLiveVehicles) {
+        setLiveVehicles([]);
+        setSelectedVehicle(null);
+      }
+      return;
+    }
+
+    let cancelled = false;
+    const poll = () => {
+      vehiclesAbortRef.current?.abort();
+      const controller = new AbortController();
+      vehiclesAbortRef.current = controller;
+
+      fetchLiveVehicles({
+        near: vehiclePollCenter,
+        radiusKm: LIVE_VEHICLES_RADIUS_KM,
+        maxCount: LIVE_VEHICLES_MAX_COUNT,
+        signal: controller.signal,
+      })
+        .then((res) => {
+          if (cancelled || controller.signal.aborted || !isMountedRef.current) return;
+          if (res.isLive) {
+            setLiveVehicles(res.vehicles);
+            setSelectedVehicle((prev) => {
+              if (!prev) return null;
+              return res.vehicles.find((v) => v.id === prev.id) ?? prev;
+            });
+          }
+        })
+        .catch(() => {
+          // Keep last valid vehicles silently on transient network blip
+        });
+    };
+
+    poll();
+    const timer = setInterval(poll, LIVE_VEHICLES_POLL_MS);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      vehiclesAbortRef.current?.abort();
+    };
+  }, [shouldShowLiveVehicles, appActive, vehiclePollCenter]);
+
+  const liveVehiclesGeoJSON = useMemo(
+    () => buildLiveVehiclesGeoJson(shouldShowLiveVehicles ? liveVehicles : []),
+    [shouldShowLiveVehicles, liveVehicles]
+  );
+
+  const handlePressLiveVehicle = useCallback((event: any) => {
+    const feat = event?.nativeEvent?.features?.[0];
+    const id = feat?.properties?.id;
+    if (!id) return;
+    const match = liveVehiclesRef.current.find((v) => v.id === String(id));
+    if (match) {
+      setSelectedVehicle(match);
+    }
+  }, []);
 
   const routesGeoJSON = useMemo(
     () => buildRoutesGeoJSON(routes, selectedRoute?.id ?? null),
@@ -736,6 +837,41 @@ export function NavigationScreen({
           />
         </GeoJSONSource>
 
+        {/* Live Warsaw GPS vehicles (buses & trams) */}
+        {shouldShowLiveVehicles && liveVehiclesGeoJSON.features.length > 0 && (
+          <GeoJSONSource
+            id="nav-live-vehicles"
+            data={liveVehiclesGeoJSON}
+            onPress={handlePressLiveVehicle}
+            hitbox={{ top: 14, right: 14, bottom: 14, left: 14 }}
+          >
+            <Layer
+              id="nav-live-vehicles-circle"
+              type="circle"
+              paint={{
+                'circle-radius': 9.5,
+                'circle-color': ['get', 'color'],
+                'circle-stroke-width': 1.8,
+                'circle-stroke-color': isLightMap ? '#FFFFFF' : '#121412',
+              }}
+            />
+            <Layer
+              id="nav-live-vehicles-label"
+              type="symbol"
+              layout={{
+                'text-field': ['get', 'line'],
+                'text-font': ['Noto Sans Regular'],
+                'text-size': 8.5,
+                'text-allow-overlap': false,
+                'text-ignore-placement': false,
+              }}
+              paint={{
+                'text-color': '#FFFFFF',
+              }}
+            />
+          </GeoJSONSource>
+        )}
+
         {/* Origin pin */}
         <GeoJSONSource id="nav-origin-pin" data={originGeoJSON}>
           <Layer
@@ -800,24 +936,137 @@ export function NavigationScreen({
       )}
 
       {!trackingActive && (
-        <TouchableOpacity
+        <View
           style={[
-            styles.recenterBtn,
-            isLightMap ? styles.floatingLight : styles.floatingDark,
+            styles.rightFabStack,
             { bottom: tabBarHeight + sheetHeight + 14 },
           ]}
-          onPress={() => void handleRecenter()}
-          activeOpacity={0.8}
-          accessibilityRole="button"
-          accessibilityLabel={t.navRecenter}
+          pointerEvents="box-none"
         >
-          <Feather
-            name="crosshair"
-            size={19}
-            color={isLightMap ? '#141615' : COLORS.textPrimary}
-          />
-        </TouchableOpacity>
+          {mode === 'transit' && (
+            <TouchableOpacity
+              style={[
+                styles.fabBtn,
+                liveVehiclesEnabled
+                  ? styles.fabLiveActive
+                  : isLightMap
+                    ? styles.floatingLight
+                    : styles.floatingDark,
+              ]}
+              onPress={() => {
+                setLiveVehiclesEnabled((prev) => {
+                  const next = !prev;
+                  if (!next) setSelectedVehicle(null);
+                  return next;
+                });
+              }}
+              activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityLabel={t.navLiveVehiclesToggle}
+              accessibilityState={{ selected: liveVehiclesEnabled }}
+            >
+              <Ionicons
+                name="bus-outline"
+                size={19}
+                color={
+                  liveVehiclesEnabled
+                    ? '#FFFFFF'
+                    : isLightMap
+                      ? '#141615'
+                      : COLORS.textPrimary
+                }
+              />
+            </TouchableOpacity>
+          )}
+
+          <TouchableOpacity
+            style={[
+              styles.fabBtn,
+              isLightMap ? styles.floatingLight : styles.floatingDark,
+            ]}
+            onPress={() => void handleRecenter()}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel={t.navRecenter}
+          >
+            <Feather
+              name="crosshair"
+              size={19}
+              color={isLightMap ? '#141615' : COLORS.textPrimary}
+            />
+          </TouchableOpacity>
+        </View>
       )}
+
+      {selectedVehicle && shouldShowLiveVehicles && !trackingActive && (() => {
+        const vColor = getLiveVehicleColor(selectedVehicle.vehicleType);
+        const hasDelay =
+          typeof selectedVehicle.delayMinutes === 'number' &&
+          Number.isFinite(selectedVehicle.delayMinutes);
+        const delayBadge = hasDelay
+          ? resolveDepartureBadge(
+              selectedVehicle.status ?? 'on_time',
+              selectedVehicle.delayMinutes ?? null,
+              true,
+              language
+            )
+          : null;
+        const ageText = formatVehicleAge(selectedVehicle.updatedAt, Date.now(), language);
+        return (
+          <View
+            style={[
+              styles.vehicleCard,
+              { bottom: tabBarHeight + sheetHeight + 14 },
+            ]}
+          >
+            <View style={[styles.vehicleLineBadge, { backgroundColor: vColor }]}>
+              <Text style={styles.vehicleLineText}>{selectedVehicle.line || '?'}</Text>
+            </View>
+            <View style={styles.vehicleTextCol}>
+              <View style={styles.vehicleTitleRow}>
+                <Text style={styles.vehicleTitle} numberOfLines={1}>
+                  {getVehicleTypeDisplayName(selectedVehicle.vehicleType, language)}
+                  {selectedVehicle.label ? ` #${selectedVehicle.label}` : ''}
+                </Text>
+                <View style={styles.vehicleLivePill}>
+                  <View
+                    style={[
+                      styles.vehicleLiveDot,
+                      {
+                        backgroundColor:
+                          delayBadge?.kind === 'live_delayed'
+                            ? COLORS.error
+                            : delayBadge?.kind === 'live_early'
+                              ? COLORS.water
+                              : COLORS.success,
+                      },
+                    ]}
+                  />
+                  <Text style={styles.vehicleLiveText} numberOfLines={1}>
+                    {delayBadge ? delayBadge.label : t.navLiveVehiclesGpsOnly}
+                  </Text>
+                </View>
+              </View>
+              <Text style={styles.vehicleSub} numberOfLines={1}>
+                {selectedVehicle.nextStopName
+                  ? `${t.navLiveVehiclesNextStop}: ${selectedVehicle.nextStopName}`
+                  : ''}
+                {selectedVehicle.nextStopName && ageText ? ' · ' : ''}
+                {ageText}
+              </Text>
+            </View>
+            <TouchableOpacity
+              style={styles.vehicleCloseBtn}
+              onPress={() => setSelectedVehicle(null)}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityRole="button"
+              accessibilityLabel={t.close}
+            >
+              <Feather name="x" size={16} color={COLORS.textSecondary} />
+            </TouchableOpacity>
+          </View>
+        );
+      })()}
 
       {trackingActive && selectedRoute ? (
         <ActiveNavigationHud
@@ -884,7 +1133,11 @@ export function NavigationScreen({
                   </TouchableOpacity>
                 ))}
               </ScrollView>
-              <Text style={styles.attributionText}>{t.navDataAttribution}</Text>
+              <Text style={styles.attributionText}>
+                {shouldShowLiveVehicles && liveVehicles.length > 0
+                  ? `${t.navDataAttribution} · ${t.navLiveVehiclesAttribution}`
+                  : t.navDataAttribution}
+              </Text>
             </View>
           ) : planning ? (
             <View style={styles.stateBox}>
@@ -964,7 +1217,9 @@ export function NavigationScreen({
                 )}
                 <Text style={styles.attributionText}>
                   {mode === 'transit'
-                    ? t.navDataAttribution
+                    ? shouldShowLiveVehicles && liveVehicles.length > 0
+                      ? `${t.navDataAttribution} · ${t.navLiveVehiclesAttribution}`
+                      : t.navDataAttribution
                     : 'OpenStreetMap · OSRM'}
                 </Text>
               </ScrollView>
@@ -1123,15 +1378,103 @@ const styles = StyleSheet.create({
     shadowRadius: 8,
     elevation: 4,
   },
-  recenterBtn: {
+  rightFabStack: {
     position: 'absolute',
     right: 14,
+    gap: 10,
+    alignItems: 'center',
+    zIndex: 10,
+  },
+  fabBtn: {
     width: 44,
     height: 44,
     borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
-    zIndex: 10,
+  },
+  fabLiveActive: {
+    backgroundColor: COLORS.accent,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.3,
+    shadowRadius: 8,
+    elevation: 6,
+  },
+  vehicleCard: {
+    position: 'absolute',
+    left: 14,
+    right: 70,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: 'rgba(22, 26, 23, 0.96)',
+    borderRadius: 16,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.35,
+    shadowRadius: 10,
+    elevation: 12,
+    zIndex: 14,
+  },
+  vehicleLineBadge: {
+    minWidth: 34,
+    height: 28,
+    paddingHorizontal: 7,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  vehicleLineText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    ...FONTS.bold,
+  },
+  vehicleTextCol: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  vehicleTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  vehicleTitle: {
+    color: COLORS.textPrimary,
+    fontSize: 13,
+    ...FONTS.semibold,
+  },
+  vehicleLivePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: RADIUS.pill,
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
+  },
+  vehicleLiveDot: {
+    width: 5.5,
+    height: 5.5,
+    borderRadius: 3,
+  },
+  vehicleLiveText: {
+    color: COLORS.textPrimary,
+    fontSize: 10.5,
+    ...FONTS.semibold,
+  },
+  vehicleSub: {
+    color: COLORS.textMuted,
+    fontSize: 11,
+  },
+  vehicleCloseBtn: {
+    width: 28,
+    height: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   sheet: {
     position: 'absolute',

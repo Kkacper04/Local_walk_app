@@ -25,6 +25,7 @@ registerHooks({
 
 const {
   QUICK_WARSAW_DESTINATIONS,
+  buildLiveVehiclesGeoJson,
   buildRoutesGeoJSON,
   computeRouteBounds,
   flattenRouteCoordinates,
@@ -35,8 +36,11 @@ const {
   formatStepDistance,
   formatStopWaitMinutes,
   formatTransfersLabel,
+  formatVehicleAge,
   getLegDisplayColor,
+  getLiveVehicleColor,
   getRouteLabelText,
+  getVehicleTypeDisplayName,
   hasPublicTransitLeg,
   mapFilterToVehicleTypes,
   resolveDepartureBadge,
@@ -325,4 +329,69 @@ test('mapFilterToVehicleTypes and formatStopWaitMinutes map filters and wait lab
   assert.equal(formatStopWaitMinutes(0, 'pl'), 'odjazd teraz');
   assert.equal(formatStopWaitMinutes(0, 'en'), 'departing now');
   assert.equal(formatStopWaitMinutes(null, 'pl'), '');
+});
+
+test('buildLiveVehiclesGeoJson filters invalid coords and keeps null delays honest', () => {
+  const nowMs = Date.parse('2026-12-21T12:00:30.000Z');
+  const vehicles = [
+    {
+      id: 'V/17/1',
+      line: '17',
+      vehicleType: 'tram',
+      coordinate: { latitude: 52.2304, longitude: 21.0106 },
+      label: '3426',
+      delayMinutes: null,
+      updatedAt: '2026-12-21T12:00:15.000Z',
+      dataSource: 'gtfs_rt_mkuran_live',
+    },
+    {
+      id: 'V/514/2',
+      line: '514',
+      vehicleType: 'bus',
+      coordinate: { latitude: 52.2297, longitude: 21.0122 },
+      label: '8338',
+      delayMinutes: 4,
+      status: 'delayed',
+      updatedAt: '2026-12-21T12:00:25.000Z',
+      dataSource: 'ztm_proxy_live',
+    },
+    {
+      id: 'BAD/1',
+      line: '999',
+      vehicleType: 'bus',
+      coordinate: { latitude: Number.NaN, longitude: 21.0 },
+      updatedAt: '2026-12-21T12:00:00.000Z',
+      dataSource: 'gtfs_rt_mkuran_live',
+    },
+    {
+      id: 'BAD/2',
+      line: '998',
+      vehicleType: 'tram',
+      coordinate: { latitude: 95, longitude: 21.0 },
+      updatedAt: '2026-12-21T12:00:00.000Z',
+      dataSource: 'gtfs_rt_mkuran_live',
+    },
+  ];
+
+  const fc = buildLiveVehiclesGeoJson(vehicles);
+  assert.equal(fc.type, 'FeatureCollection');
+  assert.equal(fc.features.length, 2);
+
+  const tram = fc.features[0];
+  assert.equal(tram.properties.line, '17');
+  assert.equal(tram.properties.color, getLiveVehicleColor('tram'));
+  assert.equal(tram.properties.delayMinutes, null);
+  assert.equal(tram.properties.status, null);
+  assert.deepEqual(tram.geometry.coordinates, [21.0106, 52.2304]);
+
+  const bus = fc.features[1];
+  assert.equal(bus.properties.line, '514');
+  assert.equal(bus.properties.color, getLiveVehicleColor('bus'));
+  assert.equal(bus.properties.delayMinutes, 4);
+  assert.equal(bus.properties.status, 'delayed');
+
+  assert.equal(getVehicleTypeDisplayName('tram', 'pl'), 'Tramwaj');
+  assert.equal(getVehicleTypeDisplayName('bus', 'en'), 'Bus');
+  assert.equal(formatVehicleAge('2026-12-21T12:00:25.000Z', nowMs, 'pl'), 'przed chwilą');
+  assert.equal(formatVehicleAge('2026-12-21T12:00:15.000Z', nowMs, 'en'), '15s ago');
 });
