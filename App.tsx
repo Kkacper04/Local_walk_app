@@ -10,9 +10,10 @@
  * (Spacery persists saved routes, history, language, and theme in AsyncStorage).
  */
 
-import React, { useState, useCallback } from 'react';
-import { View, StyleSheet } from 'react-native';
+import React, { useState, useCallback, useEffect } from 'react';
+import { View, StyleSheet, AppState } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { I18nProvider } from './src/i18n';
 import { WalkMapScreen } from './src/screens/WalkMapScreen';
 import {
@@ -24,6 +25,10 @@ import {
   getAppTabBarHeight,
   type AppTabKey,
 } from './src/components/AppTabBar';
+import {
+  DYNAMIC_ICONS_KEY,
+  flushPendingDynamicIcon,
+} from './src/utils/dynamicIcon';
 import { COLORS } from './src/theme';
 
 function AppShell() {
@@ -35,10 +40,25 @@ function AppShell() {
     origin: null,
     destination: null,
     mode: 'transit',
+    vehicleFilter: 'all',
     routes: [],
     selectedRouteId: null,
     detailsOpen: false,
   });
+
+  // Safely flush dynamic-icon launcher alias changes only when app enters background
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'background') {
+        AsyncStorage.getItem(DYNAMIC_ICONS_KEY)
+          .then((stored) =>
+            flushPendingDynamicIcon(stored !== 'false', { appStateOverride: nextState })
+          )
+          .catch(() => {});
+      }
+    });
+    return () => sub.remove();
+  }, []);
 
   const hideTabBar =
     (activeTab === 'navigation' && navTrackingActive) ||

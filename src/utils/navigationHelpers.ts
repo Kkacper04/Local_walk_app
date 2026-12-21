@@ -18,6 +18,79 @@ import type {
   TravelMode,
 } from '../services/transitRouting';
 export type NavLanguage = 'pl' | 'en';
+export type TransitVehicleFilter = 'all' | 'metro' | 'tram' | 'bus' | 'rail';
+
+export const TRANSIT_VEHICLE_FILTERS: readonly TransitVehicleFilter[] = [
+  'all',
+  'metro',
+  'tram',
+  'bus',
+  'rail',
+];
+
+const PUBLIC_TRANSIT_LEG_MODES = new Set<TransitLegMode>([
+  'metro',
+  'tram',
+  'bus',
+  'skm',
+  'wkd',
+]);
+
+/**
+ * Returns true iff the route contains at least one public transit leg
+ * (metro, tram, bus, SKM, or WKD). Pure walking/cycling/driving alternatives
+ * (including `walk_only` inside transit mode) return false so schedule badges
+ * and departure countdowns are never falsely displayed on non-transit trips.
+ */
+export function hasPublicTransitLeg(
+  route: Pick<PlannedRoute, 'legs'> & { hasTransitLeg?: boolean } | null | undefined
+): boolean {
+  if (!route) return false;
+  if (typeof route.hasTransitLeg === 'boolean') {
+    return route.hasTransitLeg;
+  }
+  return Array.isArray(route.legs) && route.legs.some((l) => PUBLIC_TRANSIT_LEG_MODES.has(l.mode));
+}
+
+/**
+ * Maps a compact UI filter chip to `PlanRoutesOptions.preferredVehicleTypes`.
+ * `'all'` returns `undefined` (include every available Warsaw transit mode).
+ */
+export function mapFilterToVehicleTypes(
+  filter: TransitVehicleFilter
+): TransitVehicleType[] | undefined {
+  switch (filter) {
+    case 'metro':
+      return ['metro'];
+    case 'tram':
+      return ['tram'];
+    case 'bus':
+      return ['bus'];
+    case 'rail':
+      return ['skm', 'wkd'];
+    case 'all':
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * Formats mid-trip station wait wording clearly (distinguishing transfer wait
+ * from total door-to-stop countdown).
+ */
+export function formatStopWaitMinutes(
+  waitMinutes: number | null | undefined,
+  language: NavLanguage = 'pl'
+): string {
+  if (waitMinutes === null || waitMinutes === undefined || !Number.isFinite(waitMinutes)) {
+    return '';
+  }
+  const rounded = Math.max(0, Math.round(waitMinutes));
+  if (rounded <= 0) {
+    return language === 'en' ? 'departing now' : 'odjazd teraz';
+  }
+  return language === 'en' ? `${rounded} min wait` : `${rounded} min czekania`;
+}
 
 function formatStopsCount(stops: number, language: NavLanguage): string {
   const n = Math.max(0, Math.round(stops));
@@ -392,7 +465,7 @@ export function getRouteLabelText(
     case 'direct':
       return language === 'en' ? 'Direct' : 'Bezpośrednia';
     case 'alternative':
-      return language === 'en' ? 'Alternative' : 'Alternatywa';
+      return language === 'en' ? 'Option' : 'Opcja';
   }
 }
 

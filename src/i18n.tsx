@@ -216,6 +216,11 @@ export interface Translations {
   navDataAttribution: string;
   navUseGpsOrigin: string;
   navAlertsLoadError: string;
+  navFilterAll: string;
+  navFilterMetro: string;
+  navFilterTram: string;
+  navFilterBus: string;
+  navFilterRail: string;
 }
 
 const translations: Record<Language, Translations> = {
@@ -433,6 +438,11 @@ const translations: Record<Language, Translations> = {
     navDataAttribution: 'Dane: WTP / ZTM Warszawa · OpenStreetMap · OSRM',
     navUseGpsOrigin: 'Użyj GPS',
     navAlertsLoadError: 'Nie udało się załadować alertów WTP.',
+    navFilterAll: 'Wszystkie',
+    navFilterMetro: 'Metro',
+    navFilterTram: 'Tramwaj',
+    navFilterBus: 'Autobus',
+    navFilterRail: 'SKM / WKD',
   },
   en: {
     activity: 'Activity',
@@ -640,6 +650,11 @@ const translations: Record<Language, Translations> = {
     navDataAttribution: 'Data: WTP / ZTM Warszawa · OpenStreetMap · OSRM',
     navUseGpsOrigin: 'Use GPS',
     navAlertsLoadError: 'Failed to load WTP alerts.',
+    navFilterAll: 'All',
+    navFilterMetro: 'Metro',
+    navFilterTram: 'Tram',
+    navFilterBus: 'Bus',
+    navFilterRail: 'SKM / WKD',
   },
 };
 

@@ -2,6 +2,8 @@ export type IconVariant = 'morning' | 'day' | 'evening' | 'night';
 
 export const DYNAMIC_ICONS_KEY = '@WalkLoop_dynamicIcons';
 
+let pendingDynamicIconsEnabled: boolean | null = null;
+
 function isIconVariant(value: unknown): value is IconVariant {
   return (
     value === 'morning' ||
@@ -9,6 +11,18 @@ function isIconVariant(value: unknown): value is IconVariant {
     value === 'evening' ||
     value === 'night'
   );
+}
+
+/**
+ * Returns true only when it is safe to invoke Android PackageManager
+ * `setComponentEnabledSetting` on launcher `<activity-alias>` entries.
+ * On Android 16+, disabling the active task's launcher alias while foregrounded
+ * causes WindowManager to immediately close the app task.
+ */
+export function shouldApplyDynamicIconNow(
+  appState: string | null | undefined
+): boolean {
+  return appState === 'background' || appState === 'inactive';
 }
 
 /**
@@ -75,29 +89,61 @@ interface DynamicIconNativeModule {
   applyIconForCurrentTime?: () => Promise<unknown>;
 }
 
-function getNativeModule(): DynamicIconNativeModule | null {
+function getReactNative(): {
+  NativeModules?: { DynamicIconModule?: DynamicIconNativeModule };
+  AppState?: { currentState?: string | null };
+} | null {
   try {
     // Guarded lazy require so `node --test` can import this file without React Native.
     // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const rn = require('react-native');
-    return rn?.NativeModules?.DynamicIconModule ?? null;
+    return require('react-native');
   } catch {
     return null;
   }
 }
 
+function getNativeModule(): DynamicIconNativeModule | null {
+  return getReactNative()?.NativeModules?.DynamicIconModule ?? null;
+}
+
+function getCurrentAppState(): string | null {
+  const rn = getReactNative();
+  return rn?.AppState?.currentState ?? null;
+}
+
+/**
+ * Queues a dynamic-icon preference sync to be flushed once the app moves
+ * to the background (preventing foreground task kills on Android 16+).
+ */
+export function queueDynamicIconsSync(enabled: boolean): void {
+  pendingDynamicIconsEnabled = enabled;
+}
+
 /**
  * Synchronizes the user's dynamic-icons preference with the native Android module.
- * Returns the applied `IconVariant`, or `null` if unavailable (e.g. web/tests).
+ * Automatically defers (returns `null`) if the app is currently foregrounded (`active`)
+ * unless `allowForegroundSwitch` is explicitly true.
  */
 export async function syncDynamicIconsNative(
-  enabled: boolean
+  enabled: boolean,
+  options?: { allowForegroundSwitch?: boolean; appStateOverride?: string | null }
 ): Promise<IconVariant | null> {
+  const state =
+    options?.appStateOverride !== undefined
+      ? options.appStateOverride
+      : getCurrentAppState();
+
+  if (!options?.allowForegroundSwitch && state !== null && !shouldApplyDynamicIconNow(state)) {
+    pendingDynamicIconsEnabled = enabled;
+    return null;
+  }
+
   const mod = getNativeModule();
   if (!mod?.setDynamicIconsEnabled) {
     return null;
   }
   try {
+    pendingDynamicIconsEnabled = null;
     const result = await mod.setDynamicIconsEnabled(enabled);
     return isIconVariant(result) ? result : null;
   } catch {
@@ -106,10 +152,23 @@ export async function syncDynamicIconsNative(
 }
 
 /**
- * Triggers an immediate native icon check/switch for the current local time.
- * Returns the applied `IconVariant`, or `null` if unavailable.
+ * Triggers a native icon check/switch for the current local time.
+ * Automatically skips (returns `null`) if the app is currently foregrounded (`active`)
+ * unless `allowForegroundSwitch` is explicitly true.
  */
-export async function applyDynamicIconNow(): Promise<IconVariant | null> {
+export async function applyDynamicIconNow(options?: {
+  allowForegroundSwitch?: boolean;
+  appStateOverride?: string | null;
+}): Promise<IconVariant | null> {
+  const state =
+    options?.appStateOverride !== undefined
+      ? options.appStateOverride
+      : getCurrentAppState();
+
+  if (!options?.allowForegroundSwitch && state !== null && !shouldApplyDynamicIconNow(state)) {
+    return null;
+  }
+
   const mod = getNativeModule();
   if (!mod?.applyIconForCurrentTime) {
     return null;
@@ -120,4 +179,26 @@ export async function applyDynamicIconNow(): Promise<IconVariant | null> {
   } catch {
     return null;
   }
+}
+
+/**
+ * Flushes any queued dynamic-icon preference change or refreshes the icon
+ * once the app transitions to background/inactive.
+ */
+export async function flushPendingDynamicIcon(
+  fallbackEnabled: boolean,
+  options?: { appStateOverride?: string | null }
+): Promise<IconVariant | null> {
+  if (pendingDynamicIconsEnabled !== null) {
+    const targetEnabled = pendingDynamicIconsEnabled;
+    return syncDynamicIconsNative(targetEnabled, {
+      appStateOverride: options?.appStateOverride,
+    });
+  }
+  if (fallbackEnabled) {
+    return applyDynamicIconNow({
+      appStateOverride: options?.appStateOverride,
+    });
+  }
+  return null;
 }
