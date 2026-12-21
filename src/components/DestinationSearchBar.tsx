@@ -1,7 +1,10 @@
 /**
- * DestinationSearchBar.tsx — Google Maps–style origin/destination header
- * with swap button, full-width 4-mode row (zero clipping on 360dp+ screens),
- * always-visible WTP alerts pill, and transit vehicle filter chips.
+ * DestinationSearchBar.tsx — Sleek Google Maps–style top search bar.
+ *
+ * - Home state (no destination): single floating search pill ("Dokąd jedziesz?")
+ *   + separate 48×48 floating WTP alerts button with clean corner count badge.
+ * - Route state (destination chosen): compact single-surface origin/destination
+ *   card, soft borderless 4-mode switcher, and airy transit vehicle filter chips.
  */
 
 import React from 'react';
@@ -84,10 +87,11 @@ export function DestinationSearchBar({
   };
 
   const surfaceStyle = isLightMap ? styles.surfaceLight : styles.surfaceDark;
+  const surfaceBg = isLightMap ? 'rgba(255, 255, 255, 0.96)' : '#1C1F1D';
   const textMain = isLightMap ? '#141615' : COLORS.textPrimary;
   const textSub = isLightMap ? '#5A615B' : COLORS.textMuted;
   const gpsAccent = isLightMap ? COLORS.accent : COLORS.accentLight;
-  const hairline = isLightMap ? 'rgba(17, 19, 18, 0.10)' : COLORS.border;
+  const hairline = isLightMap ? 'rgba(17, 19, 18, 0.09)' : 'rgba(255, 255, 255, 0.07)';
   const alertDotColor =
     activeAlertsCount > 0
       ? COLORS.error
@@ -95,8 +99,80 @@ export function DestinationSearchBar({
         ? COLORS.textMuted
         : COLORS.success;
 
-  const canSwap = Boolean(destinationLabel);
+  const renderAlertsFab = (size: number) => (
+    <TouchableOpacity
+      style={[
+        styles.alertsFab,
+        surfaceStyle,
+        {
+          width: size,
+          height: size,
+          borderRadius: size / 2,
+        },
+      ]}
+      onPress={onOpenAlerts}
+      activeOpacity={0.8}
+      accessibilityRole="button"
+      accessibilityLabel={
+        activeAlertsCount > 0
+          ? `${t.navAlertsButton} (${activeAlertsCount})`
+          : t.navAlertsButton
+      }
+    >
+      <Feather name="bell" size={18} color={textMain} />
+      {activeAlertsCount > 0 ? (
+        <View
+          style={[
+            styles.badgeCount,
+            { backgroundColor: COLORS.error, borderColor: surfaceBg },
+          ]}
+        >
+          <Text style={styles.badgeCountText} numberOfLines={1}>
+            {activeAlertsCount > 9 ? '9+' : String(activeAlertsCount)}
+          </Text>
+        </View>
+      ) : (
+        <View
+          style={[
+            styles.badgeDot,
+            { backgroundColor: alertDotColor, borderColor: surfaceBg },
+          ]}
+        />
+      )}
+    </TouchableOpacity>
+  );
 
+  // Home state: sleek single floating Google Maps–style pill + circular alerts button
+  if (!destinationLabel) {
+    return (
+      <View
+        style={[styles.container, { top: topOffset }]}
+        pointerEvents="box-none"
+        onLayout={(e) => {
+          const h = Math.round(e.nativeEvent.layout.height);
+          if (h > 0) onHeightChange?.(h);
+        }}
+      >
+        <View style={styles.homeRow}>
+          <TouchableOpacity
+            style={[styles.homePill, surfaceStyle]}
+            onPress={onPressDestination}
+            activeOpacity={0.82}
+            accessibilityRole="button"
+            accessibilityLabel={t.navPickDestination}
+          >
+            <Feather name="search" size={18} color={gpsAccent} />
+            <Text style={[styles.homePillText, { color: textMain }]} numberOfLines={1}>
+              {t.navDestPlaceholder}
+            </Text>
+          </TouchableOpacity>
+          {renderAlertsFab(48)}
+        </View>
+      </View>
+    );
+  }
+
+  // Active route state: compact single surface + soft pill modes + airy transit filters
   return (
     <View
       style={[styles.container, { top: topOffset }]}
@@ -106,114 +182,93 @@ export function DestinationSearchBar({
         if (h > 0) onHeightChange?.(h);
       }}
     >
-      <View style={[styles.card, surfaceStyle]}>
-        <View style={styles.rail}>
-          <View
-            style={[
-              styles.originDot,
-              { borderColor: isLightMap ? '#FFFFFF' : COLORS.bgSecondary },
-            ]}
-          />
-          <View style={[styles.connectorLine, { backgroundColor: hairline }]} />
-          <Feather name="map-pin" size={14} color={COLORS.route} />
-        </View>
+      <View style={styles.activeTopRow}>
+        <View style={[styles.card, surfaceStyle]}>
+          <View style={styles.rail}>
+            <View style={[styles.originDot, { backgroundColor: gpsAccent }]} />
+            <View style={[styles.connectorLine, { backgroundColor: hairline }]} />
+            <View style={styles.destDot} />
+          </View>
 
-        <View style={styles.fieldsCol}>
-          <TouchableOpacity
-            style={[styles.fieldRow, { borderBottomColor: hairline, borderBottomWidth: 1 }]}
-            onPress={onPressOrigin}
-            activeOpacity={0.7}
-            accessibilityRole="button"
-            accessibilityLabel={t.navPickOrigin}
-          >
-            <Text
-              style={[
-                styles.fieldText,
-                { color: originIsGps ? gpsAccent : textMain },
-              ]}
-              numberOfLines={1}
-            >
-              {originLabel}
-            </Text>
-            {originIsGps && (
-              <Feather name="crosshair" size={13} color={gpsAccent} />
-            )}
-          </TouchableOpacity>
-
-          <View style={styles.destRow}>
+          <View style={styles.fieldsCol}>
             <TouchableOpacity
-              style={styles.destTouch}
-              onPress={onPressDestination}
+              style={[
+                styles.fieldRow,
+                { borderBottomColor: hairline, borderBottomWidth: StyleSheet.hairlineWidth },
+              ]}
+              onPress={onPressOrigin}
               activeOpacity={0.7}
               accessibilityRole="button"
-              accessibilityLabel={t.navPickDestination}
+              accessibilityLabel={t.navPickOrigin}
             >
               <Text
                 style={[
                   styles.fieldText,
-                  destinationLabel ? { color: textMain } : { color: textSub },
+                  { color: originIsGps ? gpsAccent : textMain },
                 ]}
                 numberOfLines={1}
               >
-                {destinationLabel || t.navDestPlaceholder}
+                {originLabel}
               </Text>
             </TouchableOpacity>
-            {destinationLabel ? (
+
+            <View style={styles.destRow}>
+              <TouchableOpacity
+                style={styles.destTouch}
+                onPress={onPressDestination}
+                activeOpacity={0.7}
+                accessibilityRole="button"
+                accessibilityLabel={t.navPickDestination}
+              >
+                <Text
+                  style={[styles.fieldText, styles.destFieldText, { color: textMain }]}
+                  numberOfLines={1}
+                >
+                  {destinationLabel}
+                </Text>
+              </TouchableOpacity>
               <TouchableOpacity
                 style={styles.clearBtn}
                 onPress={onClearDestination}
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
                 accessibilityRole="button"
                 accessibilityLabel={t.navClearDestination}
               >
-                <Feather name="x-circle" size={16} color={textSub} />
+                <Feather name="x" size={16} color={textSub} />
               </TouchableOpacity>
-            ) : (
-              <Feather name="search" size={15} color={textSub} />
-            )}
+            </View>
           </View>
-        </View>
 
-        <View style={[styles.rightRail, { borderLeftColor: hairline }]}>
           <TouchableOpacity
-            style={[styles.rightRailBtn, !canSwap && styles.swapDisabled]}
+            style={styles.swapBtn}
             onPress={onSwap}
-            disabled={!canSwap}
             activeOpacity={0.7}
             accessibilityRole="button"
             accessibilityLabel={t.navSwapLocations}
-            accessibilityState={{ disabled: !canSwap }}
           >
             <Feather
               name="repeat"
               size={15}
-              color={canSwap ? textMain : textSub}
+              color={textSub}
               style={{ transform: [{ rotate: '90deg' }] }}
             />
           </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[styles.rightRailBtn, styles.alertRailBtn, { borderTopColor: hairline }]}
-            onPress={onOpenAlerts}
-            activeOpacity={0.75}
-            accessibilityRole="button"
-            accessibilityLabel={t.navAlertsButton}
-          >
-            <View style={styles.alertIconWrap}>
-              <Feather name="bell" size={14} color={textMain} />
-              <View style={[styles.alertMiniDot, { backgroundColor: alertDotColor }]} />
-            </View>
-            {activeAlertsCount > 0 && (
-              <Text style={[styles.alertCountText, { color: COLORS.error }]} numberOfLines={1}>
-                {activeAlertsCount}
-              </Text>
-            )}
-          </TouchableOpacity>
         </View>
+
+        {renderAlertsFab(44)}
       </View>
 
-      {/* Non-scrolling full-width 4-mode row: zero clipping on 360dp+ phones */}
-      <View style={[styles.modeBar, surfaceStyle]}>
+      {/* Soft borderless 4-mode switcher */}
+      <View
+        style={[
+          styles.modeBar,
+          {
+            backgroundColor: isLightMap
+              ? 'rgba(255, 255, 255, 0.92)'
+              : 'rgba(26, 29, 27, 0.90)',
+          },
+        ]}
+      >
         {modes.map((m) => {
           const active = mode === m.key;
           return (
@@ -229,7 +284,7 @@ export function DestinationSearchBar({
               <Ionicons
                 name={m.icon}
                 size={14}
-                color={active ? '#FFFFFF' : textMain}
+                color={active ? '#FFFFFF' : textSub}
               />
               <Text
                 style={[
@@ -238,7 +293,7 @@ export function DestinationSearchBar({
                 ]}
                 numberOfLines={1}
                 adjustsFontSizeToFit
-                minimumFontScale={0.78}
+                minimumFontScale={0.76}
               >
                 {m.label}
               </Text>
@@ -247,7 +302,7 @@ export function DestinationSearchBar({
         })}
       </View>
 
-      {/* Warsaw public transit vehicle filter chips */}
+      {/* Airy horizontal transit vehicle filter chips */}
       {mode === 'transit' && (
         <ScrollView
           horizontal
@@ -262,7 +317,13 @@ export function DestinationSearchBar({
                 key={filterKey}
                 style={[
                   styles.filterChip,
-                  selected ? styles.filterChipActive : surfaceStyle,
+                  selected
+                    ? styles.filterChipActive
+                    : {
+                        backgroundColor: isLightMap
+                          ? 'rgba(255, 255, 255, 0.90)'
+                          : 'rgba(28, 31, 29, 0.88)',
+                      },
                 ]}
                 onPress={() => onVehicleFilterChange(filterKey)}
                 activeOpacity={0.78}
@@ -294,72 +355,129 @@ const styles = StyleSheet.create({
     left: SPACING.md,
     right: SPACING.md,
     zIndex: 12,
-    gap: 6,
+    gap: 8,
   },
   surfaceDark: {
-    backgroundColor: 'rgba(26, 29, 27, 0.94)',
-    borderWidth: 1,
-    borderColor: COLORS.borderStrong,
+    backgroundColor: 'rgba(28, 31, 29, 0.96)',
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.34,
+    shadowOpacity: 0.30,
     shadowRadius: 10,
-    elevation: 8,
+    elevation: 7,
   },
   surfaceLight: {
     backgroundColor: 'rgba(255, 255, 255, 0.96)',
-    borderWidth: 1,
-    borderColor: 'rgba(17, 19, 18, 0.10)',
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.16,
+    shadowOpacity: 0.14,
     shadowRadius: 8,
     elevation: 5,
   },
-  card: {
+
+  homeRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderRadius: RADIUS.lg,
-    paddingLeft: SPACING.md,
-    overflow: 'hidden',
+    gap: SPACING.sm,
+  },
+  homePill: {
+    flex: 1,
+    height: 48,
+    borderRadius: RADIUS.pill,
+    paddingHorizontal: SPACING.lg,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm + 2,
+  },
+  homePillText: {
+    flex: 1,
+    fontSize: 15,
+    ...FONTS.medium,
+  },
+
+  alertsFab: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  badgeCount: {
+    position: 'absolute',
+    top: -3,
+    right: -3,
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
+    paddingHorizontal: 4,
+    borderWidth: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  badgeCountText: {
+    color: '#FFFFFF',
+    fontSize: 9.5,
+    ...FONTS.bold,
+    fontVariant: ['tabular-nums'],
+    includeFontPadding: false,
+  },
+  badgeDot: {
+    position: 'absolute',
+    top: 3,
+    right: 3,
+    width: 9,
+    height: 9,
+    borderRadius: 5,
+    borderWidth: 1.5,
+  },
+
+  activeTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+  },
+  card: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 16,
+    paddingLeft: 12,
+    paddingRight: 4,
   },
   rail: {
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: SPACING.sm,
-    marginRight: SPACING.sm,
-    width: 18,
+    width: 14,
+    marginRight: 10,
   },
   originDot: {
-    width: 11,
-    height: 11,
-    borderRadius: 6,
-    backgroundColor: COLORS.accentLight,
-    borderWidth: 2,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
   },
   connectorLine: {
     width: 1.5,
     height: 18,
     marginVertical: 3,
   },
+  destDot: {
+    width: 9,
+    height: 9,
+    borderRadius: 4.5,
+    backgroundColor: COLORS.route,
+  },
   fieldsCol: {
     flex: 1,
     minWidth: 0,
   },
   fieldRow: {
-    height: 41,
+    height: 36,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingRight: SPACING.sm,
-    gap: SPACING.xs,
+    paddingRight: 6,
   },
   destRow: {
-    height: 43,
+    height: 38,
     flexDirection: 'row',
     alignItems: 'center',
-    paddingRight: SPACING.sm,
-    gap: SPACING.xs,
   },
   destTouch: {
     flex: 1,
@@ -367,55 +485,37 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   fieldText: {
-    fontSize: 14,
+    fontSize: 13.5,
     ...FONTS.medium,
     flexShrink: 1,
   },
+  destFieldText: {
+    ...FONTS.semibold,
+  },
   clearBtn: {
-    minWidth: 28,
-    minHeight: 28,
+    width: 30,
+    height: 30,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  rightRail: {
-    width: 44,
-    borderLeftWidth: 1,
-  },
-  rightRailBtn: {
-    height: 42,
+  swapBtn: {
+    width: 36,
+    height: 60,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  alertRailBtn: {
-    borderTopWidth: 1,
-    flexDirection: 'row',
-    gap: 2,
-  },
-  alertIconWrap: {
-    position: 'relative',
-  },
-  alertMiniDot: {
-    position: 'absolute',
-    top: -2,
-    right: -2,
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-  },
-  alertCountText: {
-    fontSize: 10,
-    ...FONTS.bold,
-    fontVariant: ['tabular-nums'],
-  },
-  swapDisabled: {
-    opacity: 0.4,
-  },
+
   modeBar: {
     flexDirection: 'row',
     alignItems: 'center',
     borderRadius: RADIUS.pill,
     padding: 3,
     gap: 2,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.22,
+    shadowRadius: 6,
+    elevation: 4,
   },
   modeChip: {
     flex: 1,
@@ -424,7 +524,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 4,
-    height: 32,
+    height: 30,
     paddingHorizontal: 6,
     borderRadius: RADIUS.pill,
   },
@@ -432,10 +532,11 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.accent,
   },
   modeChipText: {
-    fontSize: 12,
+    fontSize: 11.5,
     ...FONTS.semibold,
     flexShrink: 1,
   },
+
   filterRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -443,19 +544,17 @@ const styles = StyleSheet.create({
     paddingRight: SPACING.md,
   },
   filterChip: {
-    height: 28,
+    height: 26,
     paddingHorizontal: 11,
     borderRadius: RADIUS.pill,
     alignItems: 'center',
     justifyContent: 'center',
   },
   filterChipActive: {
-    backgroundColor: COLORS.bgSegmentActive,
-    borderWidth: 1,
-    borderColor: COLORS.accentLight,
+    backgroundColor: COLORS.accent,
   },
   filterChipText: {
-    fontSize: 11,
+    fontSize: 11.5,
     ...FONTS.semibold,
   },
 });

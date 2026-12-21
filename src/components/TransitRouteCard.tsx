@@ -1,6 +1,8 @@
 /**
- * TransitRouteCard.tsx — Route option card showing ETA, "za X min" countdown,
- * color-coded leg badge chain, honest live-vs-scheduled indicator, and WTP alerts.
+ * TransitRouteCard.tsx — Flat, clean, Google Maps–inspired route row.
+ * No heavy nested box borders: subtle left accent bar for selected option,
+ * crisp tabular ETA, airy badge chain, single metadata line, and honest
+ * live-vs-scheduled indicator (shown ONLY on public transit routes).
  */
 
 import React from 'react';
@@ -35,14 +37,19 @@ function renderLegChip(leg: TransitLeg, idx: number, total: number) {
   const isWalk = leg.mode === 'walk';
   const isBike = leg.mode === 'bicycle';
   const isDrive = leg.mode === 'driving';
-  const badgeText = leg.line?.trim() || (
-    leg.mode === 'tram' ? 'T'
-      : leg.mode === 'bus' ? 'B'
-        : leg.mode === 'skm' ? 'SKM'
-          : leg.mode === 'wkd' ? 'WKD'
-            : leg.mode === 'metro' ? 'M'
-              : ''
-  );
+  const badgeText =
+    leg.line?.trim() ||
+    (leg.mode === 'tram'
+      ? 'T'
+      : leg.mode === 'bus'
+        ? 'B'
+        : leg.mode === 'skm'
+          ? 'SKM'
+          : leg.mode === 'wkd'
+            ? 'WKD'
+            : leg.mode === 'metro'
+              ? 'M'
+              : '');
 
   return (
     <React.Fragment key={leg.id}>
@@ -65,7 +72,7 @@ function renderLegChip(leg: TransitLeg, idx: number, total: number) {
         </View>
       )}
       {idx < total - 1 && (
-        <Feather name="chevron-right" size={12} color={COLORS.textMuted} />
+        <Feather name="chevron-right" size={11} color={COLORS.textMuted} />
       )}
     </React.Fragment>
   );
@@ -101,19 +108,9 @@ export function TransitRouteCard({
       ? `${Math.round(route.totalDistanceKm * 1000)} m`
       : `${route.totalDistanceKm.toFixed(1)} km`;
 
-  // Filter out 0-min micro walk connectors when summarizing legs in chain
   const displayLegs = route.legs.filter(
     (l, i) => !(l.mode === 'walk' && l.distanceKm < 0.04 && i > 0 && i < route.legs.length - 1)
   );
-
-  const badgeToneStyle =
-    badge?.kind === 'live_on_time'
-      ? styles.statusOnTime
-      : badge?.kind === 'live_delayed'
-        ? styles.statusDelayed
-        : badge?.kind === 'live_early'
-          ? styles.statusEarly
-          : styles.statusScheduled;
 
   const badgeDotColor =
     badge?.kind === 'live_on_time'
@@ -135,141 +132,131 @@ export function TransitRouteCard({
 
   return (
     <TouchableOpacity
-      style={[styles.card, selected && styles.cardSelected]}
+      style={[styles.row, selected && styles.rowSelected]}
       onPress={onSelect}
-      activeOpacity={0.85}
+      activeOpacity={0.8}
       accessibilityRole="button"
       accessibilityState={{ selected }}
       accessibilityLabel={`${etaStr}, ${labelText}${badge ? `, ${badge.label}` : ''}`}
     >
-      <View style={styles.topRow}>
-        <View style={styles.etaWrap}>
-          <Text style={styles.etaText} numberOfLines={1}>
-            {etaStr}
-          </Text>
-          <Text style={styles.clockText} numberOfLines={1}>
-            {t.navArriveBy(arriveClock)}
-          </Text>
-        </View>
+      {selected && <View style={styles.selectedRail} />}
 
-        {showLabelPill && (
-          <View
-            style={[
-              styles.labelPill,
-              effectiveLabel === 'fastest' && styles.labelPillFast,
-            ]}
-          >
-            <Text
-              style={[
-                styles.labelPillText,
-                effectiveLabel === 'fastest' && styles.labelPillFastText,
-              ]}
-              numberOfLines={1}
-            >
-              {labelText}
+      <View style={styles.body}>
+        <View style={styles.topRow}>
+          <View style={styles.etaWrap}>
+            <Text style={styles.etaText} numberOfLines={1}>
+              {etaStr}
             </Text>
-          </View>
-        )}
-      </View>
-
-      <View style={styles.legsChain}>
-        {displayLegs.map((leg, idx) => renderLegChip(leg, idx, displayLegs.length))}
-      </View>
-
-      {(hasTransit || route.alerts.length > 0) && (
-        <View style={styles.statusRow}>
-          {hasTransit && countdown !== '' && (
-            <View style={styles.countdownPill}>
-              <Feather name="clock" size={11} color={COLORS.accentLight} />
-              <Text style={styles.countdownText} numberOfLines={1}>
-                {countdown}
+            <Text style={styles.clockText} numberOfLines={1}>
+              {arriveClock}
+            </Text>
+            {showLabelPill && (
+              <Text
+                style={[
+                  styles.labelText,
+                  effectiveLabel === 'fastest' && styles.labelFastText,
+                ]}
+                numberOfLines={1}
+              >
+                {labelText}
               </Text>
+            )}
+          </View>
+
+          {route.alerts.length > 0 && (
+            <View style={styles.alertInline}>
+              <Feather name="alert-triangle" size={11} color={COLORS.markerWaypoint} />
+              <Text style={styles.alertInlineText}>{route.alerts.length}</Text>
             </View>
           )}
+        </View>
 
+        <View style={styles.legsChain}>
+          {displayLegs.map((leg, idx) => renderLegChip(leg, idx, displayLegs.length))}
+        </View>
+
+        {/* Single crisp status + metadata line */}
+        <View style={styles.metaLine}>
+          {hasTransit && countdown !== '' && (
+            <Text style={styles.countdownText} numberOfLines={1}>
+              {countdown}
+            </Text>
+          )}
           {hasTransit && badge && (
-            <View style={[styles.statusBadge, badgeToneStyle]}>
+            <View style={styles.statusInline}>
               <View style={[styles.statusDot, { backgroundColor: badgeDotColor }]} />
               <Text style={[styles.statusText, { color: badgeTextColor }]} numberOfLines={1}>
                 {badge.label}
               </Text>
             </View>
           )}
-
-          {route.alerts.length > 0 && (
-            <View style={styles.alertBadge}>
-              <Feather name="alert-triangle" size={11} color={COLORS.markerWaypoint} />
-              <Text style={styles.alertBadgeText} numberOfLines={1}>
-                {t.navAlertsActiveCount(route.alerts.length)}
-              </Text>
-            </View>
-          )}
+          <Text style={styles.metaText} numberOfLines={1}>
+            {distText}
+            {hasTransit ? ` · ${transfersText}` : ''}
+          </Text>
         </View>
-      )}
 
-      <View style={styles.metaRow}>
-        <Text style={styles.metaText} numberOfLines={1}>
-          {distText}
-          {hasTransit ? ` · ${transfersText}` : ''}
-          {hasTransit && route.walkingMinutes > 0
-            ? ` · ${t.navWalkTotal(Math.round(route.walkingMinutes))}`
-            : ''}
-        </Text>
+        {selected && (onStart || onToggleDetails) && (
+          <View style={styles.actionsRow}>
+            {onToggleDetails && (
+              <TouchableOpacity
+                style={styles.detailsBtn}
+                onPress={onToggleDetails}
+                activeOpacity={0.75}
+                accessibilityRole="button"
+                accessibilityLabel={detailsExpanded ? t.navHideDetails : t.navDetails}
+              >
+                <Feather name="list" size={14} color={COLORS.textPrimary} />
+                <Text style={styles.detailsBtnText} numberOfLines={1}>
+                  {t.navDetails}
+                </Text>
+              </TouchableOpacity>
+            )}
+            {onStart && (
+              <TouchableOpacity
+                style={styles.startBtn}
+                onPress={onStart}
+                activeOpacity={0.85}
+                accessibilityRole="button"
+                accessibilityLabel={t.navStartNavigation}
+              >
+                <Feather name="navigation" size={13} color="#FFFFFF" />
+                <Text style={styles.startBtnText} numberOfLines={1}>
+                  {t.navStartNavigation}
+                </Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        )}
       </View>
-
-      {selected && (onStart || onToggleDetails) && (
-        <View style={styles.actionsRow}>
-          {onToggleDetails && (
-            <TouchableOpacity
-              style={styles.detailsBtn}
-              onPress={onToggleDetails}
-              activeOpacity={0.78}
-              accessibilityRole="button"
-              accessibilityLabel={detailsExpanded ? t.navHideDetails : t.navDetails}
-            >
-              <Feather
-                name={detailsExpanded ? 'chevron-down' : 'list'}
-                size={14}
-                color={COLORS.textPrimary}
-              />
-              <Text style={styles.detailsBtnText} numberOfLines={1}>
-                {detailsExpanded ? t.navHideDetails : t.navDetails}
-              </Text>
-            </TouchableOpacity>
-          )}
-          {onStart && (
-            <TouchableOpacity
-              style={styles.startBtn}
-              onPress={onStart}
-              activeOpacity={0.85}
-              accessibilityRole="button"
-              accessibilityLabel={t.navStartNavigation}
-            >
-              <Feather name="navigation" size={14} color="#FFFFFF" />
-              <Text style={styles.startBtnText} numberOfLines={1}>
-                {t.navStartNavigation}
-              </Text>
-            </TouchableOpacity>
-          )}
-        </View>
-      )}
     </TouchableOpacity>
   );
 }
 
 const styles = StyleSheet.create({
-  card: {
-    backgroundColor: COLORS.bgPrimary,
-    borderRadius: RADIUS.lg,
-    borderWidth: 1,
-    borderColor: COLORS.border,
+  row: {
+    flexDirection: 'row',
+    position: 'relative',
+    paddingVertical: 11,
     paddingHorizontal: SPACING.md,
-    paddingVertical: SPACING.md,
-    gap: SPACING.xs + 2,
+    borderRadius: 14,
+    backgroundColor: 'rgba(255, 255, 255, 0.03)',
   },
-  cardSelected: {
-    borderColor: COLORS.accent,
-    backgroundColor: 'rgba(61, 122, 82, 0.08)',
+  rowSelected: {
+    backgroundColor: 'rgba(61, 122, 82, 0.11)',
+  },
+  selectedRail: {
+    position: 'absolute',
+    left: 0,
+    top: 10,
+    bottom: 10,
+    width: 3,
+    borderRadius: 2,
+    backgroundColor: COLORS.accentLight,
+  },
+  body: {
+    flex: 1,
+    gap: 5,
   },
   topRow: {
     flexDirection: 'row',
@@ -280,56 +267,54 @@ const styles = StyleSheet.create({
   etaWrap: {
     flexDirection: 'row',
     alignItems: 'baseline',
-    gap: SPACING.sm,
+    gap: 8,
     flexShrink: 1,
   },
   etaText: {
     color: COLORS.textPrimary,
-    fontSize: 20,
+    fontSize: 18,
     ...FONTS.bold,
     fontVariant: ['tabular-nums'],
   },
   clockText: {
-    color: COLORS.textSecondary,
+    color: COLORS.textMuted,
     fontSize: 12,
     ...FONTS.medium,
     fontVariant: ['tabular-nums'],
   },
-  labelPill: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: RADIUS.pill,
-    backgroundColor: COLORS.bgSegmentTrack,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  labelPillFast: {
-    backgroundColor: COLORS.accentSoft,
-    borderColor: 'rgba(99, 166, 118, 0.35)',
-  },
-  labelPillText: {
+  labelText: {
     color: COLORS.textSecondary,
     fontSize: 11,
     ...FONTS.semibold,
   },
-  labelPillFastText: {
+  labelFastText: {
     color: COLORS.accentLight,
+  },
+  alertInline: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: RADIUS.pill,
+    backgroundColor: 'rgba(229, 160, 55, 0.14)',
+  },
+  alertInlineText: {
+    color: COLORS.markerWaypoint,
+    fontSize: 10.5,
+    ...FONTS.bold,
+    fontVariant: ['tabular-nums'],
   },
   legsChain: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     alignItems: 'center',
     gap: 5,
-    marginTop: 1,
   },
   walkLegPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 2,
-    paddingHorizontal: 5,
-    paddingVertical: 2,
-    borderRadius: 6,
-    backgroundColor: COLORS.bgSegmentTrack,
   },
   walkLegText: {
     color: COLORS.textSecondary,
@@ -338,133 +323,83 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   transitBadge: {
-    minWidth: 26,
-    height: 21,
+    minWidth: 24,
+    height: 19,
     paddingHorizontal: 6,
-    borderRadius: 6,
+    borderRadius: 5,
     alignItems: 'center',
     justifyContent: 'center',
   },
   transitBadgeText: {
     color: '#FFFFFF',
-    fontSize: 11,
+    fontSize: 10.5,
     ...FONTS.bold,
   },
-  statusRow: {
+  metaLine: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     alignItems: 'center',
-    gap: 6,
-  },
-  countdownPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: RADIUS.pill,
-    backgroundColor: COLORS.accentSoft,
+    gap: 8,
   },
   countdownText: {
     color: COLORS.accentLight,
-    fontSize: 11,
+    fontSize: 11.5,
     ...FONTS.semibold,
     fontVariant: ['tabular-nums'],
   },
-  statusBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: RADIUS.pill,
-    borderWidth: 1,
-  },
-  statusScheduled: {
-    backgroundColor: COLORS.bgSegmentTrack,
-    borderColor: COLORS.border,
-  },
-  statusOnTime: {
-    backgroundColor: COLORS.accentSoft,
-    borderColor: 'rgba(78, 148, 101, 0.35)',
-  },
-  statusDelayed: {
-    backgroundColor: COLORS.errorBg,
-    borderColor: 'rgba(214, 90, 82, 0.35)',
-  },
-  statusEarly: {
-    backgroundColor: COLORS.waterSoft,
-    borderColor: 'rgba(91, 164, 201, 0.35)',
-  },
-  statusDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-  },
-  statusText: {
-    fontSize: 11,
-    ...FONTS.medium,
-  },
-  alertBadge: {
+  statusInline: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: RADIUS.pill,
-    backgroundColor: 'rgba(229, 160, 55, 0.14)',
-    borderWidth: 1,
-    borderColor: 'rgba(229, 160, 55, 0.35)',
   },
-  alertBadgeText: {
-    color: COLORS.markerWaypoint,
-    fontSize: 11,
-    ...FONTS.semibold,
+  statusDot: {
+    width: 5.5,
+    height: 5.5,
+    borderRadius: 3,
   },
-  metaRow: {
-    marginTop: 1,
+  statusText: {
+    fontSize: 11.5,
+    ...FONTS.medium,
   },
   metaText: {
     color: COLORS.textMuted,
-    fontSize: 12,
+    fontSize: 11.5,
     ...FONTS.regular,
     fontVariant: ['tabular-nums'],
   },
   actionsRow: {
     flexDirection: 'row',
     gap: SPACING.sm,
-    marginTop: SPACING.xs,
+    marginTop: 4,
   },
   detailsBtn: {
     flex: 1,
-    height: 40,
+    height: 36,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 5,
-    borderRadius: RADIUS.md,
-    backgroundColor: COLORS.bgSegmentTrack,
-    borderWidth: 1,
-    borderColor: COLORS.borderStrong,
+    borderRadius: RADIUS.pill,
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
   },
   detailsBtnText: {
     color: COLORS.textPrimary,
-    fontSize: 13,
+    fontSize: 12.5,
     ...FONTS.semibold,
   },
   startBtn: {
-    flex: 1.4,
-    height: 40,
+    flex: 1.35,
+    height: 36,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
-    borderRadius: RADIUS.md,
+    gap: 5,
+    borderRadius: RADIUS.pill,
     backgroundColor: COLORS.accent,
   },
   startBtnText: {
     color: '#FFFFFF',
-    fontSize: 13,
+    fontSize: 12.5,
     ...FONTS.semibold,
   },
 });
