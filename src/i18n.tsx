@@ -167,6 +167,55 @@ export interface Translations {
   mapThemeDark: string;
   mapThemeLight: string;
   appSettingsTitle: string;
+
+  tabNavigation: string;
+  tabWalks: string;
+  navYourLocation: string;
+  navOriginPlaceholder: string;
+  navDestPlaceholder: string;
+  navPickOrigin: string;
+  navPickDestination: string;
+  navSwapLocations: string;
+  navClearDestination: string;
+  navModeTransit: string;
+  navModeWalking: string;
+  navModeCycling: string;
+  navModeDriving: string;
+  navRoutesTitle: string;
+  navQuickDestinations: string;
+  navEmptyTitle: string;
+  navEmptySub: string;
+  navPlanning: string;
+  navNoRoutes: string;
+  navRouteError: string;
+  navFallbackNotice: string;
+  navAlertsButton: string;
+  navAlertsTitle: string;
+  navAlertsActiveCount: (n: number) => string;
+  navAlertsNone: string;
+  navAlertsOffline: string;
+  navAlertsOpenWtp: string;
+  navAlertsRecentEnded: string;
+  navStartNavigation: string;
+  navDetails: string;
+  navHideDetails: string;
+  navStepsTitle: string;
+  navWalkTotal: (min: number) => string;
+  navArriveBy: (clock: string) => string;
+  navScheduleDisclaimer: string;
+  navActiveTitle: string;
+  navLegProgress: (current: number, total: number) => string;
+  navPrevLeg: string;
+  navNextLeg: string;
+  navExitNavigation: string;
+  navExitConfirmTitle: string;
+  navExitConfirmMessage: string;
+  navArrivedTitle: string;
+  navArrivedMessage: string;
+  navRecenter: string;
+  navDataAttribution: string;
+  navUseGpsOrigin: string;
+  navAlertsLoadError: string;
 }
 
 const translations: Record<Language, Translations> = {
@@ -327,6 +376,63 @@ const translations: Record<Language, Translations> = {
     mapThemeDark: 'Ciemna',
     mapThemeLight: 'Jasna',
     appSettingsTitle: 'Ustawienia',
+
+    tabNavigation: 'Nawigacja',
+    tabWalks: 'Spacery',
+    navYourLocation: 'Twoja lokalizacja',
+    navOriginPlaceholder: 'Punkt startowy...',
+    navDestPlaceholder: 'Dokąd jedziesz?',
+    navPickOrigin: 'Wybierz punkt startowy',
+    navPickDestination: 'Wybierz cel podróży',
+    navSwapLocations: 'Zamień start i cel',
+    navClearDestination: 'Wyczyść cel',
+    navModeTransit: 'Komunikacja',
+    navModeWalking: 'Pieszo',
+    navModeCycling: 'Rower',
+    navModeDriving: 'Auto',
+    navRoutesTitle: 'Proponowane trasy',
+    navQuickDestinations: 'Szybkie cele w Warszawie',
+    navEmptyTitle: 'Zaplanuj trasę po Warszawie',
+    navEmptySub: 'Wyszukaj cel lub wybierz miejsce poniżej, aby zobaczyć opcje komunikacji miejskiej, piesze, rowerowe lub samochodowe.',
+    navPlanning: 'Szukanie najlepszych tras...',
+    navNoRoutes: 'Nie znaleziono trasy dla wybranego środka transportu.',
+    navRouteError: 'Nie udało się wyznaczyć trasy. Sprawdź połączenie i spróbuj ponownie.',
+    navFallbackNotice: 'Trasa przybliżona — serwer tras był chwilowo niedostępny',
+    navAlertsButton: 'Utrudnienia WTP',
+    navAlertsTitle: 'Komunikaty WTP Warszawa',
+    navAlertsActiveCount: (n: number) => {
+      if (n === 1) return '1 utrudnienie';
+      const mod10 = n % 10;
+      const mod100 = n % 100;
+      if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) {
+        return `${n} utrudnienia`;
+      }
+      return `${n} utrudnień`;
+    },
+    navAlertsNone: 'Brak aktywnych utrudnień w komunikacji miejskiej.',
+    navAlertsOffline: 'Nie udało się pobrać aktualnych komunikatów WTP.',
+    navAlertsOpenWtp: 'Otwórz komunikat WTP',
+    navAlertsRecentEnded: 'Ostatnio zakończone',
+    navStartNavigation: 'Rozpocznij',
+    navDetails: 'Szczegóły',
+    navHideDetails: 'Ukryj kroki',
+    navStepsTitle: 'Plan krok po kroku',
+    navWalkTotal: (min: number) => `${min} min pieszo`,
+    navArriveBy: (clock: string) => `Przyjazd ${clock}`,
+    navScheduleDisclaimer: 'Czasy odjazdów bez serwera proxy są szacowane wg rozkładu (nie są opóźnieniami na żywo).',
+    navActiveTitle: 'Nawigacja',
+    navLegProgress: (current: number, total: number) => `Etap ${current} / ${total}`,
+    navPrevLeg: 'Poprzedni',
+    navNextLeg: 'Następny',
+    navExitNavigation: 'Zakończ',
+    navExitConfirmTitle: 'Zakończyć nawigację?',
+    navExitConfirmMessage: 'Czy chcesz zakończyć aktywną nawigację do celu?',
+    navArrivedTitle: 'Dotarłeś do celu',
+    navArrivedMessage: 'Nawigacja została zakończona.',
+    navRecenter: 'Wycentruj mapę',
+    navDataAttribution: 'Dane: WTP / ZTM Warszawa · OpenStreetMap · OSRM',
+    navUseGpsOrigin: 'Użyj GPS',
+    navAlertsLoadError: 'Nie udało się załadować alertów WTP.',
   },
   en: {
     activity: 'Activity',
@@ -485,6 +591,55 @@ const translations: Record<Language, Translations> = {
     mapThemeDark: 'Dark',
     mapThemeLight: 'Light',
     appSettingsTitle: 'Settings',
+
+    tabNavigation: 'Navigation',
+    tabWalks: 'Walks',
+    navYourLocation: 'Your location',
+    navOriginPlaceholder: 'Starting point...',
+    navDestPlaceholder: 'Where to?',
+    navPickOrigin: 'Choose starting point',
+    navPickDestination: 'Choose destination',
+    navSwapLocations: 'Swap origin and destination',
+    navClearDestination: 'Clear destination',
+    navModeTransit: 'Transit',
+    navModeWalking: 'Walk',
+    navModeCycling: 'Bike',
+    navModeDriving: 'Drive',
+    navRoutesTitle: 'Suggested routes',
+    navQuickDestinations: 'Quick Warsaw destinations',
+    navEmptyTitle: 'Plan a trip across Warsaw',
+    navEmptySub: 'Search for a destination or tap a landmark below for transit, walking, cycling, or driving options.',
+    navPlanning: 'Finding best routes...',
+    navNoRoutes: 'No routes found for the selected travel mode.',
+    navRouteError: 'Could not calculate routes. Check your connection and try again.',
+    navFallbackNotice: 'Estimated route geometry — routing server temporarily unavailable',
+    navAlertsButton: 'WTP alerts',
+    navAlertsTitle: 'Warsaw WTP Service Alerts',
+    navAlertsActiveCount: (n: number) => (n === 1 ? '1 active alert' : `${n} active alerts`),
+    navAlertsNone: 'No active public transit disruptions reported.',
+    navAlertsOffline: 'Could not fetch live WTP service alerts.',
+    navAlertsOpenWtp: 'Open WTP notice',
+    navAlertsRecentEnded: 'Recently ended',
+    navStartNavigation: 'Start',
+    navDetails: 'Details',
+    navHideDetails: 'Hide steps',
+    navStepsTitle: 'Step-by-step plan',
+    navWalkTotal: (min: number) => `${min} min walk`,
+    navArriveBy: (clock: string) => `Arrive ${clock}`,
+    navScheduleDisclaimer: 'Without a live proxy configured, departures are scheduled estimates (not live delays).',
+    navActiveTitle: 'Navigation',
+    navLegProgress: (current: number, total: number) => `Leg ${current} / ${total}`,
+    navPrevLeg: 'Previous',
+    navNextLeg: 'Next',
+    navExitNavigation: 'Exit',
+    navExitConfirmTitle: 'End navigation?',
+    navExitConfirmMessage: 'Stop active navigation to your destination?',
+    navArrivedTitle: 'You have arrived',
+    navArrivedMessage: 'Navigation finished.',
+    navRecenter: 'Recenter map',
+    navDataAttribution: 'Data: WTP / ZTM Warszawa · OpenStreetMap · OSRM',
+    navUseGpsOrigin: 'Use GPS',
+    navAlertsLoadError: 'Failed to load WTP alerts.',
   },
 };
 

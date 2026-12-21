@@ -213,7 +213,15 @@ async function checkHasInternet(): Promise<boolean> {
   }
 }
 
-export function WalkMapScreen() {
+export interface WalkMapScreenProps {
+  tabBarHeight?: number;
+  onTrackingChange?: (active: boolean) => void;
+}
+
+export function WalkMapScreen({
+  tabBarHeight = 0,
+  onTrackingChange,
+}: WalkMapScreenProps = {}) {
   const { t } = useI18n();
   const insets = useSafeAreaInsets();
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
@@ -307,6 +315,16 @@ export function WalkMapScreen() {
     onError: setError,
   });
 
+  useEffect(() => {
+    onTrackingChange?.(trackingActive);
+  }, [trackingActive, onTrackingChange]);
+
+  useEffect(() => {
+    return () => {
+      onTrackingChange?.(false);
+    };
+  }, [onTrackingChange]);
+
   const clearElevation = useCallback(() => {
     elevationAbortRef.current?.abort();
     elevationAbortRef.current = null;
@@ -343,13 +361,13 @@ export function WalkMapScreen() {
 
       const bounds: LngLatBounds = [minLng, minLat, maxLng, maxLat];
       cameraRef.current.fitBounds(bounds, {
-        padding: { top: 80, right: 60, bottom: 340, left: 60 },
+        padding: { top: 80, right: 60, bottom: 340 + tabBarHeight, left: 60 },
         duration: 1000,
       });
     } catch (camErr) {
       console.warn('Failed to fit camera bounds:', camErr);
     }
-  }, []);
+  }, [tabBarHeight]);
 
   useEffect(() => {
     let active = true;
@@ -1369,7 +1387,7 @@ export function WalkMapScreen() {
 
   const topOffset = Math.max(insets.top, 12) + 14;
   const maxThumbBottom = Math.max(0, windowHeight - topOffset - 168);
-  const thumbStackBottom = Math.min(bottomOverlayHeight + 12, maxThumbBottom);
+  const thumbStackBottom = Math.min(tabBarHeight + bottomOverlayHeight + 12, maxThumbBottom);
   const showThumbControls = !trackingActive && bottomOverlayHeight <= windowHeight * 0.62;
   const locateDisabled = loading || locationLoading || trackingActive;
   const searchDisabled = loading || trackingActive;
@@ -1798,6 +1816,7 @@ export function WalkMapScreen() {
           onDynamicIconsChange={handleDynamicIconsChange}
           mapTheme={mapTheme}
           onToggleMapTheme={handleToggleMapTheme}
+          bottomOffset={tabBarHeight}
           onHeightChange={setBottomOverlayHeight}
         />
       )}
