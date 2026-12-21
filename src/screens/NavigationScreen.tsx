@@ -1278,8 +1278,15 @@ export function NavigationScreen({
                     accessibilityRole="button"
                     accessibilityLabel={t.gtfsModalTitle}
                   >
-                    <Feather name="database" size={12} color={COLORS.accentLight} />
-                    <Text style={styles.disclaimerText}>{t.navScheduleDisclaimer}</Text>
+                    <Feather
+                      name="database"
+                      size={12}
+                      color={COLORS.accentLight}
+                      style={styles.disclaimerIcon}
+                    />
+                    <Text style={[styles.disclaimerText, styles.disclaimerFlex]}>
+                      {t.navScheduleDisclaimer}
+                    </Text>
                   </TouchableOpacity>
                 )}
                 <Text style={styles.attributionText}>
@@ -1596,6 +1603,7 @@ const styles = StyleSheet.create({
     ...FONTS.semibold,
     textTransform: 'uppercase',
     letterSpacing: 0.6,
+    flexShrink: 1,
   },
   quickRow: {
     flexDirection: 'row',
@@ -1880,8 +1888,15 @@ const styles = StyleSheet.create({
   },
   disclaimerRow: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     gap: 6,
     paddingVertical: 4,
+  },
+  disclaimerIcon: {
+    marginTop: 2,
+  },
+  disclaimerFlex: {
+    flex: 1,
+    marginTop: 0,
   },
 });

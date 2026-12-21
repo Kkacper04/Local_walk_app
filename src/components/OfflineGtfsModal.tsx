@@ -111,15 +111,25 @@ export function OfflineGtfsModal({
       await importWarsawGtfs({
         signal: controller.signal,
         onProgress: (e) => {
-          if (mountedRef.current) setProgress(e);
+          if (
+            mountedRef.current &&
+            !controller.signal.aborted &&
+            abortRef.current === controller
+          ) {
+            setProgress(e);
+          }
         },
       });
-      if (controller.signal.aborted || !mountedRef.current) return;
+      if (controller.signal.aborted || !mountedRef.current || abortRef.current !== controller) {
+        return;
+      }
       clearZtmTransitCaches();
       const updated = await refreshStatus();
-      if (updated) onDbChanged(updated);
+      if (updated && abortRef.current === controller) onDbChanged(updated);
     } catch (err: unknown) {
-      if (controller.signal.aborted || !mountedRef.current) return;
+      if (controller.signal.aborted || !mountedRef.current || abortRef.current !== controller) {
+        return;
+      }
       const isAbort = err instanceof Error && err.name === 'AbortError';
       if (!isAbort) {
         setErrorMsg(
@@ -128,10 +138,12 @@ export function OfflineGtfsModal({
       }
       setProgress(null);
     } finally {
-      if (mountedRef.current) {
-        setImporting(false);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        if (mountedRef.current) {
+          setImporting(false);
+        }
       }
-      abortRef.current = null;
     }
   }, [importing, onDbChanged, refreshStatus, t.gtfsImportError, t.gtfsPhaseChecking]);
 
@@ -323,7 +335,7 @@ export function OfflineGtfsModal({
                 </Text>
               </TouchableOpacity>
 
-              {isReady && (
+              {(isReady || Boolean(status?.exists)) && (
                 <TouchableOpacity
                   style={styles.deleteBtn}
                   onPress={() => setConfirmDelete(true)}
