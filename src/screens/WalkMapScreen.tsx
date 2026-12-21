@@ -87,8 +87,8 @@ import {
 } from '../utils/storage';
 import {
   DYNAMIC_ICONS_KEY,
-  syncDynamicIconsNative,
-  applyDynamicIconNow,
+  queueDynamicIconsSync,
+  flushPendingDynamicIcon,
 } from '../utils/dynamicIcon';
 import { useRouteTracking } from '../hooks/useRouteTracking';
 import {
@@ -472,12 +472,13 @@ export function WalkMapScreen({
         const enabled = stored !== 'false';
         dynamicIconsEnabledRef.current = enabled;
         setDynamicIconsEnabled(enabled);
-        syncDynamicIconsNative(enabled).catch(() => {});
+        // Defer native launcher-alias swap until background to avoid Android 16 task kill
+        queueDynamicIconsSync(enabled);
       })
       .catch(err => {
         console.warn('Failed to load dynamic icons preference:', err);
         if (active && !dynamicIconsUserChangedRef.current) {
-          syncDynamicIconsNative(true).catch(() => {});
+          queueDynamicIconsSync(true);
         }
       });
 
@@ -543,8 +544,10 @@ export function WalkMapScreen({
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', nextState => {
-      if (nextState === 'background' && dynamicIconsEnabledRef.current) {
-        applyDynamicIconNow().catch(() => {});
+      if (nextState === 'background') {
+        flushPendingDynamicIcon(dynamicIconsEnabledRef.current, {
+          appStateOverride: nextState,
+        }).catch(() => {});
       }
     });
     return () => {
@@ -595,7 +598,8 @@ export function WalkMapScreen({
     AsyncStorage.setItem(DYNAMIC_ICONS_KEY, enabled ? 'true' : 'false').catch(err =>
       console.warn('Failed to persist dynamic icons preference:', err)
     );
-    syncDynamicIconsNative(enabled).catch(() => {});
+    // Queue until background transition so Android 16 never kills the active screen
+    queueDynamicIconsSync(enabled);
   }, []);
 
   const handleDidFinishLoadingMap = useCallback(() => {

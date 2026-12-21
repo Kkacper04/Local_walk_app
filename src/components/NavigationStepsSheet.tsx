@@ -22,11 +22,12 @@ import { isSafeHttpsUrl } from '../services/metroAlerts';
 import type { PlannedRoute, TransitLeg } from '../services/transitRouting';
 import {
   formatArrivalClock,
-  formatDepartureCountdown,
   formatEtaMinutes,
   formatLocalizedStepInstruction,
   formatStepDistance,
+  formatStopWaitMinutes,
   getLegDisplayColor,
+  hasPublicTransitLeg,
   resolveDepartureBadge,
 } from '../utils/navigationHelpers';
 import { formatElapsedTime, formatPaceOrSpeed, type NextRouteCue } from '../utils/tracking';
@@ -97,7 +98,7 @@ export function RouteDetailsView({ route, onBack, onStart }: RouteDetailsViewPro
           const color = getLegDisplayColor(leg);
           const isWalk = leg.mode === 'walk';
           const badge = resolveDepartureBadge(leg.status, leg.delayMinutes, leg.isLive, language);
-          const countdown = formatDepartureCountdown(leg.etaMinutes, language);
+          const waitLabel = formatStopWaitMinutes(leg.etaMinutes, language);
           const isTransitLeg =
             leg.mode === 'metro' ||
             leg.mode === 'tram' ||
@@ -168,8 +169,8 @@ export function RouteDetailsView({ route, onBack, onStart }: RouteDetailsViewPro
                         {formatArrivalClock(leg.departureTime)} → {formatArrivalClock(leg.arrivalTime)}
                       </Text>
                     )}
-                    {countdown !== '' && (
-                      <Text style={styles.legCountdown}>{countdown}</Text>
+                    {waitLabel !== '' && (
+                      <Text style={styles.legCountdown}>{waitLabel}</Text>
                     )}
                     <Text
                       style={[
@@ -219,7 +220,7 @@ export function RouteDetailsView({ route, onBack, onStart }: RouteDetailsViewPro
           </View>
         )}
 
-        {route.mode === 'transit' && !route.isLive && (
+        {hasPublicTransitLeg(route) && !route.isLive && (
           <Text style={styles.disclaimerText}>{t.navScheduleDisclaimer}</Text>
         )}
       </ScrollView>
@@ -266,6 +267,7 @@ export function ActiveNavigationHud({
   const insets = useSafeAreaInsets();
   const [confirmExit, setConfirmExit] = useState(false);
 
+  const hasTransit = hasPublicTransitLeg(route);
   const safeIndex = Math.max(0, Math.min(route.legs.length - 1, activeLegIndex));
   const currentLeg: TransitLeg | undefined = route.legs[safeIndex];
   const progressPct = Math.round(Math.max(0, Math.min(1, progressRatio)) * 100);
@@ -273,11 +275,11 @@ export function ActiveNavigationHud({
   const remainingText = formatStepDistance(remainingMeters);
   const paceActivity = route.mode === 'cycling' ? 'bicycle' : 'foot';
   const speedOrPace =
-    route.mode === 'transit' || route.mode === 'driving'
+    hasTransit || route.mode === 'driving'
       ? formatArrivalClock(route.arrivalTime)
       : formatPaceOrSpeed(coveredMeters, elapsedSeconds, paceActivity);
   const thirdMetricLabel =
-    route.mode === 'transit' || route.mode === 'driving'
+    hasTransit || route.mode === 'driving'
       ? t.navArriveBy('').trim()
       : route.mode === 'cycling'
         ? t.speedLabel
@@ -400,7 +402,7 @@ export function ActiveNavigationHud({
                 />
               )}
               <Text style={styles.activeLegTitle} numberOfLines={2}>
-                {route.mode === 'transit'
+                {hasTransit
                   ? `${currentLeg.fromName} → ${currentLeg.toName}`
                   : cueLabel}
               </Text>
@@ -413,7 +415,7 @@ export function ActiveNavigationHud({
                 {formatEtaMinutes(currentLeg.durationMinutes, language)}
                 {currentLeg.stops ? ` · ${formatMetroStops(currentLeg.stops, language)}` : ''}
               </Text>
-              {badge && route.mode === 'transit' && (
+              {badge && hasTransit && (
                 <Text style={styles.activeLegBadgeText} numberOfLines={1}>
                   {badge.label}
                 </Text>
@@ -422,7 +424,7 @@ export function ActiveNavigationHud({
           </View>
         )}
 
-        {route.mode === 'transit' && route.legs.length > 1 && (
+        {hasTransit && route.legs.length > 1 && (
           <View style={styles.stepperRow}>
             <TouchableOpacity
               style={[styles.stepperBtn, safeIndex === 0 && styles.stepperDisabled]}

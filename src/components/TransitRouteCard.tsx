@@ -16,12 +16,14 @@ import {
   formatTransfersLabel,
   getLegDisplayColor,
   getRouteLabelText,
+  hasPublicTransitLeg,
   resolveDepartureBadge,
 } from '../utils/navigationHelpers';
 
 export interface TransitRouteCardProps {
   route: PlannedRoute;
   selected: boolean;
+  isFastest?: boolean;
   onSelect: () => void;
   onStart?: () => void;
   onToggleDetails?: () => void;
@@ -72,6 +74,7 @@ function renderLegChip(leg: TransitLeg, idx: number, total: number) {
 export function TransitRouteCard({
   route,
   selected,
+  isFastest = false,
   onSelect,
   onStart,
   onToggleDetails,
@@ -79,11 +82,19 @@ export function TransitRouteCard({
 }: TransitRouteCardProps) {
   const { t, language } = useI18n();
 
+  const hasTransit = hasPublicTransitLeg(route);
   const etaStr = formatEtaMinutes(route.totalDurationMinutes, language);
   const arriveClock = formatArrivalClock(route.arrivalTime);
-  const countdown = formatDepartureCountdown(route.nextDepartureInMinutes, language);
-  const badge = resolveDepartureBadge(route.status, route.delayMinutes, route.isLive, language);
-  const labelText = getRouteLabelText(route.label, language);
+  const countdown = hasTransit
+    ? formatDepartureCountdown(route.nextDepartureInMinutes, language)
+    : '';
+  const badge = hasTransit
+    ? resolveDepartureBadge(route.status, route.delayMinutes, route.isLive, language)
+    : null;
+  const effectiveLabel =
+    route.label === 'fastest' && !isFastest ? 'alternative' : route.label;
+  const showLabelPill = effectiveLabel !== 'alternative';
+  const labelText = getRouteLabelText(effectiveLabel, language);
   const transfersText = formatTransfersLabel(route.transfers, language);
   const distText =
     route.totalDistanceKm < 1
@@ -96,29 +107,29 @@ export function TransitRouteCard({
   );
 
   const badgeToneStyle =
-    badge.kind === 'live_on_time'
+    badge?.kind === 'live_on_time'
       ? styles.statusOnTime
-      : badge.kind === 'live_delayed'
+      : badge?.kind === 'live_delayed'
         ? styles.statusDelayed
-        : badge.kind === 'live_early'
+        : badge?.kind === 'live_early'
           ? styles.statusEarly
           : styles.statusScheduled;
 
   const badgeDotColor =
-    badge.kind === 'live_on_time'
+    badge?.kind === 'live_on_time'
       ? COLORS.success
-      : badge.kind === 'live_delayed'
+      : badge?.kind === 'live_delayed'
         ? COLORS.error
-        : badge.kind === 'live_early'
+        : badge?.kind === 'live_early'
           ? COLORS.water
           : COLORS.textMuted;
 
   const badgeTextColor =
-    badge.kind === 'live_on_time'
+    badge?.kind === 'live_on_time'
       ? COLORS.accentLight
-      : badge.kind === 'live_delayed'
+      : badge?.kind === 'live_delayed'
         ? COLORS.error
-        : badge.kind === 'live_early'
+        : badge?.kind === 'live_early'
           ? COLORS.water
           : COLORS.textSecondary;
 
@@ -129,7 +140,7 @@ export function TransitRouteCard({
       activeOpacity={0.85}
       accessibilityRole="button"
       accessibilityState={{ selected }}
-      accessibilityLabel={`${etaStr}, ${labelText}, ${badge.label}`}
+      accessibilityLabel={`${etaStr}, ${labelText}${badge ? `, ${badge.label}` : ''}`}
     >
       <View style={styles.topRow}>
         <View style={styles.etaWrap}>
@@ -141,57 +152,66 @@ export function TransitRouteCard({
           </Text>
         </View>
 
-        <View style={[styles.labelPill, route.label === 'fastest' && styles.labelPillFast]}>
-          <Text
+        {showLabelPill && (
+          <View
             style={[
-              styles.labelPillText,
-              route.label === 'fastest' && styles.labelPillFastText,
+              styles.labelPill,
+              effectiveLabel === 'fastest' && styles.labelPillFast,
             ]}
-            numberOfLines={1}
           >
-            {labelText}
-          </Text>
-        </View>
+            <Text
+              style={[
+                styles.labelPillText,
+                effectiveLabel === 'fastest' && styles.labelPillFastText,
+              ]}
+              numberOfLines={1}
+            >
+              {labelText}
+            </Text>
+          </View>
+        )}
       </View>
 
       <View style={styles.legsChain}>
         {displayLegs.map((leg, idx) => renderLegChip(leg, idx, displayLegs.length))}
       </View>
 
-      <View style={styles.statusRow}>
-        {countdown !== '' && route.mode === 'transit' && (
-          <View style={styles.countdownPill}>
-            <Feather name="clock" size={11} color={COLORS.accentLight} />
-            <Text style={styles.countdownText} numberOfLines={1}>
-              {countdown}
-            </Text>
-          </View>
-        )}
+      {(hasTransit || route.alerts.length > 0) && (
+        <View style={styles.statusRow}>
+          {hasTransit && countdown !== '' && (
+            <View style={styles.countdownPill}>
+              <Feather name="clock" size={11} color={COLORS.accentLight} />
+              <Text style={styles.countdownText} numberOfLines={1}>
+                {countdown}
+              </Text>
+            </View>
+          )}
 
-        {route.mode === 'transit' && (
-          <View style={[styles.statusBadge, badgeToneStyle]}>
-            <View style={[styles.statusDot, { backgroundColor: badgeDotColor }]} />
-            <Text style={[styles.statusText, { color: badgeTextColor }]} numberOfLines={1}>
-              {badge.label}
-            </Text>
-          </View>
-        )}
+          {hasTransit && badge && (
+            <View style={[styles.statusBadge, badgeToneStyle]}>
+              <View style={[styles.statusDot, { backgroundColor: badgeDotColor }]} />
+              <Text style={[styles.statusText, { color: badgeTextColor }]} numberOfLines={1}>
+                {badge.label}
+              </Text>
+            </View>
+          )}
 
-        {route.alerts.length > 0 && (
-          <View style={styles.alertBadge}>
-            <Feather name="alert-triangle" size={11} color={COLORS.markerWaypoint} />
-            <Text style={styles.alertBadgeText} numberOfLines={1}>
-              {t.navAlertsActiveCount(route.alerts.length)}
-            </Text>
-          </View>
-        )}
-      </View>
+          {route.alerts.length > 0 && (
+            <View style={styles.alertBadge}>
+              <Feather name="alert-triangle" size={11} color={COLORS.markerWaypoint} />
+              <Text style={styles.alertBadgeText} numberOfLines={1}>
+                {t.navAlertsActiveCount(route.alerts.length)}
+              </Text>
+            </View>
+          )}
+        </View>
+      )}
 
       <View style={styles.metaRow}>
         <Text style={styles.metaText} numberOfLines={1}>
           {distText}
-          {route.mode === 'transit' ? ` · ${transfersText}` : ''}
-          {route.mode === 'transit' && route.walkingMinutes > 0
+          {hasTransit ? ` · ${transfersText}` : ''}
+          {hasTransit && route.walkingMinutes > 0
             ? ` · ${t.navWalkTotal(Math.round(route.walkingMinutes))}`
             : ''}
         </Text>

@@ -5,8 +5,11 @@ import {
   DYNAMIC_ICONS_KEY,
   getIconVariantForHour,
   getNextIconTransitionDelayMs,
+  shouldApplyDynamicIconNow,
+  queueDynamicIconsSync,
   syncDynamicIconsNative,
   applyDynamicIconNow,
+  flushPendingDynamicIcon,
 } from '../src/utils/dynamicIcon.ts';
 
 test('getIconVariantForHour maps all 24 hours and boundary hours accurately', () => {
@@ -70,4 +73,28 @@ test('getNextIconTransitionDelayMs computes delays across all 4 windows includin
 test('native dynamic icon wrappers return null safely outside React Native', async () => {
   assert.equal(await syncDynamicIconsNative(true), null);
   assert.equal(await applyDynamicIconNow(), null);
+});
+
+test('shouldApplyDynamicIconNow blocks foreground launcher alias swaps on Android 16+', async () => {
+  assert.equal(shouldApplyDynamicIconNow('active'), false);
+  assert.equal(shouldApplyDynamicIconNow('unknown'), false);
+  assert.equal(shouldApplyDynamicIconNow(null), false);
+  assert.equal(shouldApplyDynamicIconNow(undefined), false);
+  assert.equal(shouldApplyDynamicIconNow('background'), true);
+  assert.equal(shouldApplyDynamicIconNow('inactive'), true);
+
+  // Explicit active state must defer and return null safely
+  queueDynamicIconsSync(true);
+  assert.equal(
+    await syncDynamicIconsNative(true, { appStateOverride: 'active' }),
+    null
+  );
+  assert.equal(
+    await applyDynamicIconNow({ appStateOverride: 'active' }),
+    null
+  );
+  assert.equal(
+    await flushPendingDynamicIcon(true, { appStateOverride: 'active' }),
+    null
+  );
 });

@@ -1,6 +1,7 @@
 /**
  * DestinationSearchBar.tsx — Google Maps–style origin/destination header
- * with swap button, travel mode chips, and compact WTP alerts status pill.
+ * with swap button, full-width 4-mode row (zero clipping on 360dp+ screens),
+ * always-visible WTP alerts pill, and transit vehicle filter chips.
  */
 
 import React from 'react';
@@ -15,12 +16,17 @@ import { Feather, Ionicons } from '@expo/vector-icons';
 import { COLORS, SPACING, RADIUS, FONTS } from '../theme';
 import { useI18n } from '../i18n';
 import type { TravelMode } from '../services/transitRouting';
+import {
+  TRANSIT_VEHICLE_FILTERS,
+  type TransitVehicleFilter,
+} from '../utils/navigationHelpers';
 
 export interface DestinationSearchBarProps {
   originLabel: string;
   originIsGps: boolean;
   destinationLabel: string | null;
   mode: TravelMode;
+  vehicleFilter: TransitVehicleFilter;
   isLightMap: boolean;
   activeAlertsCount: number;
   alertsOffline: boolean;
@@ -31,7 +37,9 @@ export interface DestinationSearchBarProps {
   onClearDestination: () => void;
   onSwap: () => void;
   onModeChange: (mode: TravelMode) => void;
+  onVehicleFilterChange: (filter: TransitVehicleFilter) => void;
   onOpenAlerts: () => void;
+  onHeightChange?: (height: number) => void;
 }
 
 export function DestinationSearchBar({
@@ -39,6 +47,7 @@ export function DestinationSearchBar({
   originIsGps,
   destinationLabel,
   mode,
+  vehicleFilter,
   isLightMap,
   activeAlertsCount,
   alertsOffline,
@@ -49,7 +58,9 @@ export function DestinationSearchBar({
   onClearDestination,
   onSwap,
   onModeChange,
+  onVehicleFilterChange,
   onOpenAlerts,
+  onHeightChange,
 }: DestinationSearchBarProps) {
   const { t } = useI18n();
 
@@ -63,6 +74,14 @@ export function DestinationSearchBar({
     { key: 'cycling', label: t.navModeCycling, icon: 'bicycle-outline' },
     { key: 'driving', label: t.navModeDriving, icon: 'car-outline' },
   ];
+
+  const filterLabels: Record<TransitVehicleFilter, string> = {
+    all: t.navFilterAll,
+    metro: t.navFilterMetro,
+    tram: t.navFilterTram,
+    bus: t.navFilterBus,
+    rail: t.navFilterRail,
+  };
 
   const surfaceStyle = isLightMap ? styles.surfaceLight : styles.surfaceDark;
   const textMain = isLightMap ? '#141615' : COLORS.textPrimary;
@@ -79,10 +98,22 @@ export function DestinationSearchBar({
   const canSwap = Boolean(destinationLabel);
 
   return (
-    <View style={[styles.container, { top: topOffset }]} pointerEvents="box-none">
+    <View
+      style={[styles.container, { top: topOffset }]}
+      pointerEvents="box-none"
+      onLayout={(e) => {
+        const h = Math.round(e.nativeEvent.layout.height);
+        if (h > 0) onHeightChange?.(h);
+      }}
+    >
       <View style={[styles.card, surfaceStyle]}>
         <View style={styles.rail}>
-          <View style={[styles.originDot, { borderColor: isLightMap ? '#FFFFFF' : COLORS.bgSecondary }]} />
+          <View
+            style={[
+              styles.originDot,
+              { borderColor: isLightMap ? '#FFFFFF' : COLORS.bgSecondary },
+            ]}
+          />
           <View style={[styles.connectorLine, { backgroundColor: hairline }]} />
           <Feather name="map-pin" size={14} color={COLORS.route} />
         </View>
@@ -143,43 +174,52 @@ export function DestinationSearchBar({
           </View>
         </View>
 
-        <TouchableOpacity
-          style={[
-            styles.swapBtn,
-            { borderLeftColor: hairline },
-            !canSwap && styles.swapDisabled,
-          ]}
-          onPress={onSwap}
-          disabled={!canSwap}
-          activeOpacity={0.7}
-          accessibilityRole="button"
-          accessibilityLabel={t.navSwapLocations}
-          accessibilityState={{ disabled: !canSwap }}
-        >
-          <Feather
-            name="repeat"
-            size={16}
-            color={canSwap ? textMain : textSub}
-            style={{ transform: [{ rotate: '90deg' }] }}
-          />
-        </TouchableOpacity>
+        <View style={[styles.rightRail, { borderLeftColor: hairline }]}>
+          <TouchableOpacity
+            style={[styles.rightRailBtn, !canSwap && styles.swapDisabled]}
+            onPress={onSwap}
+            disabled={!canSwap}
+            activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityLabel={t.navSwapLocations}
+            accessibilityState={{ disabled: !canSwap }}
+          >
+            <Feather
+              name="repeat"
+              size={15}
+              color={canSwap ? textMain : textSub}
+              style={{ transform: [{ rotate: '90deg' }] }}
+            />
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.rightRailBtn, styles.alertRailBtn, { borderTopColor: hairline }]}
+            onPress={onOpenAlerts}
+            activeOpacity={0.75}
+            accessibilityRole="button"
+            accessibilityLabel={t.navAlertsButton}
+          >
+            <View style={styles.alertIconWrap}>
+              <Feather name="bell" size={14} color={textMain} />
+              <View style={[styles.alertMiniDot, { backgroundColor: alertDotColor }]} />
+            </View>
+            {activeAlertsCount > 0 && (
+              <Text style={[styles.alertCountText, { color: COLORS.error }]} numberOfLines={1}>
+                {activeAlertsCount}
+              </Text>
+            )}
+          </TouchableOpacity>
+        </View>
       </View>
 
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.chipsRow}
-        keyboardShouldPersistTaps="handled"
-      >
+      {/* Non-scrolling full-width 4-mode row: zero clipping on 360dp+ phones */}
+      <View style={[styles.modeBar, surfaceStyle]}>
         {modes.map((m) => {
           const active = mode === m.key;
           return (
             <TouchableOpacity
               key={m.key}
-              style={[
-                styles.modeChip,
-                active ? styles.modeChipActive : surfaceStyle,
-              ]}
+              style={[styles.modeChip, active && styles.modeChipActive]}
               onPress={() => onModeChange(m.key)}
               activeOpacity={0.8}
               accessibilityRole="button"
@@ -188,7 +228,7 @@ export function DestinationSearchBar({
             >
               <Ionicons
                 name={m.icon}
-                size={15}
+                size={14}
                 color={active ? '#FFFFFF' : textMain}
               />
               <Text
@@ -197,26 +237,53 @@ export function DestinationSearchBar({
                   { color: active ? '#FFFFFF' : textMain },
                 ]}
                 numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.78}
               >
                 {m.label}
               </Text>
             </TouchableOpacity>
           );
         })}
+      </View>
 
-        <TouchableOpacity
-          style={[styles.alertsChip, surfaceStyle]}
-          onPress={onOpenAlerts}
-          activeOpacity={0.8}
-          accessibilityRole="button"
-          accessibilityLabel={t.navAlertsButton}
+      {/* Warsaw public transit vehicle filter chips */}
+      {mode === 'transit' && (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.filterRow}
+          keyboardShouldPersistTaps="handled"
         >
-          <View style={[styles.alertDot, { backgroundColor: alertDotColor }]} />
-          <Text style={[styles.alertsChipText, { color: textMain }]} numberOfLines={1}>
-            WTP{activeAlertsCount > 0 ? ` (${activeAlertsCount})` : ''}
-          </Text>
-        </TouchableOpacity>
-      </ScrollView>
+          {TRANSIT_VEHICLE_FILTERS.map((filterKey) => {
+            const selected = vehicleFilter === filterKey;
+            return (
+              <TouchableOpacity
+                key={filterKey}
+                style={[
+                  styles.filterChip,
+                  selected ? styles.filterChipActive : surfaceStyle,
+                ]}
+                onPress={() => onVehicleFilterChange(filterKey)}
+                activeOpacity={0.78}
+                accessibilityRole="button"
+                accessibilityLabel={filterLabels[filterKey]}
+                accessibilityState={{ selected }}
+              >
+                <Text
+                  style={[
+                    styles.filterChipText,
+                    { color: selected ? '#FFFFFF' : textMain },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {filterLabels[filterKey]}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+      )}
     </View>
   );
 }
@@ -227,7 +294,7 @@ const styles = StyleSheet.create({
     left: SPACING.md,
     right: SPACING.md,
     zIndex: 12,
-    gap: SPACING.sm,
+    gap: 6,
   },
   surfaceDark: {
     backgroundColor: 'rgba(26, 29, 27, 0.94)',
@@ -280,7 +347,7 @@ const styles = StyleSheet.create({
     minWidth: 0,
   },
   fieldRow: {
-    height: 42,
+    height: 41,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -288,7 +355,7 @@ const styles = StyleSheet.create({
     gap: SPACING.xs,
   },
   destRow: {
-    height: 44,
+    height: 43,
     flexDirection: 'row',
     alignItems: 'center',
     paddingRight: SPACING.sm,
@@ -310,55 +377,85 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  swapBtn: {
+  rightRail: {
     width: 44,
-    height: 86,
+    borderLeftWidth: 1,
+  },
+  rightRailBtn: {
+    height: 42,
     alignItems: 'center',
     justifyContent: 'center',
-    borderLeftWidth: 1,
+  },
+  alertRailBtn: {
+    borderTopWidth: 1,
+    flexDirection: 'row',
+    gap: 2,
+  },
+  alertIconWrap: {
+    position: 'relative',
+  },
+  alertMiniDot: {
+    position: 'absolute',
+    top: -2,
+    right: -2,
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  alertCountText: {
+    fontSize: 10,
+    ...FONTS.bold,
+    fontVariant: ['tabular-nums'],
   },
   swapDisabled: {
     opacity: 0.4,
   },
-  chipsRow: {
+  modeBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING.sm,
-    paddingRight: SPACING.md,
+    borderRadius: RADIUS.pill,
+    padding: 3,
+    gap: 2,
   },
   modeChip: {
+    flex: 1,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    height: 36,
-    paddingHorizontal: 13,
+    justifyContent: 'center',
+    gap: 4,
+    height: 32,
+    paddingHorizontal: 6,
     borderRadius: RADIUS.pill,
   },
   modeChipActive: {
     backgroundColor: COLORS.accent,
-    borderWidth: 1,
-    borderColor: COLORS.accentLight,
   },
   modeChipText: {
-    fontSize: 13,
+    fontSize: 12,
     ...FONTS.semibold,
+    flexShrink: 1,
   },
-  alertsChip: {
+  filterRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    height: 36,
-    paddingHorizontal: 12,
+    paddingRight: SPACING.md,
+  },
+  filterChip: {
+    height: 28,
+    paddingHorizontal: 11,
     borderRadius: RADIUS.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  alertDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
+  filterChipActive: {
+    backgroundColor: COLORS.bgSegmentActive,
+    borderWidth: 1,
+    borderColor: COLORS.accentLight,
   },
-  alertsChipText: {
-    fontSize: 12,
+  filterChipText: {
+    fontSize: 11,
     ...FONTS.semibold,
-    fontVariant: ['tabular-nums'],
   },
 });

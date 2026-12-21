@@ -33,9 +33,12 @@ const {
   formatEtaMinutes,
   formatLocalizedStepInstruction,
   formatStepDistance,
+  formatStopWaitMinutes,
   formatTransfersLabel,
   getLegDisplayColor,
   getRouteLabelText,
+  hasPublicTransitLeg,
+  mapFilterToVehicleTypes,
   resolveDepartureBadge,
 } = await import('../src/utils/navigationHelpers.ts');
 
@@ -263,5 +266,63 @@ test('buildRoutesGeoJSON separates selected solid, walk dashed, alt routes, and 
 
   assert.equal(getRouteLabelText('fastest', 'pl'), 'Najszybsza');
   assert.equal(getRouteLabelText('fewest_transfers', 'en'), 'Fewest transfers');
+  assert.equal(getRouteLabelText('alternative', 'pl'), 'Opcja');
+  assert.equal(getRouteLabelText('alternative', 'en'), 'Option');
   assert.ok(QUICK_WARSAW_DESTINATIONS.length >= 4);
+});
+
+test('hasPublicTransitLeg distinguishes transit vs walk_only/driving/cycling routes', () => {
+  assert.equal(hasPublicTransitLeg(null), false);
+  assert.equal(
+    hasPublicTransitLeg({
+      legs: [{ mode: 'walk' }],
+    }),
+    false
+  );
+  assert.equal(
+    hasPublicTransitLeg({
+      hasTransitLeg: false,
+      legs: [{ mode: 'walk' }],
+    }),
+    false
+  );
+  assert.equal(
+    hasPublicTransitLeg({
+      legs: [{ mode: 'walk' }, { mode: 'tram' }],
+    }),
+    true
+  );
+  assert.equal(
+    hasPublicTransitLeg({
+      hasTransitLeg: true,
+      legs: [{ mode: 'metro' }],
+    }),
+    true
+  );
+  assert.equal(
+    hasPublicTransitLeg({
+      legs: [{ mode: 'bicycle' }],
+    }),
+    false
+  );
+  assert.equal(
+    hasPublicTransitLeg({
+      legs: [{ mode: 'driving' }],
+    }),
+    false
+  );
+});
+
+test('mapFilterToVehicleTypes and formatStopWaitMinutes map filters and wait labels cleanly', () => {
+  assert.equal(mapFilterToVehicleTypes('all'), undefined);
+  assert.deepEqual(mapFilterToVehicleTypes('metro'), ['metro']);
+  assert.deepEqual(mapFilterToVehicleTypes('tram'), ['tram']);
+  assert.deepEqual(mapFilterToVehicleTypes('bus'), ['bus']);
+  assert.deepEqual(mapFilterToVehicleTypes('rail'), ['skm', 'wkd']);
+
+  assert.equal(formatStopWaitMinutes(4, 'pl'), '4 min czekania');
+  assert.equal(formatStopWaitMinutes(4, 'en'), '4 min wait');
+  assert.equal(formatStopWaitMinutes(0, 'pl'), 'odjazd teraz');
+  assert.equal(formatStopWaitMinutes(0, 'en'), 'departing now');
+  assert.equal(formatStopWaitMinutes(null, 'pl'), '');
 });

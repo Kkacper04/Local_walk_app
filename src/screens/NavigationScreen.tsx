@@ -53,6 +53,9 @@ import {
   computeRouteBounds,
   flattenRouteCoordinates,
   getVehicleTypeColor,
+  hasPublicTransitLeg,
+  mapFilterToVehicleTypes,
+  type TransitVehicleFilter,
 } from '../utils/navigationHelpers';
 import { useRouteTracking } from '../hooks/useRouteTracking';
 import { DestinationSearchBar } from '../components/DestinationSearchBar';
@@ -83,6 +86,7 @@ export interface NavigationDraftState {
   origin: SavedPlaceRef | null; // null = current GPS location
   destination: SavedPlaceRef | null;
   mode: TravelMode;
+  vehicleFilter: TransitVehicleFilter;
   routes: PlannedRoute[];
   selectedRouteId: string | null;
   detailsOpen: boolean;
@@ -169,6 +173,9 @@ export function NavigationScreen({
     draftState?.destination ?? null
   );
   const [mode, setMode] = useState<TravelMode>(draftState?.mode ?? 'transit');
+  const [vehicleFilter, setVehicleFilter] = useState<TransitVehicleFilter>(
+    draftState?.vehicleFilter ?? 'all'
+  );
   const [routes, setRoutes] = useState<PlannedRoute[]>(draftState?.routes ?? []);
   const [selectedRouteId, setSelectedRouteId] = useState<string | null>(
     draftState?.selectedRouteId ?? null
@@ -182,6 +189,7 @@ export function NavigationScreen({
   const [alertsModalOpen, setAlertsModalOpen] = useState(false);
   const [activeLegIndex, setActiveLegIndex] = useState(0);
   const [sheetHeight, setSheetHeight] = useState(210);
+  const [searchBarHeight, setSearchBarHeight] = useState(172);
   const [retrySeq, setRetrySeq] = useState(0);
 
   const cameraRef = useRef<CameraRef>(null);
@@ -206,11 +214,21 @@ export function NavigationScreen({
       origin,
       destination,
       mode,
+      vehicleFilter,
       routes,
       selectedRouteId,
       detailsOpen,
     });
-  }, [origin, destination, mode, routes, selectedRouteId, detailsOpen, onDraftStateChange]);
+  }, [
+    origin,
+    destination,
+    mode,
+    vehicleFilter,
+    routes,
+    selectedRouteId,
+    detailsOpen,
+    onDraftStateChange,
+  ]);
 
   const {
     trackingActive,
@@ -346,10 +364,10 @@ export function NavigationScreen({
         const fitBounds: LngLatBounds = bounds;
         cameraRef.current.fitBounds(fitBounds, {
           padding: {
-            top: Math.max(insets.top, 12) + 158,
-            right: 44,
-            bottom: tabBarHeight + Math.min(sheetHeight, windowHeight * 0.48) + 28,
-            left: 44,
+            top: Math.max(insets.top, 12) + searchBarHeight + 36,
+            right: 48,
+            bottom: tabBarHeight + Math.min(sheetHeight, windowHeight * 0.48) + 32,
+            left: 48,
           },
           duration: 850,
         });
@@ -357,10 +375,10 @@ export function NavigationScreen({
         // Ignore transient camera errors
       }
     },
-    [insets.top, tabBarHeight, sheetHeight, windowHeight]
+    [insets.top, searchBarHeight, tabBarHeight, sheetHeight, windowHeight]
   );
 
-  // Plan routes whenever origin, destination, or travel mode changes
+  // Plan routes whenever origin, destination, travel mode, or vehicle filter changes
   useEffect(() => {
     if (!destination) {
       planAbortRef.current?.abort();
@@ -383,11 +401,16 @@ export function NavigationScreen({
     setPlanning(true);
     setPlanError(null);
     setDetailsOpen(false);
+    setSelectedRouteId(null);
+
+    const preferredVehicleTypes =
+      mode === 'transit' ? mapFilterToVehicleTypes(vehicleFilter) : undefined;
 
     planRoutes(effectiveOriginCoord, destination.coordinate, mode, {
       includeAlerts: true,
       includeNearbyStops: true,
-      maxOptions: 4,
+      maxOptions: 6,
+      preferredVehicleTypes,
       signal: controller.signal,
     })
       .then((found) => {
@@ -416,7 +439,7 @@ export function NavigationScreen({
     return () => {
       controller.abort();
     };
-  }, [origin, destination, mode, retrySeq]);
+  }, [origin, destination, mode, vehicleFilter, retrySeq]);
 
   const selectedRoute = useMemo(
     () => routes.find((r) => r.id === selectedRouteId) ?? routes[0] ?? null,
@@ -578,7 +601,8 @@ export function NavigationScreen({
   const alertsOffline =
     !alertsLoading && (!alertsSnapshot || Boolean(alertsSnapshot.offlineFallback));
   const hasFallbackRoute = routes.some((r) => r.fallbackGeometry);
-  const anyLiveRoute = routes.some((r) => r.isLive);
+  const hasAnyTransitRoute = routes.some((r) => hasPublicTransitLeg(r));
+  const anyLiveRoute = routes.some((r) => hasPublicTransitLeg(r) && r.isLive);
 
   return (
     <View style={styles.container}>
@@ -759,6 +783,7 @@ export function NavigationScreen({
           originIsGps={origin === null}
           destinationLabel={destination?.label ?? null}
           mode={mode}
+          vehicleFilter={vehicleFilter}
           isLightMap={isLightMap}
           activeAlertsCount={activeAlertsCount}
           alertsOffline={alertsOffline}
@@ -769,7 +794,9 @@ export function NavigationScreen({
           onClearDestination={handleClearDestination}
           onSwap={handleSwap}
           onModeChange={setMode}
+          onVehicleFilterChange={setVehicleFilter}
           onOpenAlerts={() => setAlertsModalOpen(true)}
+          onHeightChange={setSearchBarHeight}
         />
       )}
 
@@ -922,13 +949,14 @@ export function NavigationScreen({
                 nestedScrollEnabled
                 contentContainerStyle={styles.routesListContent}
               >
-                {routes.map((route) => {
+                {routes.map((route, idx) => {
                   const isSel = route.id === selectedRoute?.id;
                   return (
                     <TransitRouteCard
                       key={route.id}
                       route={route}
                       selected={isSel}
+                      isFastest={idx === 0 && hasPublicTransitLeg(route)}
                       onSelect={() => handleSelectRoute(route)}
                       onToggleDetails={isSel ? () => setDetailsOpen(true) : undefined}
                       onStart={isSel ? () => void handleStartNavigation() : undefined}
@@ -936,7 +964,7 @@ export function NavigationScreen({
                     />
                   );
                 })}
-                {mode === 'transit' && !anyLiveRoute && (
+                {hasAnyTransitRoute && !anyLiveRoute && (
                   <Text style={styles.disclaimerText}>{t.navScheduleDisclaimer}</Text>
                 )}
                 <Text style={styles.attributionText}>{t.navDataAttribution}</Text>
@@ -1032,6 +1060,11 @@ export function NavigationScreen({
                       <Text style={styles.lineChipText}>{ln}</Text>
                     </View>
                   ))}
+                  {alert.lines.length > 6 && (
+                    <View style={styles.lineChip}>
+                      <Text style={styles.lineChipText}>+{alert.lines.length - 6}</Text>
+                    </View>
+                  )}
                 </View>
                 <Text style={styles.alertCardTitle}>{alert.title}</Text>
                 {alert.summary ? (
