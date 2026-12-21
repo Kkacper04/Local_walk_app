@@ -226,6 +226,34 @@ export interface Translations {
   navLiveVehiclesAttribution: string;
   navLiveVehiclesNextStop: string;
   navLiveVehiclesCount: (n: number) => string;
+  gtfsChipMissing: string;
+  gtfsChipReady: string;
+  gtfsModalTitle: string;
+  gtfsModalSub: string;
+  gtfsStatusReady: string;
+  gtfsStatusMissing: string;
+  gtfsDownloadHint: string;
+  gtfsUpdatedAt: string;
+  gtfsStopsLabel: string;
+  gtfsRoutesLabel: string;
+  gtfsTripsLabel: string;
+  gtfsRowsUnit: string;
+  gtfsDownloadBtn: string;
+  gtfsUpdateBtn: string;
+  gtfsDeleteBtn: string;
+  gtfsPhaseChecking: string;
+  gtfsPhaseDownloading: string;
+  gtfsPhaseIndexing: string;
+  gtfsPhaseSwapping: string;
+  gtfsPhaseReady: string;
+  gtfsPhaseUpToDate: string;
+  gtfsImportError: string;
+  gtfsDeleteError: string;
+  gtfsConfirmDownloadTitle: string;
+  gtfsConfirmDownloadMessage: string;
+  gtfsConfirmDeleteTitle: string;
+  gtfsConfirmDeleteMessage: string;
+  gtfsSourceAttribution: string;
 }
 
 const translations: Record<Language, Translations> = {
@@ -453,6 +481,34 @@ const translations: Record<Language, Translations> = {
     navLiveVehiclesAttribution: 'GPS: Miasto Stołeczne Warszawa (api.um.warszawa.pl)',
     navLiveVehiclesNextStop: 'Następny przystanek',
     navLiveVehiclesCount: (n: number) => `${n} na żywo`,
+    gtfsChipMissing: 'Rozkład offline · ~90 MB',
+    gtfsChipReady: 'Rozkład offline',
+    gtfsModalTitle: 'Rozkład GTFS offline',
+    gtfsModalSub: 'Pobierz rozkład Warszawy na telefon, aby wyznaczać trasy z godzinami odjazdów i opóźnieniami z GPS bez serwera proxy.',
+    gtfsStatusReady: 'Baza gotowa',
+    gtfsStatusMissing: 'Brak lokalnego rozkładu',
+    gtfsDownloadHint: 'Paczka zajmuje ok. 90 MB. Najlepiej pobrać ją przez Wi-Fi.',
+    gtfsUpdatedAt: 'Zaktualizowano',
+    gtfsStopsLabel: 'Przystanki',
+    gtfsRoutesLabel: 'Linie',
+    gtfsTripsLabel: 'Kursy',
+    gtfsRowsUnit: 'wierszy',
+    gtfsDownloadBtn: 'Pobierz rozkład (~90 MB)',
+    gtfsUpdateBtn: 'Sprawdź aktualizację',
+    gtfsDeleteBtn: 'Usuń bazę',
+    gtfsPhaseChecking: 'Sprawdzanie...',
+    gtfsPhaseDownloading: 'Pobieranie...',
+    gtfsPhaseIndexing: 'Indeksowanie...',
+    gtfsPhaseSwapping: 'Zapisywanie bazy...',
+    gtfsPhaseReady: 'Gotowe',
+    gtfsPhaseUpToDate: 'Rozkład jest aktualny',
+    gtfsImportError: 'Nie udało się pobrać rozkładu GTFS.',
+    gtfsDeleteError: 'Nie udało się usunąć lokalnej bazy.',
+    gtfsConfirmDownloadTitle: 'Pobrać rozkład Warszawy?',
+    gtfsConfirmDownloadMessage: 'Plik warsaw.zip ma ok. 90 MB. Po pobraniu aplikacja zaindeksuje dzisiejsze i jutrzejsze kursy w bazie SQLite na urządzeniu.',
+    gtfsConfirmDeleteTitle: 'Usunąć bazę GTFS?',
+    gtfsConfirmDeleteMessage: 'Lokalny rozkład i dopasowania opóźnień GPS zostaną usunięte z urządzenia.',
+    gtfsSourceAttribution: 'Źródło: mkuran.pl / ZTM Warszawa (api.um.warszawa.pl)',
   },
   en: {
     activity: 'Activity',
@@ -670,6 +726,34 @@ const translations: Record<Language, Translations> = {
     navLiveVehiclesAttribution: 'GPS: City of Warsaw (api.um.warszawa.pl)',
     navLiveVehiclesNextStop: 'Next stop',
     navLiveVehiclesCount: (n: number) => `${n} live`,
+    gtfsChipMissing: 'Offline timetable · ~90 MB',
+    gtfsChipReady: 'Offline timetable',
+    gtfsModalTitle: 'Offline GTFS Timetable',
+    gtfsModalSub: 'Download Warsaw timetable onto your device for departure times and live GPS delays without a proxy server.',
+    gtfsStatusReady: 'Database ready',
+    gtfsStatusMissing: 'No local timetable',
+    gtfsDownloadHint: 'Archive is about 90 MB. Wi-Fi is recommended.',
+    gtfsUpdatedAt: 'Updated',
+    gtfsStopsLabel: 'Stops',
+    gtfsRoutesLabel: 'Lines',
+    gtfsTripsLabel: 'Trips',
+    gtfsRowsUnit: 'rows',
+    gtfsDownloadBtn: 'Download (~90 MB)',
+    gtfsUpdateBtn: 'Check for update',
+    gtfsDeleteBtn: 'Delete database',
+    gtfsPhaseChecking: 'Checking...',
+    gtfsPhaseDownloading: 'Downloading...',
+    gtfsPhaseIndexing: 'Indexing...',
+    gtfsPhaseSwapping: 'Saving database...',
+    gtfsPhaseReady: 'Ready',
+    gtfsPhaseUpToDate: 'Already up to date',
+    gtfsImportError: 'Failed to download GTFS timetable.',
+    gtfsDeleteError: 'Failed to delete local database.',
+    gtfsConfirmDownloadTitle: 'Download Warsaw timetable?',
+    gtfsConfirmDownloadMessage: 'The warsaw.zip feed is ~90 MB. Today and tomorrow trips will be indexed into an on-device SQLite database.',
+    gtfsConfirmDeleteTitle: 'Delete GTFS database?',
+    gtfsConfirmDeleteMessage: 'The local timetable and GPS delay matching will be removed from this device.',
+    gtfsSourceAttribution: 'Source: mkuran.pl / ZTM Warszawa (api.um.warszawa.pl)',
   },
 };
 
