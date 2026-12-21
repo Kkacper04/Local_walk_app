@@ -24,6 +24,12 @@ import {
   parseGtfsTimeToSec,
   parseWarsawLocalTimestampMs,
 } from './delayCalculator.mjs';
+import {
+  buildActiveServiceIds,
+  buildRaptorIndex,
+  getWarsawDateParts,
+  planGtfsRoutes,
+} from './gtfsRouter.mjs';
 
 const MKURAN_VEHICLES_PB_URL = 'https://mkuran.pl/gtfs/warsaw/vehicles.pb';
 const MKURAN_STATIC_GTFS_URL = 'https://mkuran.pl/gtfs/warsaw.zip';
@@ -243,6 +249,7 @@ export function buildGtfsIndex(entries) {
     const iTrip = hdr.indexOf('trip_id');
     const iRoute = hdr.indexOf('route_id');
     const iHead = hdr.indexOf('trip_headsign');
+    const iSvc = hdr.indexOf('service_id');
     for (let i = 1; i < tripLines.length; i++) {
       const cols = parseCsvLine(tripLines[i]);
       const tripId = cols[iTrip];
@@ -254,6 +261,7 @@ export function buildGtfsIndex(entries) {
         line,
         vehicleType: classifyWarsawLine(line),
         headsign: cols[iHead] || '',
+        serviceId: iSvc >= 0 ? cols[iSvc] || '' : '',
       });
     }
   }
@@ -315,13 +323,22 @@ export function buildGtfsIndex(entries) {
     }
   }
 
-  return {
+  const { yyyymmdd, weekday } = getWarsawDateParts();
+  const activeServices = buildActiveServiceIds(entries, yyyymmdd, weekday);
+
+  const index = {
     loaded: tripStopTimes.size > 0,
     stops,
     trips,
     tripStopTimes,
     stopDepartures,
+    activeServices,
+    raptor: null,
   };
+  if (index.loaded) {
+    index.raptor = buildRaptorIndex(index);
+  }
+  return index;
 }
 
 /**
@@ -350,6 +367,8 @@ export async function loadGtfsZip(source) {
     'routes.txt',
     'trips.txt',
     'stop_times.txt',
+    'calendar.txt',
+    'calendar_dates.txt',
   ]);
   return buildGtfsIndex(entries);
 }
@@ -622,6 +641,77 @@ export function createDelayServer(options = {}) {
           feedTimestampMs: feed.feedTimestampMs,
           attribution: feed.attribution,
           departures,
+        });
+        return;
+      }
+
+      if (url.pathname === '/v1/plan') {
+        const fromLat = Number(url.searchParams.get('fromLat'));
+        const fromLon = Number(url.searchParams.get('fromLon'));
+        const toLat = Number(url.searchParams.get('toLat'));
+        const toLon = Number(url.searchParams.get('toLon'));
+        const mode = (url.searchParams.get('mode') || 'transit').trim().toLowerCase();
+        const typesRaw = (url.searchParams.get('types') || '').trim();
+        const allowedTypes = typesRaw
+          ? typesRaw.split(',').map((t) => t.trim().toLowerCase()).filter(Boolean)
+          : null;
+        const departureMsRaw = url.searchParams.has('departureMs')
+          ? Number(url.searchParams.get('departureMs'))
+          : Date.now();
+        const departureMs =
+          Number.isFinite(departureMsRaw) && departureMsRaw > 0
+            ? departureMsRaw
+            : Date.now();
+        const maxOptions = Math.max(
+          1,
+          Math.min(8, Number(url.searchParams.get('maxOptions') || 6) || 6)
+        );
+        const maxTransfers = Math.max(
+          0,
+          Math.min(5, Number(url.searchParams.get('maxTransfers') || 5))
+        );
+
+        const inBbox = (lat, lon) =>
+          Number.isFinite(lat) &&
+          Number.isFinite(lon) &&
+          lat >= 51.8 &&
+          lat <= 52.7 &&
+          lon >= 20.4 &&
+          lon <= 21.7;
+
+        if (mode !== 'transit') {
+          sendJson(res, 400, { error: 'unsupported_mode' });
+          return;
+        }
+        if (!inBbox(fromLat, fromLon) || !inBbox(toLat, toLon)) {
+          sendJson(res, 400, { error: 'invalid_coordinates' });
+          return;
+        }
+        if (!gtfs.loaded) {
+          sendJson(res, 503, { error: 'gtfs_not_loaded', gtfsLoaded: false, isLive: false, routes: [] });
+          return;
+        }
+
+        const feed = await refreshVehiclesIfNeeded();
+        const routes = planGtfsRoutes(gtfs, {
+          fromLat,
+          fromLon,
+          toLat,
+          toLon,
+          departureMs,
+          allowedTypes,
+          maxTransfers: Number.isFinite(maxTransfers) ? maxTransfers : 5,
+          maxOptions,
+          tripDelayMap: feed.tripDelayMap,
+          activeServices: gtfs.activeServices ?? null,
+        });
+
+        sendJson(res, 200, {
+          gtfsLoaded: true,
+          isLive: routes.some((r) => r.isLive),
+          feedTimestampMs: feed.feedTimestampMs,
+          attribution: feed.attribution,
+          routes,
         });
         return;
       }

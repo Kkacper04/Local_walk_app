@@ -26,7 +26,6 @@ registerHooks({
 
 const {
   clearZtmTransitCaches,
-  estimateScheduledDepartures,
   fetchLiveVehicles,
   fetchStopDepartures,
   fetchSurfaceRouteGeometry,
@@ -255,11 +254,12 @@ test('findNearbyTransitStops merges static Metro with Overpass and falls back cl
   }
 });
 
-test('estimateScheduledDepartures and fetchStopDepartures NEVER fake live status or delays without proxy', async () => {
+test('fetchStopDepartures returns ZERO hardcoded departures without proxy and uses real approaching live GPS vehicles', async () => {
   const prev = process.env.EXPO_PUBLIC_ZTM_PROXY_URL;
   delete process.env.EXPO_PUBLIC_ZTM_PROXY_URL;
+  const originalFetch = globalThis.fetch;
 
-  const stop = {
+  const metroStop = {
     id: 'm1-centrum',
     name: 'Centrum',
     vehicleTypes: ['metro'],
@@ -268,82 +268,85 @@ test('estimateScheduledDepartures and fetchStopDepartures NEVER fake live status
     distanceKm: 0.05,
     source: 'metro_static',
   };
+  const busStop = {
+    id: 'osm-centrum-01',
+    name: 'Centrum 01',
+    vehicleTypes: ['bus'],
+    lines: ['175'],
+    coordinate: CENTRUM,
+    distanceKm: 0.05,
+    source: 'overpass',
+  };
 
   try {
-    const est = estimateScheduledDepartures(stop, Date.parse('2026-12-21T07:30:00Z'), 4);
-    assert.equal(est.length, 4);
-    for (const d of est) {
-      assert.equal(d.isLive, false);
-      assert.equal(d.status, 'scheduled');
-      assert.equal(d.delayMinutes, null);
-      assert.equal(d.dataSource, 'warsaw_schedule_estimate');
-      assert.equal(d.expectedTime, d.scheduledTime);
-    }
+    // 1. Offline / no vehicles approaching -> empty array, unavailable (NEVER fake headways!)
+    clearZtmTransitCaches();
+    globalThis.fetch = async () => new Response('offline', { status: 503 });
+    const resEmpty = await fetchStopDepartures(metroStop, { maxCount: 3, nowMs: Date.parse('2026-12-21T07:30:00Z') });
+    assert.equal(resEmpty.isLive, false);
+    assert.equal(resEmpty.proxyConfigured, false);
+    assert.equal(resEmpty.dataSource, 'unavailable');
+    assert.deepEqual(resEmpty.departures, []);
 
-    const res = await fetchStopDepartures(stop, { maxCount: 3, nowMs: Date.parse('2026-12-21T07:30:00Z') });
-    assert.equal(res.isLive, false);
-    assert.equal(res.proxyConfigured, false);
-    assert.equal(res.dataSource, 'warsaw_schedule_estimate');
-    assert.equal(res.departures.length, 3);
+    const vehiclesOffline = await fetchLiveVehicles({ line: '175' });
+    assert.deepEqual(vehiclesOffline, { vehicles: [], isLive: false, feedTimestampMs: null });
 
-    const originalFetch = globalThis.fetch;
-    try {
-      clearZtmTransitCaches();
-      globalThis.fetch = async () => new Response('offline', { status: 503 });
-      const vehiclesOffline = await fetchLiveVehicles({ line: '175' });
-      assert.deepEqual(vehiclesOffline, { vehicles: [], isLive: false, feedTimestampMs: null });
-
-      // Keyless mkuran.pl vehicles.pb decoded directly with delayMinutes: null (never fabricated)
-      const nowSec = Math.floor(Date.now() / 1000);
-      const ev = (n) => {
-        const o = [];
-        let v = BigInt(n);
-        while (v >= 0x80n) { o.push(Number((v & 0x7fn) | 0x80n)); v >>= 7n; }
-        o.push(Number(v));
-        return o;
-      };
-      const eb = (f, b) => [...ev((f << 3) | 2), ...ev(b.length), ...b];
-      const es = (f, s) => eb(f, Array.from(new TextEncoder().encode(s)));
-      const ef = (f, val) => {
-        const ab = new ArrayBuffer(4);
-        new DataView(ab).setFloat32(0, val, true);
-        return [...ev((f << 3) | 5), ...new Uint8Array(ab)];
-      };
-      const eu = (f, val) => [...ev((f << 3) | 0), ...ev(val)];
-      const pb = new Uint8Array([
-        ...eb(1, eu(3, nowSec)),
-        ...eb(2, [
-          ...es(1, 'V/175/3'),
-          ...eb(4, [
-            ...eb(2, [...ef(1, 52.23), ...ef(2, 21.01), ...ef(3, -90)]),
-            ...eu(5, nowSec - 5),
-            ...eb(8, [...es(1, 'V/175/3'), ...es(2, '4401')]),
-          ]),
+    // 2. Live keyless mkuran.pl vehicles.pb -> real approaching bus GPS ETA with status: 'live_gps' and delayMinutes: null
+    const nowSec = Math.floor(Date.now() / 1000);
+    const ev = (n) => {
+      const o = [];
+      let v = BigInt(n);
+      while (v >= 0x80n) { o.push(Number((v & 0x7fn) | 0x80n)); v >>= 7n; }
+      o.push(Number(v));
+      return o;
+    };
+    const eb = (f, b) => [...ev((f << 3) | 2), ...ev(b.length), ...b];
+    const es = (f, s) => eb(f, Array.from(new TextEncoder().encode(s)));
+    const ef = (f, val) => {
+      const ab = new ArrayBuffer(4);
+      new DataView(ab).setFloat32(0, val, true);
+      return [...ev((f << 3) | 5), ...new Uint8Array(ab)];
+    };
+    const eu = (f, val) => [...ev((f << 3) | 0), ...ev(val)];
+    const pb = new Uint8Array([
+      ...eb(1, eu(3, nowSec)),
+      ...eb(2, [
+        ...es(1, 'V/175/3'),
+        ...eb(4, [
+          ...eb(2, [...ef(1, 52.23), ...ef(2, 21.01), ...ef(3, -90)]),
+          ...eu(5, nowSec - 5),
+          ...eb(8, [...es(1, 'V/175/3'), ...es(2, '4401')]),
         ]),
-      ]);
-      clearZtmTransitCaches();
-      globalThis.fetch = async (input) => {
-        assert.ok(String(input).includes('mkuran.pl/gtfs/warsaw/vehicles.pb'));
-        return new Response(pb, { status: 200 });
-      };
-      const liveKeyless = await fetchLiveVehicles({ line: '175', forceRefresh: true });
-      assert.equal(liveKeyless.isLive, true);
-      assert.equal(liveKeyless.dataSource, 'gtfs_rt_mkuran_live');
-      assert.equal(liveKeyless.vehicles.length, 1);
-      assert.equal(liveKeyless.vehicles[0].line, '175');
-      assert.equal(liveKeyless.vehicles[0].heading, 270);
-      assert.equal(liveKeyless.vehicles[0].delayMinutes, null);
-      assert.equal(liveKeyless.vehicles[0].status, 'scheduled');
-      assert.ok(liveKeyless.attribution?.includes('mkuran.pl'));
-    } finally {
-      globalThis.fetch = originalFetch;
-      clearZtmTransitCaches();
-    }
+      ]),
+    ]);
+    clearZtmTransitCaches();
+    globalThis.fetch = async (input) => {
+      assert.ok(String(input).includes('mkuran.pl/gtfs/warsaw/vehicles.pb'));
+      return new Response(pb, { status: 200 });
+    };
+    const liveKeyless = await fetchLiveVehicles({ line: '175', forceRefresh: true });
+    assert.equal(liveKeyless.isLive, true);
+    assert.equal(liveKeyless.dataSource, 'gtfs_rt_mkuran_live');
+    assert.equal(liveKeyless.vehicles.length, 1);
+    assert.equal(liveKeyless.vehicles[0].line, '175');
+    assert.equal(liveKeyless.vehicles[0].heading, 270);
+    assert.equal(liveKeyless.vehicles[0].delayMinutes, null);
+    assert.ok(liveKeyless.attribution?.includes('mkuran.pl'));
+
+    const gpsDeps = await fetchStopDepartures(busStop, { maxCount: 3, nowMs: nowSec * 1000 });
+    assert.equal(gpsDeps.isLive, true);
+    assert.equal(gpsDeps.dataSource, 'gtfs_rt_mkuran_live');
+    assert.equal(gpsDeps.departures.length, 1);
+    assert.equal(gpsDeps.departures[0].line, '175');
+    assert.equal(gpsDeps.departures[0].status, 'live_gps');
+    assert.equal(gpsDeps.departures[0].delayMinutes, null);
 
     assert.equal(ZTM_DATA_LIMITATIONS.keylessLiveStopDelays, false);
     assert.equal(ZTM_DATA_LIMITATIONS.keylessLiveVehicleGpsInClient, true);
     assert.equal(ZTM_DATA_LIMITATIONS.keylessLiveAlerts, true);
   } finally {
+    globalThis.fetch = originalFetch;
+    clearZtmTransitCaches();
     if (prev === undefined) delete process.env.EXPO_PUBLIC_ZTM_PROXY_URL;
     else process.env.EXPO_PUBLIC_ZTM_PROXY_URL = prev;
   }
@@ -432,7 +435,7 @@ test('fetchStopDepartures and fetchLiveVehicles plug in real proxy data when HTT
   }
 });
 
-test('fetchStopDepartures falls back honestly to scheduled estimates on proxy error', async () => {
+test('fetchStopDepartures returns unavailable with zero fake departures on proxy error', async () => {
   const originalFetch = globalThis.fetch;
   const prev = process.env.EXPO_PUBLIC_ZTM_PROXY_URL;
   process.env.EXPO_PUBLIC_ZTM_PROXY_URL = 'https://proxy.warsaw.example.com';
@@ -448,15 +451,16 @@ test('fetchStopDepartures falls back honestly to scheduled estimates on proxy er
   };
 
   try {
+    clearZtmTransitCaches();
     globalThis.fetch = async () => new Response('Bad Gateway', { status: 502 });
     const res = await fetchStopDepartures(stop, { maxCount: 2 });
     assert.equal(res.isLive, false);
     assert.equal(res.proxyConfigured, true);
-    assert.equal(res.dataSource, 'warsaw_schedule_estimate');
-    assert.equal(res.departures[0].delayMinutes, null);
-    assert.equal(res.departures[0].status, 'scheduled');
+    assert.equal(res.dataSource, 'unavailable');
+    assert.deepEqual(res.departures, []);
   } finally {
     globalThis.fetch = originalFetch;
+    clearZtmTransitCaches();
     if (prev === undefined) delete process.env.EXPO_PUBLIC_ZTM_PROXY_URL;
     else process.env.EXPO_PUBLIC_ZTM_PROXY_URL = prev;
   }
