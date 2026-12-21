@@ -28,6 +28,12 @@ import {
   MAX_GTFS_RT_BYTES,
   parseGtfsRtVehicles,
 } from './gtfsRtDecoder';
+import {
+  clearLocalGtfsRouterCaches,
+  enrichVehiclesWithLocalGtfs,
+  getLocalStopDepartures,
+  withLocalGtfsDb,
+} from './gtfsLocalRouter';
 
 export type TransitVehicleType = 'metro' | 'tram' | 'bus' | 'skm' | 'wkd';
 export type DepartureStatus =
@@ -39,6 +45,8 @@ export type DepartureStatus =
   | 'unavailable';
 export type TransitDataSource =
   | 'ztm_proxy_live'
+  | 'gtfs_sqlite_live_gps'
+  | 'gtfs_sqlite_local'
   | 'gtfs_rt_mkuran_live'
   | 'wtp_rest_live'
   | 'unavailable';
@@ -114,14 +122,14 @@ export interface LiveVehiclePosition {
   nextStopId?: string;
   nextStopName?: string;
   updatedAt: string;
-  dataSource: 'ztm_proxy_live' | 'gtfs_rt_mkuran_live';
+  dataSource: 'ztm_proxy_live' | 'gtfs_sqlite_live_gps' | 'gtfs_rt_mkuran_live';
 }
 
 export interface LiveVehiclesResult {
   vehicles: LiveVehiclePosition[];
   isLive: boolean;
   feedTimestampMs: number | null;
-  dataSource?: 'ztm_proxy_live' | 'gtfs_rt_mkuran_live';
+  dataSource?: 'ztm_proxy_live' | 'gtfs_sqlite_live_gps' | 'gtfs_rt_mkuran_live';
   attribution?: string;
 }
 
@@ -235,6 +243,7 @@ export function clearZtmTransitCaches(): void {
   cachedOverpassStops.clear();
   cachedTramTrackPaths.clear();
   cachedKeylessVehicles = null;
+  clearLocalGtfsRouterCaches();
 }
 
 /**
@@ -1036,29 +1045,50 @@ export async function fetchStopDepartures(
     }
   }
 
-  // Keyless fallback: real approaching live GPS vehicles only (NEVER fake headways!)
+  // 2. Local SQLite GTFS DB + live vehicles.pb GPS delay overlay (zero proxy needed!)
   if (isValidLatLng(stop.coordinate)) {
-    const lineFilterSet =
-      stop.lines.length > 0
-        ? new Set(stop.lines.map((l) => l.trim().toUpperCase()))
-        : null;
-    const typeFilterSet = new Set(stop.vehicleTypes);
-
     const liveFeed = await fetchLiveVehicles({
       near: stop.coordinate,
-      radiusKm: 1.5,
-      maxCount: 24,
+      radiusKm: 4.5,
+      maxCount: 60,
       signal: options?.signal,
+    }).catch(() => null);
+    if (options?.signal?.aborted) {
+      throw createAbortError();
+    }
+
+    const localResult = await withLocalGtfsDb(async (db) => {
+      const enriched =
+        liveFeed && liveFeed.vehicles.length > 0
+          ? await enrichVehiclesWithLocalGtfs(db, liveFeed.vehicles)
+          : null;
+      return getLocalStopDepartures(db, stop, {
+        maxCount,
+        nowMs,
+        tripDelayMap: enriched?.tripDelayMap,
+      });
     });
 
-    if (liveFeed.isLive && liveFeed.vehicles.length > 0) {
+    if (localResult) {
+      return localResult;
+    }
+
+    // 3. Keyless fallback: real approaching live GPS vehicles only (NEVER fake headways!)
+    if (liveFeed && liveFeed.isLive && liveFeed.vehicles.length > 0) {
+      const lineFilterSet =
+        stop.lines.length > 0
+          ? new Set(stop.lines.map((l) => l.trim().toUpperCase()))
+          : null;
+      const typeFilterSet = new Set(stop.vehicleTypes);
+
       const approaching: StopDeparture[] = [];
       for (const v of liveFeed.vehicles) {
+        const distKm = getDistanceKm(stop.coordinate, v.coordinate);
+        if (distKm > 1.5) continue;
         if (lineFilterSet && !lineFilterSet.has(v.line.toUpperCase())) continue;
         if (!lineFilterSet && typeFilterSet.size > 0 && !typeFilterSet.has(v.vehicleType)) {
           continue;
         }
-        const distKm = getDistanceKm(stop.coordinate, v.coordinate);
         const etaMinutes = Math.max(
           0,
           Math.round((distKm * 1.2 / urbanSpeedKmh(v.vehicleType)) * 60)
@@ -1075,23 +1105,24 @@ export async function fetchStopDepartures(
           scheduledTime: etaIso,
           expectedTime: etaIso,
           etaMinutes,
-          delayMinutes: null,
-          status: 'live_gps',
+          delayMinutes: v.delayMinutes ?? null,
+          status: v.delayMinutes !== null && v.delayMinutes !== undefined ? v.status ?? 'live_gps' : 'live_gps',
           isLive: true,
-          dataSource: 'gtfs_rt_mkuran_live',
+          dataSource: v.dataSource,
         });
       }
 
       approaching.sort((a, b) => a.etaMinutes - b.etaMinutes || a.line.localeCompare(b.line));
       const trimmed = approaching.slice(0, maxCount);
       if (trimmed.length > 0) {
+        const anyMatchedDelay = trimmed.some((d) => d.delayMinutes !== null);
         return {
           stopId: stop.id,
           stopName: stop.name,
           fetchedAt: nowMs,
           departures: trimmed,
           isLive: true,
-          dataSource: 'gtfs_rt_mkuran_live',
+          dataSource: anyMatchedDelay ? 'gtfs_sqlite_live_gps' : 'gtfs_rt_mkuran_live',
           proxyConfigured: Boolean(proxyUrl),
           attribution: liveFeed.attribution,
         };
@@ -1291,7 +1322,34 @@ export async function fetchLiveVehicles(options?: {
     }
   }
 
-  // 2. Keyless live GTFS-RT protobuf feed (real GPS positions, no fabricated delays)
+  // 2. Keyless live GTFS-RT protobuf feed (enriched with local SQLite GTFS delays when DB exists!)
+  const enrichIfLocalDb = async (
+    filtered: LiveVehiclePosition[],
+    feedTimestampMs: number | null
+  ): Promise<LiveVehiclesResult> => {
+    if (filtered.length > 0) {
+      const enriched = await withLocalGtfsDb((db) =>
+        enrichVehiclesWithLocalGtfs(db, filtered)
+      );
+      if (enriched && enriched.tripDelayMap.size > 0) {
+        return {
+          vehicles: enriched.vehicles,
+          isLive: true,
+          feedTimestampMs,
+          dataSource: 'gtfs_sqlite_live_gps',
+          attribution: 'Miasto Stołeczne Warszawa (api.um.warszawa.pl) via mkuran.pl',
+        };
+      }
+    }
+    return {
+      vehicles: filtered,
+      isLive: filtered.length > 0,
+      feedTimestampMs,
+      dataSource: 'gtfs_rt_mkuran_live',
+      attribution: 'Miasto Stołeczne Warszawa (api.um.warszawa.pl) via mkuran.pl',
+    };
+  };
+
   const now = Date.now();
   if (
     !options?.forceRefresh &&
@@ -1299,13 +1357,7 @@ export async function fetchLiveVehicles(options?: {
     now - cachedKeylessVehicles.fetchedAt < VEHICLES_CACHE_TTL_MS
   ) {
     const filtered = filterAndLimitVehicles(cachedKeylessVehicles.vehicles, options);
-    return {
-      vehicles: filtered,
-      isLive: filtered.length > 0,
-      feedTimestampMs: cachedKeylessVehicles.feedTimestampMs,
-      dataSource: 'gtfs_rt_mkuran_live',
-      attribution: 'Miasto Stołeczne Warszawa (api.um.warszawa.pl) via mkuran.pl',
-    };
+    return enrichIfLocalDb(filtered, cachedKeylessVehicles.feedTimestampMs);
   }
 
   const controller = new AbortController();
@@ -1362,13 +1414,7 @@ export async function fetchLiveVehicles(options?: {
     };
 
     const filtered = filterAndLimitVehicles(mapped, options);
-    return {
-      vehicles: filtered,
-      isLive: filtered.length > 0,
-      feedTimestampMs: decoded.feedTimestampMs,
-      dataSource: 'gtfs_rt_mkuran_live',
-      attribution: 'Miasto Stołeczne Warszawa (api.um.warszawa.pl) via mkuran.pl',
-    };
+    return enrichIfLocalDb(filtered, decoded.feedTimestampMs);
   } catch {
     if (options?.signal?.aborted) throw createAbortError();
     if (cachedKeylessVehicles) {

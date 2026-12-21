@@ -26,6 +26,7 @@ import {
   type RouteStep,
 } from './osrm';
 import {
+  fetchLiveVehicles,
   fetchStopDepartures,
   fetchSurfaceRouteGeometry,
   fetchWtpServiceAlerts,
@@ -40,6 +41,12 @@ import {
   type TransitStop,
   type TransitVehicleType,
 } from './ztmTransit';
+import {
+  enrichVehiclesWithLocalGtfs,
+  hasLocalGtfsDb,
+  planLocalGtfsRoutes,
+  withLocalGtfsDb,
+} from './gtfsLocalRouter';
 
 export type TravelMode = 'transit' | 'walking' | 'cycling' | 'driving';
 export type TransitLegMode =
@@ -2163,15 +2170,69 @@ export async function planRoutes(
       }
     } catch {
       if (options?.signal?.aborted) throw createAbortError();
-      // Fall through to local topology + keyless live GPS enrichment
+      // Fall through to local SQLite GTFS / static topology + keyless live GPS enrichment
     } finally {
       clearTimeout(timeoutId);
       options?.signal?.removeEventListener('abort', onExternalAbort);
     }
   }
 
+  // 2. On-device SQLite GTFS RAPTOR router (0..5 transfers) + live vehicles.pb GPS delay overlay
   const straightKm = getDistanceKm(origin, destination);
   const fetchTransitData = straightKm >= 0.9;
+  let prefetchedAlerts: Awaited<ReturnType<typeof fetchWtpServiceAlerts>> | null = null;
+  let alertsAlreadyFetched = false;
+
+  if (fetchTransitData && hasLocalGtfsDb()) {
+    const [localAlertsRes, localVehiclesRes] = await Promise.all([
+      options?.includeAlerts === false
+        ? Promise.resolve(null)
+        : fetchWtpServiceAlerts({ signal: options?.signal }).catch(() => null),
+      fetchLiveVehicles({
+        near: origin,
+        radiusKm: Math.max(6, Math.min(20, straightKm + 2)),
+        maxCount: 180,
+        signal: options?.signal,
+      }).catch(() => null),
+    ]);
+    if (options?.signal?.aborted) {
+      throw createAbortError();
+    }
+    prefetchedAlerts = localAlertsRes;
+    alertsAlreadyFetched = options?.includeAlerts !== false;
+
+    const localSqliteRoutes = await withLocalGtfsDb(async (db) => {
+      const enriched =
+        localVehiclesRes && localVehiclesRes.vehicles.length > 0
+          ? await enrichVehiclesWithLocalGtfs(db, localVehiclesRes.vehicles)
+          : null;
+      return planLocalGtfsRoutes(db, origin, destination, {
+        departureMs: departureTimeMs,
+        preferredVehicleTypes: preferredSet ? Array.from(preferredSet) : undefined,
+        maxTransfers: MAX_SUPPORTED_TRANSFERS,
+        maxOptions,
+        tripDelayMap: enriched?.tripDelayMap,
+      });
+    });
+
+    if (localSqliteRoutes && localSqliteRoutes.length > 0) {
+      const liveAlerts = localAlertsRes?.active ?? [];
+      return localSqliteRoutes.map((route) => {
+        const enrichedLegs = route.legs.map((leg) => ({
+          ...leg,
+          alerts: leg.vehicleType
+            ? matchAlertsForLeg(liveAlerts, leg.vehicleType, leg.line)
+            : [],
+        }));
+        return {
+          ...route,
+          legs: enrichedLegs,
+          alerts: dedupeAlerts(enrichedLegs),
+        };
+      });
+    }
+  }
+
   const needsOverpassStops =
     fetchTransitData && (allowType('tram') || allowType('bus'));
   const stopRadiusMeters = preferredSet?.has('tram') ? 1500 : 900;
@@ -2179,7 +2240,9 @@ export async function planRoutes(
   const [alertsSnapshot, originStops, destStops, walkBaseline] = await Promise.all([
     !fetchTransitData || options?.includeAlerts === false
       ? Promise.resolve(null)
-      : fetchWtpServiceAlerts({ signal: options?.signal }).catch(() => null),
+      : alertsAlreadyFetched
+        ? Promise.resolve(prefetchedAlerts)
+        : fetchWtpServiceAlerts({ signal: options?.signal }).catch(() => null),
     !needsOverpassStops || options?.includeNearbyStops === false
       ? Promise.resolve([] as TransitStop[])
       : findNearbyTransitStops(origin, {
