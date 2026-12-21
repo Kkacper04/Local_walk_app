@@ -29,8 +29,10 @@ const {
   estimateScheduledDepartures,
   fetchLiveVehicles,
   fetchStopDepartures,
+  fetchSurfaceRouteGeometry,
   fetchWtpServiceAlerts,
   findNearbyTransitStops,
+  findRailItineraries,
   getConfiguredZtmProxyUrl,
   isSafeProxyUrl,
   parseWtpServiceAlerts,
@@ -405,5 +407,180 @@ test('fetchStopDepartures falls back honestly to scheduled estimates on proxy er
     globalThis.fetch = originalFetch;
     if (prev === undefined) delete process.env.EXPO_PUBLIC_ZTM_PROXY_URL;
     else process.env.EXPO_PUBLIC_ZTM_PROXY_URL = prev;
+  }
+});
+
+test('parseWtpServiceAlerts classifies exact live ZAKOŃCZONO: alert as ended and extracts all 8 lines', () => {
+  const snapshot = parseWtpServiceAlerts([
+    {
+      id: 184230,
+      link: 'https://www.wtp.waw.pl/utrudnienia/184230/',
+      title: {
+        rendered: 'ZAKOŃCZONO: Utrudnienia w kursowaniu autobusów linii: 140, 156, 190, 212, 262, 340, 512, 738.',
+      },
+      content: { rendered: '<p>Przywrócono kursowanie autobusów.</p>' },
+      line_number: [9577, 9592],
+      meta: { _ztm_is_archived: '' },
+    },
+    {
+      id: 184231,
+      link: 'https://www.wtp.waw.pl/utrudnienia/184231/',
+      title: { rendered: 'Odwołano: utrudnienia na linii tramwajowej 17.' },
+      content: { rendered: '<p>Ruch odbywa się normalnie.</p>' },
+      line_number: [],
+      meta: { _ztm_is_archived: '' },
+    },
+    {
+      id: 184232,
+      link: 'https://www.wtp.waw.pl/utrudnienia/184232/',
+      title: { rendered: 'Utrudnienia w kursowaniu linii 517' },
+      content: { rendered: '<p>Opóźnienia na trasie.</p>' },
+      line_number: [],
+      meta: { _ztm_is_archived: '' },
+    },
+  ]);
+
+  assert.equal(snapshot.active.length, 1);
+  assert.equal(snapshot.active[0].id, 184232);
+  assert.equal(snapshot.recentEnded.length, 2);
+
+  const ended184230 = snapshot.recentEnded.find((a) => a.id === 184230);
+  assert.ok(ended184230);
+  assert.equal(ended184230.isActive, false);
+  for (const expectedLine of ['140', '156', '190', '212', '262', '340', '512', '738']) {
+    assert.ok(ended184230.lines.includes(expectedLine), `Missing line ${expectedLine}`);
+  }
+});
+
+test('findNearbyTransitStops reads lines/network:ref without mistaking pole ref for line numbers', async () => {
+  const originalFetch = globalThis.fetch;
+  clearZtmTransitCaches();
+
+  try {
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          elements: [
+            {
+              type: 'node',
+              id: 2001,
+              lat: 52.231,
+              lon: 21.011,
+              tags: {
+                name: 'Centrum 01',
+                railway: 'tram_stop',
+                tram: 'yes',
+                ref: '01', // pole number — must NOT become line '01'
+                lines: '9, 22, 24',
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+
+    const stops = await findNearbyTransitStops(CENTRUM, { radiusMeters: 500 });
+    const tramStop = stops.find((s) => s.name === 'Centrum 01');
+    assert.ok(tramStop);
+    assert.ok(tramStop.lines.includes('9'));
+    assert.ok(tramStop.lines.includes('22'));
+    assert.ok(tramStop.lines.includes('24'));
+    assert.ok(!tramStop.lines.includes('01'));
+  } finally {
+    globalThis.fetch = originalFetch;
+    clearZtmTransitCaches();
+  }
+});
+
+test('findRailItineraries resolves curated SKM and WKD multi-station corridors', () => {
+  const srodmiescie = { latitude: 52.2292, longitude: 21.0079 };
+  const wschodnia = { latitude: 52.2516, longitude: 21.0522 };
+  const skm = findRailItineraries(srodmiescie, wschodnia, ['skm']);
+  assert.ok(skm.length >= 1);
+  assert.equal(skm[0].vehicleType, 'skm');
+  assert.ok(skm[0].coordinates.length >= 4);
+  assert.equal(skm[0].fromStation.name, 'Warszawa Śródmieście');
+  assert.equal(skm[0].toStation.name, 'Warszawa Wschodnia');
+
+  const pruszkowWkd = { latitude: 52.1645, longitude: 20.8124 };
+  const wkd = findRailItineraries(srodmiescie, pruszkowWkd, ['wkd']);
+  assert.equal(wkd.length, 1);
+  assert.equal(wkd[0].line, 'WKD');
+  assert.ok(wkd[0].stations.length >= 8);
+});
+
+test('fetchSurfaceRouteGeometry solves Overpass tram track shortest path and falls back to OSRM routed-car', async () => {
+  const originalFetch = globalThis.fetch;
+  clearZtmTransitCaches();
+
+  const a = { latitude: 52.2304, longitude: 21.0106 };
+  const mid = { latitude: 52.2340, longitude: 21.0180 };
+  const b = { latitude: 52.2360, longitude: 21.0280 };
+
+  try {
+    // 1. Overpass returns connected tramway geometry
+    globalThis.fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('overpass')) {
+        return new Response(
+          JSON.stringify({
+            elements: [
+              {
+                type: 'way',
+                id: 55,
+                geometry: [
+                  { lat: a.latitude, lon: a.longitude },
+                  { lat: mid.latitude, lon: mid.longitude },
+                  { lat: b.latitude, lon: b.longitude },
+                ],
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      throw new Error('should not call OSRM when Overpass tram graph succeeds');
+    };
+
+    const tramGeom = await fetchSurfaceRouteGeometry('tram', a, b);
+    assert.equal(tramGeom.isRealGeometry, true);
+    assert.equal(tramGeom.coordinates.length, 3);
+    assert.ok(tramGeom.distanceKm > 0.5);
+
+    // 2. When Overpass fails, falls back to OSRM routed-car multi-point road geometry
+    clearZtmTransitCaches();
+    globalThis.fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('overpass')) return new Response('err', { status: 503 });
+      if (url.includes('routed-car')) {
+        return new Response(
+          JSON.stringify({
+            code: 'Ok',
+            routes: [
+              {
+                distance: 1950,
+                geometry: {
+                  coordinates: [
+                    [a.longitude, a.latitude],
+                    [mid.longitude, mid.latitude],
+                    [b.longitude, b.latitude],
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response('err', { status: 500 });
+    };
+
+    const busGeom = await fetchSurfaceRouteGeometry('bus', a, b);
+    assert.equal(busGeom.isRealGeometry, true);
+    assert.equal(busGeom.coordinates.length, 3);
+    assert.equal(busGeom.distanceKm, 1.95);
+  } finally {
+    globalThis.fetch = originalFetch;
+    clearZtmTransitCaches();
   }
 });
