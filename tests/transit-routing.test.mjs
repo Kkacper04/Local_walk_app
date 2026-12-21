@@ -247,6 +247,164 @@ test('planRoutes in transit mode builds Metro + walk legs, attaches live WTP ale
   }
 });
 
+test('planRoutes skips mismatched tram-to-bus surface pairs and picks reachable departures after access walk', async () => {
+  const originalFetch = globalThis.fetch;
+  const prevProxy = process.env.EXPO_PUBLIC_ZTM_PROXY_URL;
+  clearZtmTransitCaches();
+
+  // Origin away from Metro stations (far east Praga/Grochów area)
+  const origin = { latitude: 52.238, longitude: 21.085 };
+  const dest = { latitude: 52.248, longitude: 21.105 };
+  const depMs = Date.parse('2026-12-21T10:00:00Z');
+
+  try {
+    // 1. Tram-only origin + bus-only destination -> must NOT fabricate a tram-as-bus leg
+    delete process.env.EXPO_PUBLIC_ZTM_PROXY_URL;
+    globalThis.fetch = async (input, init) => {
+      const url = String(input);
+      if (url.includes('wtp.waw.pl')) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.includes('overpass')) {
+        const body = String(init?.body ?? '');
+        const isOrigin = body.includes('52.23800');
+        return new Response(
+          JSON.stringify({
+            elements: isOrigin
+              ? [
+                  {
+                    type: 'node',
+                    id: 11,
+                    lat: 52.2382,
+                    lon: 21.0852,
+                    tags: { name: 'Tram Origin', railway: 'tram_stop', tram: 'yes', route_ref: '9;22' },
+                  },
+                ]
+              : [
+                  {
+                    type: 'node',
+                    id: 22,
+                    lat: 52.2478,
+                    lon: 21.1048,
+                    tags: { name: 'Bus Dest', highway: 'bus_stop', bus: 'yes', route_ref: '175' },
+                  },
+                ],
+          }),
+          { status: 200 }
+        );
+      }
+      return makeOsrmResponse(2200, 1600, origin, dest);
+    };
+
+    const mismatchedOptions = await planRoutes(origin, dest, 'transit', {
+      departureTimeMs: depMs,
+      includeAlerts: false,
+    });
+    assert.equal(mismatchedOptions.length, 1);
+    assert.equal(mismatchedOptions[0].label, 'walk_only');
+
+    // 2. Shared bus line with an unreachable early departure -> skips early one, waits for reachable departure
+    clearZtmTransitCaches();
+    process.env.EXPO_PUBLIC_ZTM_PROXY_URL = 'https://proxy.warsaw.example.com';
+    globalThis.fetch = async (input, init) => {
+      const url = String(input);
+      if (url.includes('/v1/departures')) {
+        return new Response(
+          JSON.stringify({
+            isLive: true,
+            departures: [
+              {
+                id: 'too-early',
+                line: '175',
+                vehicleType: 'bus',
+                headsign: 'Lotnisko',
+                // Leaves at 10:02 while access walk takes ~6 min (arrives ~10:06)
+                scheduledTime: '2026-12-21T10:02:00Z',
+                delayMinutes: 0,
+                isLive: true,
+              },
+              {
+                id: 'reachable',
+                line: '175',
+                vehicleType: 'bus',
+                headsign: 'Lotnisko',
+                scheduledTime: '2026-12-21T10:12:00Z',
+                delayMinutes: 1,
+                isLive: true,
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('overpass')) {
+        const body = String(init?.body ?? '');
+        const isOrigin = body.includes('52.23800');
+        return new Response(
+          JSON.stringify({
+            elements: [
+              isOrigin
+                ? {
+                    type: 'node',
+                    id: 31,
+                    lat: 52.2385,
+                    lon: 21.0855,
+                    tags: { name: 'Bus Start', highway: 'bus_stop', bus: 'yes', route_ref: '175' },
+                  }
+                : {
+                    type: 'node',
+                    id: 32,
+                    lat: 52.2478,
+                    lon: 21.1048,
+                    tags: { name: 'Bus End', highway: 'bus_stop', bus: 'yes', route_ref: '175' },
+                  },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      return makeOsrmResponse(500, 360, origin, dest); // 6 min access walk
+    };
+
+    const busOptions = await planRoutes(origin, dest, 'transit', {
+      departureTimeMs: depMs,
+      includeAlerts: false,
+    });
+    const busRoute = busOptions.find((r) => r.badges.includes('175'));
+    assert.ok(busRoute);
+    assert.equal(busRoute.isLive, true);
+    // 10:12 + 1 min delay = 10:13 -> 13 min after 10:00 (NOT clamped 1 min after 10:06!)
+    assert.equal(busRoute.nextDepartureInMinutes, 13);
+    assert.equal(busRoute.legs.find((l) => l.mode === 'bus')?.etaMinutes, 7);
+  } finally {
+    globalThis.fetch = originalFetch;
+    clearZtmTransitCaches();
+    if (prevProxy === undefined) delete process.env.EXPO_PUBLIC_ZTM_PROXY_URL;
+    else process.env.EXPO_PUBLIC_ZTM_PROXY_URL = prevProxy;
+  }
+});
+
+test('planRoutes skips WTP/Overpass fetches for very short walking trips (< 0.9 km)', async () => {
+  const originalFetch = globalThis.fetch;
+  clearZtmTransitCaches();
+  const seenUrls = [];
+  const near = { latitude: 52.2325, longitude: 21.012 }; // ~0.25 km from CENTRUM
+
+  try {
+    globalThis.fetch = async (input) => {
+      seenUrls.push(String(input));
+      return makeOsrmResponse(300, 220, CENTRUM, near);
+    };
+    const routes = await planRoutes(CENTRUM, near, 'transit');
+    assert.equal(routes.length, 1);
+    assert.equal(routes[0].label, 'walk_only');
+    assert.ok(!seenUrls.some((u) => u.includes('wtp.waw.pl')));
+    assert.ok(!seenUrls.some((u) => u.includes('overpass')));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('planRoutes respects caller AbortSignal', async () => {
   const controller = new AbortController();
   controller.abort();

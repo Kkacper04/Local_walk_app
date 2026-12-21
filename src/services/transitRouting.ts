@@ -1000,48 +1000,108 @@ async function buildSurfaceTransitRoute(
 ): Promise<PlannedRoute | null> {
   const isSurface = (s: TransitStop) =>
     s.vehicleTypes.includes('tram') || s.vehicleTypes.includes('bus');
-  const startStop = originStops.find(
+  const nearOrigin = originStops.filter(
     (s) => isSurface(s) && s.distanceKm <= MAX_SURFACE_ACCESS_WALK_KM
   );
-  const endStop = destStops.find(
-    (s) =>
-      isSurface(s) &&
-      s.distanceKm <= MAX_SURFACE_ACCESS_WALK_KM &&
-      s.id !== startStop?.id
+  const nearDest = destStops.filter(
+    (s) => isSurface(s) && s.distanceKm <= MAX_SURFACE_ACCESS_WALK_KM
   );
-  if (!startStop || !endStop) return null;
 
-  const transitStraightKm = getDistanceKm(startStop.coordinate, endStop.coordinate);
-  if (transitStraightKm < 0.7) return null;
+  const lineMatchesVehicleType = (line: string, vt: 'tram' | 'bus'): boolean => {
+    if (vt === 'tram') return /^\d{1,2}$/.test(line);
+    return /^(?:L\d+|N\d{2}|E-\d|\d{3})$/.test(line);
+  };
 
-  const sharedLine = startStop.lines.find((line) => endStop.lines.includes(line));
-  const isTram =
-    sharedLine !== undefined
-      ? /^\d{1,2}$/.test(sharedLine) && startStop.vehicleTypes.includes('tram')
-      : startStop.vehicleTypes.includes('tram') && endStop.vehicleTypes.includes('tram');
-  const vehicleType: TransitVehicleType = isTram ? 'tram' : 'bus';
-  const lineLabel = sharedLine ?? startStop.lines[0] ?? (isTram ? 'TRAM' : 'BUS');
+  let bestPair: {
+    startStop: TransitStop;
+    endStop: TransitStop;
+    vehicleType: 'tram' | 'bus';
+    sharedLine?: string;
+    transitStraightKm: number;
+  } | null = null;
+
+  // Prefer stop pairs sharing an exact line, otherwise sharing the same vehicleType
+  for (const s of nearOrigin) {
+    for (const e of nearDest) {
+      if (e.id === s.id) continue;
+      const distKm = getDistanceKm(s.coordinate, e.coordinate);
+      if (distKm < 0.7) continue;
+
+      const commonVt: 'tram' | 'bus' | null =
+        s.vehicleTypes.includes('tram') && e.vehicleTypes.includes('tram')
+          ? 'tram'
+          : s.vehicleTypes.includes('bus') && e.vehicleTypes.includes('bus')
+            ? 'bus'
+            : null;
+      if (!commonVt) continue;
+
+      const sharedLine = s.lines.find(
+        (line) => e.lines.includes(line) && lineMatchesVehicleType(line, commonVt)
+      );
+      if (sharedLine) {
+        bestPair = {
+          startStop: s,
+          endStop: e,
+          vehicleType: commonVt,
+          sharedLine,
+          transitStraightKm: distKm,
+        };
+        break;
+      }
+      if (!bestPair) {
+        bestPair = {
+          startStop: s,
+          endStop: e,
+          vehicleType: commonVt,
+          transitStraightKm: distKm,
+        };
+      }
+    }
+    if (bestPair?.sharedLine) break;
+  }
+
+  if (!bestPair) return null;
+
+  const { startStop, endStop, vehicleType, sharedLine, transitStraightKm } = bestPair;
+  const isTram = vehicleType === 'tram';
+  const fallbackLine = startStop.lines.find((line) =>
+    lineMatchesVehicleType(line, vehicleType)
+  );
+  const lineLabel = sharedLine ?? fallbackLine ?? (isTram ? 'TRAM' : 'BUS');
   const speedKmh = isTram ? TRAM_SPEED_KMH : BUS_SPEED_KMH;
   const rideDistanceKm = transitStraightKm * 1.22;
   const rideMinutes = Math.max(2, Math.round((rideDistanceKm / speedKmh) * 60));
 
-  const [accessRes, egressRes, depResult] = await Promise.all([
+  const [accessRes, egressRes] = await Promise.all([
     fetchWalkLegSafe(origin, startStop.coordinate, signal),
     fetchWalkLegSafe(endStop.coordinate, destination, signal),
-    fetchStopDepartures(startStop, {
-      maxCount: 3,
-      nowMs: departureTimeMs,
-      signal,
-    }),
   ]);
 
+  const accessMin =
+    accessRes.route.distanceKm >= 0.04 ? Math.max(1, accessRes.route.durationMin) : 0;
+  const egressMin =
+    egressRes.route.distanceKm >= 0.04 ? Math.max(1, egressRes.route.durationMin) : 0;
+  const arriveAtStopMs = departureTimeMs + accessMin * 60000;
+
+  const depResult = await fetchStopDepartures(startStop, {
+    maxCount: 6,
+    nowMs: arriveAtStopMs,
+    signal,
+  });
+
+  // Only consider departures reachable at or after arriving at the stop
+  const reachableDeps = depResult.departures.filter((d) => {
+    const depMs = Date.parse(d.expectedTime || d.scheduledTime);
+    return Number.isFinite(depMs) ? depMs >= arriveAtStopMs : d.etaMinutes >= 0;
+  });
   const matchedDep =
-    depResult.departures.find((d) => d.line === lineLabel) ??
-    depResult.departures[0];
-  const accessMin = accessRes.route.distanceKm >= 0.04 ? Math.max(1, accessRes.route.durationMin) : 0;
-  const egressMin = egressRes.route.distanceKm >= 0.04 ? Math.max(1, egressRes.route.durationMin) : 0;
+    reachableDeps.find((d) => d.line === lineLabel) ?? reachableDeps[0];
   const waitMin = matchedDep
-    ? Math.max(1, matchedDep.etaMinutes - accessMin)
+    ? Math.max(0, Math.round(
+        Number.isFinite(Date.parse(matchedDep.expectedTime || matchedDep.scheduledTime))
+          ? (Date.parse(matchedDep.expectedTime || matchedDep.scheduledTime) - arriveAtStopMs) / 60000
+          : matchedDep.etaMinutes
+      ))
     : isTram
       ? 5
       : 7;
@@ -1218,18 +1278,21 @@ export async function planRoutes(
     return [route];
   }
 
+  const straightKm = getDistanceKm(origin, destination);
+  const fetchTransitData = straightKm >= 0.9;
+
   const [alertsSnapshot, originStops, destStops, walkBaseline] = await Promise.all([
-    options?.includeAlerts === false
+    !fetchTransitData || options?.includeAlerts === false
       ? Promise.resolve(null)
       : fetchWtpServiceAlerts({ signal: options?.signal }).catch(() => null),
-    options?.includeNearbyStops === false
+    !fetchTransitData || options?.includeNearbyStops === false
       ? Promise.resolve([] as TransitStop[])
       : findNearbyTransitStops(origin, {
           radiusMeters: 900,
           limit: 8,
           signal: options?.signal,
         }).catch(() => [] as TransitStop[]),
-    options?.includeNearbyStops === false
+    !fetchTransitData || options?.includeNearbyStops === false
       ? Promise.resolve([] as TransitStop[])
       : findNearbyTransitStops(destination, {
           radiusMeters: 900,
@@ -1241,10 +1304,9 @@ export async function planRoutes(
 
   const activeAlerts = alertsSnapshot?.active ?? [];
   const planned: PlannedRoute[] = [];
-  const straightKm = getDistanceKm(origin, destination);
 
   // Build up to 2 Metro itineraries when trip is long enough to benefit
-  if (straightKm >= 0.9) {
+  if (fetchTransitData) {
     const metroCandidates = findMetroItineraries(origin, destination).slice(0, 2);
     for (const cand of metroCandidates) {
       if (cand.estimatedTotalMin <= walkBaseline.totalDurationMinutes * 1.15 || straightKm >= 2.0) {

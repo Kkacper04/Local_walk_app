@@ -660,7 +660,17 @@ async function fetchOverpassStops(
       if (!response.ok) continue;
       const json = await response.json();
       const parsed = parseOverpassStopElements(json, point);
-      cachedOverpassStops.set(cacheKey, { fetchedAt: Date.now(), stops: parsed });
+      const savedAt = Date.now();
+      for (const [k, v] of cachedOverpassStops) {
+        if (savedAt - v.fetchedAt >= STOPS_CACHE_TTL_MS) {
+          cachedOverpassStops.delete(k);
+        }
+      }
+      if (cachedOverpassStops.size >= 40) {
+        const oldestKey = cachedOverpassStops.keys().next().value;
+        if (oldestKey !== undefined) cachedOverpassStops.delete(oldestKey);
+      }
+      cachedOverpassStops.set(cacheKey, { fetchedAt: savedAt, stops: parsed });
       return parsed;
     } catch {
       if (externalSignal?.aborted) {
