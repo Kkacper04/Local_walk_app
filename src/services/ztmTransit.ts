@@ -23,11 +23,17 @@
 import { getMetroLine } from '../data/warsawMetro';
 import { getDistanceKm, type LatLng } from '../utils/geo';
 import { isSafeHttpsUrl, stripHtml } from './metroAlerts';
+import {
+  classifyWarsawLine,
+  MAX_GTFS_RT_BYTES,
+  parseGtfsRtVehicles,
+} from './gtfsRtDecoder';
 
 export type TransitVehicleType = 'metro' | 'tram' | 'bus' | 'skm' | 'wkd';
 export type DepartureStatus = 'on_time' | 'delayed' | 'early' | 'scheduled';
 export type TransitDataSource =
   | 'ztm_proxy_live'
+  | 'gtfs_rt_mkuran_live'
   | 'wtp_rest_live'
   | 'warsaw_schedule_estimate';
 
@@ -94,8 +100,23 @@ export interface LiveVehiclePosition {
   vehicleType: TransitVehicleType;
   coordinate: LatLng;
   heading?: number;
+  tripId?: string;
+  label?: string;
+  speedMps?: number;
+  delayMinutes?: number | null;
+  status?: DepartureStatus;
+  nextStopId?: string;
+  nextStopName?: string;
   updatedAt: string;
-  dataSource: 'ztm_proxy_live';
+  dataSource: 'ztm_proxy_live' | 'gtfs_rt_mkuran_live';
+}
+
+export interface LiveVehiclesResult {
+  vehicles: LiveVehiclePosition[];
+  isLive: boolean;
+  feedTimestampMs: number | null;
+  dataSource?: 'ztm_proxy_live' | 'gtfs_rt_mkuran_live';
+  attribution?: string;
 }
 
 export const WARSAW_TRANSIT_DATA_SOURCES = {
@@ -115,11 +136,11 @@ export const ZTM_DATA_LIMITATIONS = {
   keylessLiveAlerts: true,
   keylessNearbyStops: true,
   keylessLiveStopDelays: false,
-  keylessLiveVehicleGpsInClient: false,
+  keylessLiveVehicleGpsInClient: true,
   reason:
-    'Warsaw City Hall live GPS API (api.um.warszawa.pl) requires a personal API key and does not expose live stop-level delay predictions without schedule matching. Without EXPO_PUBLIC_ZTM_PROXY_URL, departures honestly show scheduled cadence estimates only.',
+    'Live Warsaw GPS vehicle positions are fetched keyless via mkuran.pl/gtfs/warsaw/vehicles.pb (City Hall open data). Precomputed stop-level delays require matching GPS positions against static GTFS schedules (supported via optional proxy/ztm-delay-server.mjs and EXPO_PUBLIC_ZTM_PROXY_URL).',
   attribution:
-    'WTP / ZTM Warszawa, Miasto Stołeczne Warszawa (api.um.warszawa.pl), OpenStreetMap contributors',
+    'WTP / ZTM Warszawa, Miasto Stołeczne Warszawa (api.um.warszawa.pl) via mkuran.pl, OpenStreetMap contributors',
 } as const;
 
 const WTP_MOBILE_USER_AGENT =
@@ -160,6 +181,13 @@ const VALID_VEHICLE_TYPES = new Set<TransitVehicleType>([
 let cachedAlerts: TransitAlertsSnapshot | null = null;
 const cachedOverpassStops = new Map<string, { fetchedAt: number; stops: TransitStop[] }>();
 const cachedTramTrackPaths = new Map<string, { fetchedAt: number; result: SurfaceRouteGeometry }>();
+let cachedKeylessVehicles: {
+  fetchedAt: number;
+  feedTimestampMs: number | null;
+  vehicles: LiveVehiclePosition[];
+} | null = null;
+const VEHICLES_CACHE_TTL_MS = 20000;
+const VEHICLES_TIMEOUT_MS = 6000;
 const TRAM_CACHE_TTL_MS = 10 * 60 * 1000;
 const TRAM_OVERPASS_TIMEOUT_MS = 5000;
 const CAR_GEOM_ROUTER_BASE = 'https://routing.openstreetmap.de/routed-car/route/v1/driving';
@@ -200,6 +228,7 @@ export function clearZtmTransitCaches(): void {
   cachedAlerts = null;
   cachedOverpassStops.clear();
   cachedTramTrackPaths.clear();
+  cachedKeylessVehicles = null;
 }
 
 /**
@@ -1028,6 +1057,7 @@ export async function fetchStopDepartures(
     try {
       const response = await fetch(`${proxyUrl}/v1/departures?${params.toString()}`, {
         signal: controller.signal,
+        redirect: 'error',
         headers: {
           Accept: 'application/json',
           'User-Agent': OVERPASS_USER_AGENT,
@@ -1061,86 +1091,278 @@ export async function fetchStopDepartures(
   };
 }
 
+function filterAndLimitVehicles(
+  vehicles: LiveVehiclePosition[],
+  options?: {
+    line?: string;
+    vehicleType?: TransitVehicleType;
+    near?: LatLng;
+    radiusKm?: number;
+    maxCount?: number;
+  }
+): LiveVehiclePosition[] {
+  const lineFilter = options?.line?.trim().toUpperCase();
+  const typeFilter = options?.vehicleType;
+  const maxCount = Math.round(clamp(options?.maxCount ?? 120, 1, 500));
+  const near = options?.near && isValidLatLng(options.near) ? options.near : null;
+  const radiusKm = clamp(options?.radiusKm ?? 5, 0.2, 30);
+
+  let out = vehicles;
+  if (lineFilter) {
+    out = out.filter((v) => v.line.toUpperCase() === lineFilter);
+  }
+  if (typeFilter && VALID_VEHICLE_TYPES.has(typeFilter)) {
+    out = out.filter((v) => v.vehicleType === typeFilter);
+  }
+  if (near) {
+    out = out
+      .map((v) => ({ v, distKm: getDistanceKm(near, v.coordinate) }))
+      .filter((item) => item.distKm <= radiusKm)
+      .sort((a, b) => a.distKm - b.distKm)
+      .map((item) => item.v);
+  }
+  return out.slice(0, maxCount);
+}
+
 /**
- * Fetches live vehicle GPS positions when `EXPO_PUBLIC_ZTM_PROXY_URL` is configured.
- * Without a proxy, returns `{ vehicles: [], isLive: false }` — never fabricates GPS positions.
+ * Fetches live Warsaw transit vehicle GPS positions.
+ *
+ * - When `EXPO_PUBLIC_ZTM_PROXY_URL` is configured: queries the proxy first so
+ *   vehicles include real GTFS-matched `delayMinutes`, `status`, and `nextStopName`.
+ * - Without a proxy (or on proxy failure): fetches keyless live GPS directly from
+ *   `https://mkuran.pl/gtfs/warsaw/vehicles.pb` (cached 20s, 6s timeout, 2 MB cap)
+ *   with `delayMinutes: null` (never fabricating delays without a GTFS schedule).
  */
 export async function fetchLiveVehicles(options?: {
   line?: string;
   vehicleType?: TransitVehicleType;
+  near?: LatLng;
+  radiusKm?: number;
+  maxCount?: number;
+  forceRefresh?: boolean;
   signal?: AbortSignal;
-}): Promise<{ vehicles: LiveVehiclePosition[]; isLive: boolean; attribution?: string }> {
-  const proxyUrl = getConfiguredZtmProxyUrl();
-  if (!proxyUrl) {
-    return { vehicles: [], isLive: false };
-  }
+}): Promise<LiveVehiclesResult> {
   if (options?.signal?.aborted) {
     throw createAbortError();
   }
 
-  const params = new URLSearchParams();
-  if (options?.line) params.set('line', options.line.trim().slice(0, 16));
-  if (options?.vehicleType && VALID_VEHICLE_TYPES.has(options.vehicleType)) {
-    params.set('vehicleType', options.vehicleType);
+  const proxyUrl = getConfiguredZtmProxyUrl();
+
+  // 1. Optional GTFS-matching proxy (provides real delayMinutes + nextStopName)
+  if (proxyUrl) {
+    const params = new URLSearchParams();
+    if (options?.line) params.set('line', options.line.trim().slice(0, 16));
+    if (options?.vehicleType && VALID_VEHICLE_TYPES.has(options.vehicleType)) {
+      params.set('vehicleType', options.vehicleType);
+    }
+    if (options?.near && isValidLatLng(options.near)) {
+      params.set('lat', options.near.latitude.toFixed(5));
+      params.set('lon', options.near.longitude.toFixed(5));
+      params.set('radiusKm', String(clamp(options.radiusKm ?? 5, 0.2, 30)));
+    }
+    if (options?.maxCount) {
+      params.set('limit', String(Math.round(clamp(options.maxCount, 1, 500))));
+    }
+    const qs = params.toString();
+    const url = `${proxyUrl}/v1/vehicles${qs ? `?${qs}` : ''}`;
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), PROXY_TIMEOUT_MS);
+    const onExternalAbort = () => controller.abort();
+    options?.signal?.addEventListener('abort', onExternalAbort, { once: true });
+
+    try {
+      const response = await fetch(url, {
+        signal: controller.signal,
+        redirect: 'error',
+        headers: { Accept: 'application/json', 'User-Agent': OVERPASS_USER_AGENT },
+      });
+      if (response.ok) {
+        const data = (await response.json()) as Record<string, unknown>;
+        if (data && Array.isArray(data.vehicles)) {
+          const vehicles: LiveVehiclePosition[] = [];
+          for (const item of data.vehicles) {
+            if (!item || typeof item !== 'object') continue;
+            const rec = item as Record<string, unknown>;
+            const lat = typeof rec.lat === 'number' ? rec.lat : Number.NaN;
+            const lon = typeof rec.lon === 'number' ? rec.lon : Number.NaN;
+            const line = typeof rec.line === 'string' ? rec.line.trim().slice(0, 16) : '';
+            const id = typeof rec.id === 'string' ? rec.id.trim().slice(0, 64) : '';
+            if (!id || !line || !isValidLatLng({ latitude: lat, longitude: lon })) continue;
+
+            const rawVt = typeof rec.vehicleType === 'string' ? rec.vehicleType : '';
+            const vehicleType: TransitVehicleType = VALID_VEHICLE_TYPES.has(
+              rawVt as TransitVehicleType
+            )
+              ? (rawVt as TransitVehicleType)
+              : classifyWarsawLine(line);
+
+            const delayMinutes =
+              typeof rec.delayMinutes === 'number' && Number.isFinite(rec.delayMinutes)
+                ? Math.round(clamp(rec.delayMinutes, -30, 180))
+                : null;
+            const status: DepartureStatus | undefined =
+              delayMinutes === null
+                ? 'scheduled'
+                : delayMinutes >= 2
+                  ? 'delayed'
+                  : delayMinutes <= -1
+                    ? 'early'
+                    : 'on_time';
+
+            vehicles.push({
+              id,
+              line,
+              vehicleType,
+              coordinate: { latitude: lat, longitude: lon },
+              heading:
+                typeof rec.heading === 'number' && Number.isFinite(rec.heading)
+                  ? ((Math.round(rec.heading) % 360) + 360) % 360
+                  : undefined,
+              tripId:
+                typeof rec.tripId === 'string' && rec.tripId.trim()
+                  ? rec.tripId.trim().slice(0, 96)
+                  : undefined,
+              label:
+                typeof rec.label === 'string' && rec.label.trim()
+                  ? rec.label.trim().slice(0, 32)
+                  : undefined,
+              speedMps:
+                typeof rec.speedMps === 'number' && Number.isFinite(rec.speedMps) && rec.speedMps >= 0
+                  ? Math.round(rec.speedMps * 100) / 100
+                  : undefined,
+              delayMinutes,
+              status,
+              nextStopId:
+                typeof rec.nextStopId === 'string' && rec.nextStopId.trim()
+                  ? rec.nextStopId.trim().slice(0, 64)
+                  : undefined,
+              nextStopName:
+                typeof rec.nextStopName === 'string' && rec.nextStopName.trim()
+                  ? stripHtml(rec.nextStopName).slice(0, 80)
+                  : undefined,
+              updatedAt:
+                typeof rec.updatedAt === 'string' ? rec.updatedAt : new Date().toISOString(),
+              dataSource: 'ztm_proxy_live',
+            });
+          }
+
+          const feedTimestampMs =
+            typeof data.feedTimestampMs === 'number' && Number.isFinite(data.feedTimestampMs)
+              ? data.feedTimestampMs
+              : null;
+          return {
+            vehicles: filterAndLimitVehicles(vehicles, options),
+            isLive: vehicles.length > 0,
+            feedTimestampMs,
+            dataSource: 'ztm_proxy_live',
+            attribution:
+              typeof data.attribution === 'string' && data.attribution.trim()
+                ? stripHtml(data.attribution).slice(0, 160)
+                : 'Miasto Stołeczne Warszawa (api.um.warszawa.pl)',
+          };
+        }
+      }
+    } catch {
+      if (options?.signal?.aborted) throw createAbortError();
+      // Fall back to keyless GTFS-RT vehicles.pb
+    } finally {
+      clearTimeout(timeoutId);
+      options?.signal?.removeEventListener('abort', onExternalAbort);
+    }
   }
-  const qs = params.toString();
-  const url = `${proxyUrl}/v1/vehicles${qs ? `?${qs}` : ''}`;
+
+  // 2. Keyless live GTFS-RT protobuf feed (real GPS positions, no fabricated delays)
+  const now = Date.now();
+  if (
+    !options?.forceRefresh &&
+    cachedKeylessVehicles &&
+    now - cachedKeylessVehicles.fetchedAt < VEHICLES_CACHE_TTL_MS
+  ) {
+    const filtered = filterAndLimitVehicles(cachedKeylessVehicles.vehicles, options);
+    return {
+      vehicles: filtered,
+      isLive: filtered.length > 0,
+      feedTimestampMs: cachedKeylessVehicles.feedTimestampMs,
+      dataSource: 'gtfs_rt_mkuran_live',
+      attribution: 'Miasto Stołeczne Warszawa (api.um.warszawa.pl) via mkuran.pl',
+    };
+  }
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), PROXY_TIMEOUT_MS);
+  const timeoutId = setTimeout(() => controller.abort(), VEHICLES_TIMEOUT_MS);
   const onExternalAbort = () => controller.abort();
   options?.signal?.addEventListener('abort', onExternalAbort, { once: true });
 
   try {
-    const response = await fetch(url, {
+    const response = await fetch(WARSAW_TRANSIT_DATA_SOURCES.mkuranGtfsRtVehiclesUrl, {
       signal: controller.signal,
-      headers: { Accept: 'application/json', 'User-Agent': OVERPASS_USER_AGENT },
+      redirect: 'error',
+      headers: {
+        Accept: 'application/octet-stream',
+        'User-Agent': OVERPASS_USER_AGENT,
+      },
     });
-    if (!response.ok) return { vehicles: [], isLive: false };
-
-    const data = (await response.json()) as Record<string, unknown>;
-    if (!data || !Array.isArray(data.vehicles)) return { vehicles: [], isLive: false };
-
-    const vehicles: LiveVehiclePosition[] = [];
-    for (const item of data.vehicles) {
-      if (!item || typeof item !== 'object') continue;
-      const rec = item as Record<string, unknown>;
-      const lat = typeof rec.lat === 'number' ? rec.lat : Number.NaN;
-      const lon = typeof rec.lon === 'number' ? rec.lon : Number.NaN;
-      const line = typeof rec.line === 'string' ? rec.line.trim().slice(0, 16) : '';
-      const id = typeof rec.id === 'string' ? rec.id.trim().slice(0, 64) : '';
-      if (!id || !line || !isValidLatLng({ latitude: lat, longitude: lon })) continue;
-
-      const rawVt = typeof rec.vehicleType === 'string' ? rec.vehicleType : '';
-      const vehicleType: TransitVehicleType = VALID_VEHICLE_TYPES.has(
-        rawVt as TransitVehicleType
-      )
-        ? (rawVt as TransitVehicleType)
-        : 'bus';
-
-      vehicles.push({
-        id,
-        line,
-        vehicleType,
-        coordinate: { latitude: lat, longitude: lon },
-        heading:
-          typeof rec.heading === 'number' && Number.isFinite(rec.heading)
-            ? ((rec.heading % 360) + 360) % 360
-            : undefined,
-        updatedAt:
-          typeof rec.updatedAt === 'string' ? rec.updatedAt : new Date().toISOString(),
-        dataSource: 'ztm_proxy_live',
-      });
+    if (!response.ok) {
+      return { vehicles: [], isLive: false, feedTimestampMs: null };
     }
 
+    const contentLengthHeader = response.headers.get('content-length');
+    if (contentLengthHeader) {
+      const contentLength = Number.parseInt(contentLengthHeader, 10);
+      if (Number.isFinite(contentLength) && contentLength > MAX_GTFS_RT_BYTES) {
+        return { vehicles: [], isLive: false, feedTimestampMs: null };
+      }
+    }
+
+    const ab = await response.arrayBuffer();
+    if (ab.byteLength === 0 || ab.byteLength > MAX_GTFS_RT_BYTES) {
+      return { vehicles: [], isLive: false, feedTimestampMs: null };
+    }
+
+    const decoded = parseGtfsRtVehicles(new Uint8Array(ab), Date.now());
+    const mapped: LiveVehiclePosition[] = decoded.vehicles.map((v) => ({
+      id: v.id,
+      line: v.line,
+      vehicleType: v.vehicleType,
+      coordinate: v.coordinate,
+      ...(v.heading !== undefined ? { heading: v.heading } : {}),
+      ...(v.tripId ? { tripId: v.tripId } : {}),
+      ...(v.label ? { label: v.label } : {}),
+      ...(v.speedMps !== undefined ? { speedMps: v.speedMps } : {}),
+      delayMinutes: null,
+      status: 'scheduled',
+      updatedAt: v.updatedAt,
+      dataSource: 'gtfs_rt_mkuran_live',
+    }));
+
+    cachedKeylessVehicles = {
+      fetchedAt: Date.now(),
+      feedTimestampMs: decoded.feedTimestampMs,
+      vehicles: mapped,
+    };
+
+    const filtered = filterAndLimitVehicles(mapped, options);
     return {
-      vehicles,
-      isLive: vehicles.length > 0,
-      attribution: 'Miasto Stołeczne Warszawa (api.um.warszawa.pl)',
+      vehicles: filtered,
+      isLive: filtered.length > 0,
+      feedTimestampMs: decoded.feedTimestampMs,
+      dataSource: 'gtfs_rt_mkuran_live',
+      attribution: 'Miasto Stołeczne Warszawa (api.um.warszawa.pl) via mkuran.pl',
     };
   } catch {
     if (options?.signal?.aborted) throw createAbortError();
-    return { vehicles: [], isLive: false };
+    if (cachedKeylessVehicles) {
+      const filtered = filterAndLimitVehicles(cachedKeylessVehicles.vehicles, options);
+      return {
+        vehicles: filtered,
+        isLive: filtered.length > 0,
+        feedTimestampMs: cachedKeylessVehicles.feedTimestampMs,
+        dataSource: 'gtfs_rt_mkuran_live',
+        attribution: 'Miasto Stołeczne Warszawa (api.um.warszawa.pl) via mkuran.pl',
+      };
+    }
+    return { vehicles: [], isLive: false, feedTimestampMs: null };
   } finally {
     clearTimeout(timeoutId);
     options?.signal?.removeEventListener('abort', onExternalAbort);

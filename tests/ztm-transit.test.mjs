@@ -286,10 +286,62 @@ test('estimateScheduledDepartures and fetchStopDepartures NEVER fake live status
     assert.equal(res.dataSource, 'warsaw_schedule_estimate');
     assert.equal(res.departures.length, 3);
 
-    const vehicles = await fetchLiveVehicles({ line: '175' });
-    assert.deepEqual(vehicles, { vehicles: [], isLive: false });
+    const originalFetch = globalThis.fetch;
+    try {
+      clearZtmTransitCaches();
+      globalThis.fetch = async () => new Response('offline', { status: 503 });
+      const vehiclesOffline = await fetchLiveVehicles({ line: '175' });
+      assert.deepEqual(vehiclesOffline, { vehicles: [], isLive: false, feedTimestampMs: null });
+
+      // Keyless mkuran.pl vehicles.pb decoded directly with delayMinutes: null (never fabricated)
+      const nowSec = Math.floor(Date.now() / 1000);
+      const ev = (n) => {
+        const o = [];
+        let v = BigInt(n);
+        while (v >= 0x80n) { o.push(Number((v & 0x7fn) | 0x80n)); v >>= 7n; }
+        o.push(Number(v));
+        return o;
+      };
+      const eb = (f, b) => [...ev((f << 3) | 2), ...ev(b.length), ...b];
+      const es = (f, s) => eb(f, Array.from(new TextEncoder().encode(s)));
+      const ef = (f, val) => {
+        const ab = new ArrayBuffer(4);
+        new DataView(ab).setFloat32(0, val, true);
+        return [...ev((f << 3) | 5), ...new Uint8Array(ab)];
+      };
+      const eu = (f, val) => [...ev((f << 3) | 0), ...ev(val)];
+      const pb = new Uint8Array([
+        ...eb(1, eu(3, nowSec)),
+        ...eb(2, [
+          ...es(1, 'V/175/3'),
+          ...eb(4, [
+            ...eb(2, [...ef(1, 52.23), ...ef(2, 21.01), ...ef(3, -90)]),
+            ...eu(5, nowSec - 5),
+            ...eb(8, [...es(1, 'V/175/3'), ...es(2, '4401')]),
+          ]),
+        ]),
+      ]);
+      clearZtmTransitCaches();
+      globalThis.fetch = async (input) => {
+        assert.ok(String(input).includes('mkuran.pl/gtfs/warsaw/vehicles.pb'));
+        return new Response(pb, { status: 200 });
+      };
+      const liveKeyless = await fetchLiveVehicles({ line: '175', forceRefresh: true });
+      assert.equal(liveKeyless.isLive, true);
+      assert.equal(liveKeyless.dataSource, 'gtfs_rt_mkuran_live');
+      assert.equal(liveKeyless.vehicles.length, 1);
+      assert.equal(liveKeyless.vehicles[0].line, '175');
+      assert.equal(liveKeyless.vehicles[0].heading, 270);
+      assert.equal(liveKeyless.vehicles[0].delayMinutes, null);
+      assert.equal(liveKeyless.vehicles[0].status, 'scheduled');
+      assert.ok(liveKeyless.attribution?.includes('mkuran.pl'));
+    } finally {
+      globalThis.fetch = originalFetch;
+      clearZtmTransitCaches();
+    }
 
     assert.equal(ZTM_DATA_LIMITATIONS.keylessLiveStopDelays, false);
+    assert.equal(ZTM_DATA_LIMITATIONS.keylessLiveVehicleGpsInClient, true);
     assert.equal(ZTM_DATA_LIMITATIONS.keylessLiveAlerts, true);
   } finally {
     if (prev === undefined) delete process.env.EXPO_PUBLIC_ZTM_PROXY_URL;
