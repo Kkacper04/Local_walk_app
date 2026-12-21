@@ -1,66 +1,65 @@
 # LocalWalkApp
 
-Aplikacja na Androida łącząca **Nawigację** po Warszawie (komunikacja miejska ZTM/WTP, pieszo, rower, auto) z generatorem pętli spacerowych i rowerowych w zakładce **Spacery**.
+Aplikacja na Androida łącząca nawigację po Warszawie (komunikacja miejska, pieszo, rower, auto) z generatorem pętli spacerowych i rowerowych. Nie wymaga konta ani kluczy API — korzysta z otwartych map OpenFreeMap, OSRM, Overpass, Open-Meteo, Nominatim i publicznych źródeł warszawskiego transportu.
 
-Działa od razu po instalacji, bez konta i kluczy API — korzysta z otwartych map i publicznych serwisów (OpenStreetMap, OSRM, Overpass, Open-Meteo, Nominatim, WTP Warszawa).
+Aplikacja ma dwie zakładki: **Nawigacja** (ekran startowy) i **Spacery**.
 
 ## Zrzuty ekranu
 
 ### Nawigacja i zakładka Spacery
 
-| Nawigacja (start) | Proponowane trasy (M1 + M2) | Plan krok po kroku | Nawigacja aktywna (HUD) | Komunikaty WTP | Zakładka Spacery |
+| Start | Trasa (M1 + pieszo do Łazienek) | Kroki trasy | Nawigacja aktywna | Komunikaty WTP | Spacery |
 |---|---|---|---|---|---|
-| ![Ekran główny Nawigacji](docs/screenshots/nav-home.png) | ![Trasa M1 i M2 oraz opcje](docs/screenshots/nav-transit-routes.png) | ![Oś czasu etapów M1 i M2](docs/screenshots/nav-steps.png) | ![Kompaktowy HUD nawigacji](docs/screenshots/nav-active-hud.png) | ![Komunikaty WTP Warszawa](docs/screenshots/nav-alerts.png) | ![Zakładka Spacery](docs/screenshots/walks-tab.png) |
+| ![Start Nawigacji](docs/screenshots/nav-home.png) | ![Trasa M1 i odcinek pieszy do Łazienek](docs/screenshots/nav-transit-routes.png) | ![Plan krok po kroku dla M1 i dojścia pieszego](docs/screenshots/nav-steps.png) | ![Widok aktywnej nawigacji](docs/screenshots/nav-active-hud.png) | ![Komunikaty o utrudnieniach WTP](docs/screenshots/nav-alerts.png) | ![Zakładka Spacery](docs/screenshots/walks-tab.png) |
 
-### Szczegółowe widoki zakładki Spacery
+### Widoki szczegółowe zakładki Spacery
 
-| Trasa nad rzeką | Ustawienia trasy | Planer Metro + Spacer | Trasa M2 + Spacer | Śledzenie na żywo |
+| Trasa nad rzeką | Ustawienia | Planer Metro + Spacer | Trasa M2 + Spacer | Śledzenie |
 |---|---|---|---|---|
-| ![Trasa nad rzeką i profil wysokości](docs/screenshots/route-riverside.png) | ![Ustawienia trasy](docs/screenshots/options-drawer.png) | ![Planer Metro + Spacer](docs/screenshots/metro-planner.png) | ![Trasa łączona M2 + Spacer](docs/screenshots/metro-route.png) | ![Śledzenie na żywo ze wskazówkami](docs/screenshots/tracking-hud.png) |
+| ![Trasa nad rzeką i profil wysokości](docs/screenshots/route-riverside.png) | ![Ustawienia trasy](docs/screenshots/options-drawer.png) | ![Planer Metro + Spacer](docs/screenshots/metro-planner.png) | ![Trasa M2 + Spacer](docs/screenshots/metro-route.png) | ![Śledzenie na żywo](docs/screenshots/tracking-hud.png) |
 
-## Funkcje
+## Jak to działa
 
 ### Nawigacja
 
-- **Wyszukiwanie i tryby podróży:** szybki pasek `Dokąd jedziesz?`, pływający przycisk utrudnień WTP z licznikiem, zamiana startu i celu, 4 tryby (`Komunikacja`, `Pieszo`, `Rower`, `Auto`) oraz szybkie cele w Warszawie.
-- **Filtry transportu:** wybór `Wszystkie`, `Metro`, `Tramwaj`, `Autobus` lub `SKM / WKD` (do 6 propozycji tras).
-- **Geometria tras:** dokładny graf stacji metra M1 (21) i M2 (18) z przesiadką na Świętokrzyskiej, korytarze kolejowe SKM (`S1`, `S2`, `S3`) i `WKD`, ścieżki tramwajowe z Overpass `way["railway"="tram"]` (fallback: OSRM `routed-car`) oraz autobusy po ulicach i mostach przez OSRM `routed-car`.
-- **Komunikaty WTP Warszawa:** utrudnienia dla metra, tramwajów, autobusów, SKM i WKD z rozdziałem na aktywne i ostatnio zakończone (w tym `ZAKOŃCZONO`, `Odwołano`, `Przywrócono`).
-- **Oś czasu i HUD:** kolorowe etapy trasy, czas czekania na przesiadce, zwijany układ nawigacji (pasek manewru u góry + wąski pasek sterowania na dole), alert zejścia z trasy, pauza/wznowienie oraz własne dialogi `AppDialog`.
+U góry jest pasek `Dokąd jedziesz?` i przycisk komunikatów WTP z licznikiem aktywnych utrudnień. Po wybraniu celu możesz przełączać się między komunikacją miejską, pieszo, rowerem i autem oraz filtrować środki transportu (`Metro`, `Tramwaj`, `Autobus`, `SKM / WKD`).
+
+Na mapie widać bieżące pozycje GPS autobusów i tramwajów w Warszawie pobierane z `mkuran.pl/gtfs/warsaw/vehicles.pb` (można je wyłączyć przyciskiem nad centrowaniem mapy). Kliknięcie pojazdu pokazuje numer linii, numer taborowy i czas ostatniego odświeżenia. Komunikaty WTP (metro, tramwaje, autobusy, SKM, WKD) są pobierane z REST API WTP z podziałem na aktywne i ostatnio zakończone.
+
+W aplikacji nie ma wpisanych na sztywno godzin odjazdów ani szacowanych interwałów:
+
+- **Bez proxy (`EXPO_PUBLIC_ZTM_PROXY_URL`):** aplikacja pokazuje pozycje pojazdów z `vehicles.pb`, zbliżające się pojazdy GPS w pobliżu przystanków (bez udawanych godzin rozkładowych) oraz trasy po statycznej sieci (`warsawMetro.ts`, `warsawTramNetwork.ts`, `WARSAW_RAIL_CORRIDORS`) z obsługą do 5 przesiadek.
+- **Z lokalnym proxy (`proxy/`):** endpointy `/v1/departures` i `/v1/plan` zwracają odjazdy i trasy z pełnego rozkładu GTFS (router RAPTOR, 0–5 przesiadek) wraz z opóźnieniami wyliczonymi na podstawie pozycji GPS.
 
 ### Spacery
 
-- **Pętle 1–50 km (Pieszo / Rower):** wybór dystansu (`3 / 5 / 10 / 15 km` lub suwak), kierunku (`N / E / S / W / Losowo`), inny wariant i odwrócenie kierunku.
-- **3 style tras:** `Standard`, `Zieleń` (parki, lasy, ścieżki) oraz `Nad rzeką` (korytarz wodny Overpass z automatycznym fallbackiem).
-- **Metro + Spacer (M1 / M2):** przejazd warszawskim metrem połączony z pętlą lub pieszym powrotem i podglądem statusu WTP.
-- **Profil wysokości i śledzenie:** wykres wysokości z Open-Meteo, znaczniki co `1 km`, wskazówki OSRM `steps=true`, alert zejścia z trasy (`> 60 m`).
-- **Zapisane trasy, historia i GPX:** do 50 zapisanych tras w `AsyncStorage`, eksport tekstu i GPX 1.1 oraz historia do 100 ukończonych sesji.
-- **Wygląd i Android:** style OpenFreeMap Dark i Liberty, paleta *Forest Moss & Trail Terracotta*, dynamiczne ikony pór dnia na Androidzie (przełączane w tle), wyłączone pismo ręczne rysikiem oraz język PL/EN.
+Generator wyznacza pętle 1–50 km (pieszo lub rowerem) w wybranym kierunku albo losowo, w jednym z trzech stylów: `Standard`, `Zieleń` (parki i lasy) lub `Nad rzeką` (korytarz wodny Overpass z fallbackiem). Jest też planer Metro + Spacer dla linii M1 (21 stacji) i M2 (18 stacji), profil wysokości z Open-Meteo, znaczniki co 1 km, wyszukiwarka miejsc (Nominatim) oraz śledzenie trasy z alertem zejścia powyżej 60 m.
+
+Trasy można zapisywać lokalnie w `AsyncStorage` (do 50 tras, eksport tekstu i GPX 1.1), a ukończone sesje trafiają do historii (do 100 wpisów). Interfejs działa po polsku i angielsku i obsługuje ciemny oraz jasny styl mapy.
 
 ## Źródła danych
 
-Wszystkie połączenia korzystają wyłącznie z HTTPS:
-
-| Usługa | Rola w aplikacji |
+| Źródło | Do czego służy |
 |---|---|
-| [OpenFreeMap](https://openfreemap.org) | Wektorowe style mapowe `dark` i `liberty` (`tiles.openfreemap.org`) |
-| [OSRM](https://routing.openstreetmap.de) | Routing pieszy (`routed-foot`), rowerowy (`routed-bike`) i samochodowy/autobusowy (`routed-car`) |
-| [Overpass API](https://overpass-api.de) | Graf dróg, tereny zielone, bulwary, przystanki i tory tramwajowe (fallback: `overpass.openstreetmap.fr`) |
-| [Open-Meteo Elevation](https://open-meteo.com/en/docs/elevation-api) | Profil wysokości i suma podejść |
-| [Nominatim](https://nominatim.openstreetmap.org) | Wyszukiwanie miejsc |
-| [WTP Warszawa (WP REST)](https://www.wtp.waw.pl) | Komunikaty o utrudnieniach (metro, tramwaj, autobus, SKM, WKD) |
-| `EXPO_PUBLIC_ZTM_PROXY_URL` | Opcjonalny własny backend HTTPS dla odjazdów, opóźnień i pozycji pojazdów GPS na żywo |
+| [OpenFreeMap](https://openfreemap.org) | Wektorowe style map `dark` i `liberty` |
+| [OSRM](https://routing.openstreetmap.de) | Trasy piesze (`routed-foot`), rowerowe (`routed-bike`) i drogowe (`routed-car`) |
+| [Overpass API](https://overpass-api.de) | Drogi, parki, rzeki, przystanki i tory tramwajowe (fallback: `overpass.openstreetmap.fr`) |
+| [Open-Meteo](https://open-meteo.com/en/docs/elevation-api) | Profil wysokości trasy |
+| [Nominatim](https://nominatim.openstreetmap.org) | Wyszukiwanie adresów i miejsc |
+| [WTP Warszawa](https://www.wtp.waw.pl) | Komunikaty o utrudnieniach (WP REST) |
+| [mkuran.pl](https://mkuran.pl/gtfs/warsaw/) | Pozycje GPS pojazdów (`vehicles.pb`) i archiwum GTFS (`warsaw.zip`, używane przez proxy) |
+| `EXPO_PUBLIC_ZTM_PROXY_URL` | Opcjonalny serwer HTTPS z `proxy/` dla rozkładu GTFS, trasowania RAPTOR i opóźnień |
 
-Komunikaty WTP działają bez konfiguracji. Czasy odjazdów pochodzą z szacowanego rozkładu (`Wg rozkładu`), chyba że ustawisz `EXPO_PUBLIC_ZTM_PROXY_URL` (np. nad `api.um.warszawa.pl` lub feedami GTFS-RT `mkuran.pl/gtfs/warsaw/`).
+Wszystkie zapytania idą po HTTPS.
 
 ## Uruchomienie i testy
 
-Wymagania: Node.js 18+ (testy korzystają z `node:test` w Node 24), Android Studio / Android SDK oraz Java JDK 17+.
+Wymagania: Node.js 18+ (testy używają `node:test`, a `proxy/` wymaga Node 22+), JDK 17+ i Android SDK.
 
 ```bash
 npm install
-npm test              # 91 testów jednostkowych (tests/*.test.mjs)
-npx tsc --noEmit      # sprawdzanie typów TypeScript
+npm test              # 108 testów jednostkowych
+npx tsc --noEmit      # sprawdzenie typów TypeScript
 ```
 
 Uruchomienie na Androidzie:
@@ -77,81 +76,40 @@ cd android
 .\gradlew.bat assembleRelease
 ```
 
-Plik wyjściowy: `android/app/build/outputs/apk/release/app-release.apk` (domyślnie podpisywany `debug.keystore` do lokalnej instalacji).
+Gotowy plik ląduje w `android/app/build/outputs/apk/release/app-release.apk` (domyślnie podpisywany `debug.keystore` do lokalnej instalacji).
 
-Opcjonalny proxy serwer ZTM live:
+### Opcjonalny serwer proxy (GTFS + opóźnienia)
+
+Jeśli chcesz w aplikacji pełne rozkłady GTFS, routing RAPTOR i opóźnienia z GPS, uruchom dołączony serwer:
 
 ```bash
-EXPO_PUBLIC_ZTM_PROXY_URL=https://twoje-proxy.example.com
+LOAD_GTFS=1 node proxy/ztm-delay-server.mjs
 ```
 
-## Struktura projektu
+Wystaw go po HTTPS i uruchom aplikację ze zmienną:
+
+```bash
+EXPO_PUBLIC_ZTM_PROXY_URL=https://twoje-proxy.example.com npx expo start
+```
+
+Więcej szczegółów (w tym opcjonalny klucz `WARSAW_UM_API_KEY`) znajdziesz w [proxy/README.md](proxy/README.md).
+
+## Struktura katalogów
 
 ```text
-Local_walk_app/
-├── App.tsx                                  # Powłoka aplikacji i AppTabBar (Nawigacja / Spacery)
-├── app.json                                 # Konfiguracja Expo, uprawnień i pluginów
-├── index.ts                                 # Rejestracja aplikacji
-├── package.json                             # Zależności (React Native 0.81, Expo 54, MapLibre 11.2)
-├── tsconfig.json                            # Konfiguracja TypeScript
-├── docs/screenshots/                        # Zrzuty ekranu z emulatora Android
-├── plugins/
-│   ├── withDisableStylusHandwriting.js      # autoHandwritingEnabled=false i allowBackup=false
-│   └── withDynamicIcons.js                  # 4-fazowe dynamiczne ikony Android
+├── App.tsx                  # przełączanie zakładek Nawigacja / Spacery
+├── app.json                 # konfiguracja Expo i uprawnień
+├── plugins/                 # pluginy Android (ikony pór dnia, konfiguracja manifestu)
+├── proxy/                   # opcjonalny serwer GTFS + obliczanie opóźnień z GPS
+├── docs/screenshots/        # zrzuty ekranu z emulatora Android
 ├── src/
-│   ├── i18n.tsx                             # Tłumaczenia PL/EN
-│   ├── theme.ts                             # Tokeny kolorów i typografii
-│   ├── components/
-│   │   ├── AppDialog.tsx                    # Autorskie dialogi (modal + inline)
-│   │   ├── AppTabBar.tsx                    # Dolny pasek zakładek (Nawigacja / Spacery)
-│   │   ├── BottomPanel.tsx                  # Panel sterowania zakładki Spacery
-│   │   ├── DestinationSearchBar.tsx         # Pasek celu, dzwonek WTP, tryby i filtry
-│   │   ├── DirectionSelector.tsx            # Wybór kierunku pętli (N/E/S/W/Losowo)
-│   │   ├── MetroPlannerModal.tsx            # Planer Metro + Spacer i status M1/M2
-│   │   ├── NavigationStepsSheet.tsx         # Oś czasu kroków i aktywny HUD nawigacji
-│   │   ├── PlaceSearchModal.tsx             # Wyszukiwarka miejsc Nominatim
-│   │   ├── RenameRouteModal.tsx             # Zmiana nazwy zapisanej trasy
-│   │   ├── RouteInfoBanner.tsx              # Statystyki trasy i wykres wysokości
-│   │   ├── SavedAndHistoryModal.tsx         # Zapisane trasy i historia sesji
-│   │   ├── TrackingHud.tsx                  # HUD śledzenia pętli na żywo
-│   │   └── TransitRouteCard.tsx             # Karta opcji trasy
-│   ├── data/
-│   │   └── warsawMetro.ts                   # Stacje i odcinki M1 (21) i M2 (18)
-│   ├── hooks/
-│   │   └── useRouteTracking.ts              # Subskrypcja GPS, timer i postęp
-│   ├── screens/
-│   │   ├── NavigationScreen.tsx             # Ekran Nawigacji (MapLibre, trasy, alerty WTP)
-│   │   └── WalkMapScreen.tsx                # Ekran Spacery (pętle, metro+spacer, zapisane)
-│   ├── services/
-│   │   ├── elevation.ts                     # Klient Open-Meteo Elevation
-│   │   ├── metroAlerts.ts                   # Alerty metra WTP, stripHtml, isSafeHttpsUrl
-│   │   ├── nominatim.ts                     # Klient Nominatim
-│   │   ├── osrm.ts                          # Klient OSRM
-│   │   ├── overpass.ts                      # Graf Overpass, parki i rzeki
-│   │   ├── routePlanner.ts                  # Kalibracja dystansu pętli i powrotu
-│   │   ├── transitRouting.ts                # Router multimodalny (ZTM, pieszo, rower, auto)
-│   │   └── ztmTransit.ts                    # Alerty WTP, przystanki, SKM/WKD, tory tramwajowe, proxy
-│   └── utils/
-│       ├── dynamicIcon.ts                   # Logika pór dnia i bezpieczne przełączanie w tle
-│       ├── geo.ts                           # Matematyka geo i warianty pętli
-│       ├── gpx.ts                           # Eksport GPX 1.1
-│       ├── navigationHelpers.ts             # Helpery Nawigacji i GeoJSON
-│       ├── storage.ts                       # Zapisane trasy i historia
-│       └── tracking.ts                      # Dopasowanie do trasy i wskazówki
-└── tests/                                   # 91 testów jednostkowych (node:test)
-    ├── code-review-fixes.test.mjs
-    ├── dynamic-icon.test.mjs
-    ├── elevation-milestones.test.mjs
-    ├── geo-and-nominatim.test.mjs
-    ├── gpx.test.mjs
-    ├── metro.test.mjs
-    ├── navigation-helpers.test.mjs
-    ├── osrm-mock.test.mjs
-    ├── riverside.test.mjs
-    ├── route-accuracy-and-riverside.test.mjs
-    ├── services-mock.test.mjs
-    ├── storage.test.mjs
-    ├── tracking.test.mjs
-    ├── transit-routing.test.mjs
-    └── ztm-transit.test.mjs
+│   ├── components/          # pasek zakładek, karty tras, HUD, wyszukiwarka, modale
+│   ├── data/                # statyczne grafy M1/M2 i głównych linii tramwajowych
+│   ├── hooks/               # śledzenie GPS i postępu na trasie
+│   ├── screens/             # NavigationScreen i WalkMapScreen
+│   ├── services/            # OSRM, Overpass, Nominatim, WTP, GTFS-RT, routing
+│   ├── utils/               # geo, GPX, storage, śledzenie, helpery nawigacji
+│   ├── i18n.tsx             # tłumaczenia PL/EN
+│   └── theme.ts             # kolory i typografia
+└── tests/                   # testy jednostkowe (node:test)
 ```
