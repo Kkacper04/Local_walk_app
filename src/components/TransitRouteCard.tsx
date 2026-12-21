@@ -90,11 +90,14 @@ export function TransitRouteCard({
   const { t, language } = useI18n();
 
   const hasTransit = hasPublicTransitLeg(route);
+  const hasLiveSched = hasTransit && route.hasLiveSchedule === true;
+  const showArrivalClock = !hasTransit || hasLiveSched;
   const etaStr = formatEtaMinutes(route.totalDurationMinutes, language);
-  const arriveClock = formatArrivalClock(route.arrivalTime);
-  const countdown = hasTransit
-    ? formatDepartureCountdown(route.nextDepartureInMinutes, language)
-    : '';
+  const arriveClock = showArrivalClock ? formatArrivalClock(route.arrivalTime) : '';
+  const countdown =
+    hasLiveSched && route.nextDepartureInMinutes !== null
+      ? formatDepartureCountdown(route.nextDepartureInMinutes, language)
+      : '';
   const badge = hasTransit
     ? resolveDepartureBadge(route.status, route.delayMinutes, route.isLive, language)
     : null;
@@ -113,7 +116,7 @@ export function TransitRouteCard({
   );
 
   const badgeDotColor =
-    badge?.kind === 'live_on_time'
+    badge?.kind === 'live_on_time' || badge?.kind === 'live_gps'
       ? COLORS.success
       : badge?.kind === 'live_delayed'
         ? COLORS.error
@@ -122,7 +125,7 @@ export function TransitRouteCard({
           : COLORS.textMuted;
 
   const badgeTextColor =
-    badge?.kind === 'live_on_time'
+    badge?.kind === 'live_on_time' || badge?.kind === 'live_gps'
       ? COLORS.accentLight
       : badge?.kind === 'live_delayed'
         ? COLORS.error
@@ -147,9 +150,11 @@ export function TransitRouteCard({
             <Text style={styles.etaText} numberOfLines={1}>
               {etaStr}
             </Text>
-            <Text style={styles.clockText} numberOfLines={1}>
-              {arriveClock}
-            </Text>
+            {arriveClock !== '' && (
+              <Text style={styles.clockText} numberOfLines={1}>
+                {arriveClock}
+              </Text>
+            )}
             {showLabelPill && (
               <Text
                 style={[

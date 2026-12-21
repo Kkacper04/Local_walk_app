@@ -108,7 +108,7 @@ function formatStopsCount(stops: number, language: NavLanguage): string {
 }
 
 export interface DepartureBadgeInfo {
-  kind: 'live_on_time' | 'live_delayed' | 'live_early' | 'scheduled';
+  kind: 'live_on_time' | 'live_delayed' | 'live_early' | 'live_gps' | 'scheduled';
   label: string;
   isLive: boolean;
 }
@@ -248,20 +248,38 @@ export function formatTransfersLabel(transfers: number, language: NavLanguage = 
 
 /**
  * Honest live-vs-scheduled badge resolver.
- * Never claims live status or shows a live delay unless `isLive === true`.
+ * - Never claims live status or delays unless `isLive === true`.
+ * - Maps `'live_gps'` to a crisp Live GPS badge (zero fabricated delay).
+ * - Returns `null` for `'unavailable'` or non-scheduled fallbacks so fake
+ *   `"Wg rozkładu"` labels are never shown without real GTFS `stop_times`.
  */
 export function resolveDepartureBadge(
   status: DepartureStatus,
   delayMinutes: number | null,
   isLive: boolean,
   language: NavLanguage = 'pl'
-): DepartureBadgeInfo {
-  if (!isLive) {
+): DepartureBadgeInfo | null {
+  if (status === 'unavailable') {
+    return null;
+  }
+
+  if (status === 'live_gps' && isLive) {
     return {
-      kind: 'scheduled',
-      label: language === 'en' ? 'Scheduled' : 'Wg rozkładu',
-      isLive: false,
+      kind: 'live_gps',
+      label: language === 'en' ? 'Live GPS' : 'GPS na żywo',
+      isLive: true,
     };
+  }
+
+  if (!isLive) {
+    if (status === 'scheduled') {
+      return {
+        kind: 'scheduled',
+        label: language === 'en' ? 'Scheduled' : 'Wg rozkładu',
+        isLive: false,
+      };
+    }
+    return null;
   }
 
   if (
@@ -298,11 +316,13 @@ export function resolveDepartureBadge(
     };
   }
 
-  return {
-    kind: 'scheduled',
-    label: language === 'en' ? 'Scheduled' : 'Wg rozkładu',
-    isLive: false,
-  };
+  return status === 'scheduled'
+    ? {
+        kind: 'scheduled',
+        label: language === 'en' ? 'Scheduled' : 'Wg rozkładu',
+        isLive: false,
+      }
+    : null;
 }
 
 /**

@@ -703,7 +703,9 @@ export function NavigationScreen({
     !alertsLoading && (!alertsSnapshot || Boolean(alertsSnapshot.offlineFallback));
   const hasFallbackRoute = routes.some((r) => r.fallbackGeometry);
   const hasAnyTransitRoute = routes.some((r) => hasPublicTransitLeg(r));
-  const anyLiveRoute = routes.some((r) => hasPublicTransitLeg(r) && r.isLive);
+  const anyLiveRoute = routes.some(
+    (r) => hasPublicTransitLeg(r) && (r.hasLiveSchedule || r.isLive)
+  );
 
   return (
     <View style={styles.container}>

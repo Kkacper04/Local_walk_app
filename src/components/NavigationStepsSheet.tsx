@@ -72,10 +72,12 @@ export function RouteDetailsView({ route, onBack, onStart }: RouteDetailsViewPro
         <View style={styles.detailsHeaderText}>
           <Text style={styles.detailsTitle} numberOfLines={1}>
             {formatEtaMinutes(route.totalDurationMinutes, language)}
-            <Text style={styles.detailsSubInline}>
-              {'  '}
-              {formatArrivalClock(route.arrivalTime)}
-            </Text>
+            {(!hasPublicTransitLeg(route) || route.hasLiveSchedule) && (
+              <Text style={styles.detailsSubInline}>
+                {'  '}
+                {formatArrivalClock(route.arrivalTime)}
+              </Text>
+            )}
           </Text>
           <Text style={styles.detailsSub} numberOfLines={1}>
             {t.navStepsTitle}
@@ -170,25 +172,27 @@ export function RouteDetailsView({ route, onBack, onStart }: RouteDetailsViewPro
                   {leg.headsign ? ` · ${leg.headsign}` : ''}
                 </Text>
 
-                {isTransitLeg && (
+                {isTransitLeg && (Boolean(leg.departureTime && leg.arrivalTime) || waitLabel !== '' || badge !== null) && (
                   <View style={styles.legStatusRow}>
-                    {leg.departureTime && (
+                    {leg.departureTime && leg.arrivalTime && (
                       <Text style={styles.legClock}>
                         {formatArrivalClock(leg.departureTime)} →{' '}
                         {formatArrivalClock(leg.arrivalTime)}
                       </Text>
                     )}
-                    {waitLabel !== '' && (
+                    {leg.status !== 'unavailable' && waitLabel !== '' && (
                       <Text style={styles.legCountdown}>{waitLabel}</Text>
                     )}
-                    <Text
-                      style={[
-                        styles.legStatusLabel,
-                        badge.isLive && { color: COLORS.accentLight },
-                      ]}
-                    >
-                      {badge.label}
-                    </Text>
+                    {badge && (
+                      <Text
+                        style={[
+                          styles.legStatusLabel,
+                          badge.isLive && { color: COLORS.accentLight },
+                        ]}
+                      >
+                        {badge.label}
+                      </Text>
+                    )}
                   </View>
                 )}
 
@@ -229,7 +233,7 @@ export function RouteDetailsView({ route, onBack, onStart }: RouteDetailsViewPro
           </View>
         )}
 
-        {hasPublicTransitLeg(route) && !route.isLive && (
+        {hasPublicTransitLeg(route) && !route.hasLiveSchedule && (
           <Text style={styles.disclaimerText}>{t.navScheduleDisclaimer}</Text>
         )}
       </ScrollView>
@@ -283,13 +287,18 @@ export function ActiveNavigationHud({
   const legColor = currentLeg ? getLegDisplayColor(currentLeg) : COLORS.accent;
   const remainingText = formatStepDistance(remainingMeters);
   const paceActivity = route.mode === 'cycling' ? 'bicycle' : 'foot';
+  const hasRealArrival = !hasTransit || route.hasLiveSchedule === true;
   const thirdMetricVal =
     hasTransit || route.mode === 'driving'
-      ? formatArrivalClock(route.arrivalTime)
+      ? hasRealArrival
+        ? formatArrivalClock(route.arrivalTime)
+        : formatEtaMinutes(route.totalDurationMinutes, language)
       : formatPaceOrSpeed(coveredMeters, elapsedSeconds, paceActivity);
   const thirdMetricLabel =
     hasTransit || route.mode === 'driving'
-      ? t.navArriveBy('').trim()
+      ? hasRealArrival
+        ? t.navArriveBy('').trim()
+        : t.routeTime
       : route.mode === 'cycling'
         ? t.speedLabel
         : t.paceLabel;
