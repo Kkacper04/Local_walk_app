@@ -1,0 +1,257 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { registerHooks } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import path from 'node:path';
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (
+      context.parentURL &&
+      context.parentURL.includes('/src/') &&
+      (specifier.startsWith('./') || specifier.startsWith('../')) &&
+      !path.extname(specifier)
+    ) {
+      const parentPath = fileURLToPath(context.parentURL);
+      const candidate = path.resolve(path.dirname(parentPath), `${specifier}.ts`);
+      if (fs.existsSync(candidate)) {
+        return { url: pathToFileURL(candidate).href, shortCircuit: true };
+      }
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+const { clearZtmTransitCaches } = await import('../src/services/ztmTransit.ts');
+const {
+  fetchCarRoute,
+  findMetroItineraries,
+  getTransitLegColor,
+  planRoutes,
+} = await import('../src/services/transitRouting.ts');
+
+const CENTRUM = { latitude: 52.2304, longitude: 21.0106 };
+const PLAC_WILSONA = { latitude: 52.2691, longitude: 20.9852 };
+const DWORZEC_WILENSKI = { latitude: 52.2542, longitude: 21.0352 };
+
+function makeOsrmResponse(distanceMeters, durationSeconds, from, to, streetName = 'Marszałkowska') {
+  return new Response(
+    JSON.stringify({
+      code: 'Ok',
+      routes: [
+        {
+          distance: distanceMeters,
+          duration: durationSeconds,
+          geometry: {
+            coordinates: [
+              [from.longitude, from.latitude],
+              [to.longitude, to.latitude],
+            ],
+          },
+          legs: [
+            {
+              steps: [
+                {
+                  name: streetName,
+                  distance: distanceMeters,
+                  maneuver: {
+                    type: 'depart',
+                    modifier: 'straight',
+                    location: [from.longitude, from.latitude],
+                  },
+                },
+                {
+                  name: streetName,
+                  distance: 0,
+                  maneuver: {
+                    type: 'arrive',
+                    location: [to.longitude, to.latitude],
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }),
+    { status: 200, headers: { 'Content-Type': 'application/json' } }
+  );
+}
+
+test('getTransitLegColor returns distinct Warsaw Metro and mode colors', () => {
+  assert.equal(getTransitLegColor('metro', 'M1'), '#0052A5');
+  assert.equal(getTransitLegColor('metro', 'M2'), '#D52B1E');
+  assert.notEqual(getTransitLegColor('tram'), getTransitLegColor('bus'));
+  assert.notEqual(getTransitLegColor('skm'), getTransitLegColor('wkd'));
+  assert.notEqual(getTransitLegColor('walk'), getTransitLegColor('bicycle'));
+  assert.notEqual(getTransitLegColor('driving'), getTransitLegColor('walk'));
+});
+
+test('findMetroItineraries resolves direct M1 and M1->M2 transfer via Świętokrzyska', () => {
+  const direct = findMetroItineraries(CENTRUM, PLAC_WILSONA);
+  assert.ok(direct.length >= 1);
+  assert.equal(direct[0].transfers, 0);
+  assert.equal(direct[0].segments[0].line, 'M1');
+  assert.equal(direct[0].segments[0].fromStation.name, 'Centrum');
+  assert.equal(direct[0].segments[0].toStation.name, 'Plac Wilsona');
+
+  // Wilanowska (M1) -> Dworzec Wileński (M2) transfers at Świętokrzyska
+  const wilanowska = { latitude: 52.1816, longitude: 21.0229 };
+  const transfer = findMetroItineraries(wilanowska, DWORZEC_WILENSKI);
+  const transferOpt = transfer.find((c) => c.transfers === 1);
+  assert.ok(transferOpt);
+  assert.equal(transferOpt.segments.length, 2);
+  assert.equal(transferOpt.segments[0].line, 'M1');
+  assert.equal(transferOpt.segments[0].toStation.name, 'Świętokrzyska');
+  assert.equal(transferOpt.segments[1].line, 'M2');
+  assert.equal(transferOpt.segments[1].fromStation.name, 'Świętokrzyska');
+});
+
+test('fetchCarRoute uses routed-car endpoint and retries once on HTTP 502', async () => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  let usedUrl = '';
+
+  try {
+    globalThis.fetch = async (input) => {
+      calls++;
+      usedUrl = String(input);
+      if (calls === 1) {
+        return new Response('Bad Gateway', { status: 502 });
+      }
+      return makeOsrmResponse(4650, 480, CENTRUM, DWORZEC_WILENSKI, 'Aleje Jerozolimskie');
+    };
+
+    const res = await fetchCarRoute(CENTRUM, DWORZEC_WILENSKI);
+    assert.equal(calls, 2);
+    assert.ok(usedUrl.includes('routed-car/route/v1/driving/'));
+    assert.equal(res.distanceKm, 4.65);
+    assert.equal(res.durationMin, 8);
+    assert.equal(res.steps?.[0].streetName, 'Aleje Jerozolimskie');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('planRoutes handles walking, cycling, driving, and graceful offline fallback', async () => {
+  const originalFetch = globalThis.fetch;
+  const seenUrls = [];
+
+  try {
+    globalThis.fetch = async (input) => {
+      const url = String(input);
+      seenUrls.push(url);
+      if (url.includes('routed-car')) return makeOsrmResponse(4600, 480, CENTRUM, DWORZEC_WILENSKI);
+      if (url.includes('routed-bike')) return makeOsrmResponse(4500, 1000, CENTRUM, DWORZEC_WILENSKI);
+      return makeOsrmResponse(4000, 2880, CENTRUM, DWORZEC_WILENSKI);
+    };
+
+    const [walk] = await planRoutes(CENTRUM, DWORZEC_WILENSKI, 'walking');
+    const [bike] = await planRoutes(CENTRUM, DWORZEC_WILENSKI, 'cycling');
+    const [car] = await planRoutes(CENTRUM, DWORZEC_WILENSKI, 'driving');
+
+    assert.equal(walk.mode, 'walking');
+    assert.equal(walk.label, 'walk_only');
+    assert.equal(walk.isLive, false);
+    assert.equal(walk.delayMinutes, null);
+    assert.equal(bike.mode, 'cycling');
+    assert.equal(car.mode, 'driving');
+    assert.ok(seenUrls.some((u) => u.includes('routed-foot')));
+    assert.ok(seenUrls.some((u) => u.includes('routed-bike')));
+    assert.ok(seenUrls.some((u) => u.includes('routed-car')));
+
+    // Offline fallback returns straight-line geometry + warning without throwing
+    globalThis.fetch = async () => {
+      throw new TypeError('offline');
+    };
+    const [fallback] = await planRoutes(CENTRUM, DWORZEC_WILENSKI, 'driving');
+    assert.equal(fallback.fallbackGeometry, true);
+    assert.ok(fallback.warnings.includes('routing_unavailable'));
+    assert.equal(fallback.legs[0].coordinates.length, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('planRoutes in transit mode builds Metro + walk legs, attaches live WTP alerts, and includes walk_only alternative', async () => {
+  const originalFetch = globalThis.fetch;
+  const prevProxy = process.env.EXPO_PUBLIC_ZTM_PROXY_URL;
+  delete process.env.EXPO_PUBLIC_ZTM_PROXY_URL;
+  clearZtmTransitCaches();
+
+  const origin = { latitude: 52.2301, longitude: 21.0112 }; // near Centrum
+  const dest = { latitude: 52.2695, longitude: 20.9858 }; // near Plac Wilsona
+  const depMs = Date.parse('2026-12-21T08:00:00Z');
+
+  try {
+    globalThis.fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('wtp.waw.pl')) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 777,
+              link: 'https://www.wtp.waw.pl/utrudnienia/777/',
+              title: { rendered: 'Utrudnienia na linii M1' },
+              content: { rendered: '<p>Drobne opóźnienia pociągów metra.</p>' },
+              line_number: [10182],
+              meta: { _ztm_is_archived: '' },
+            },
+            {
+              id: 778,
+              link: 'https://www.wtp.waw.pl/utrudnienia/778/',
+              title: { rendered: 'Utrudnienia na linii 517' },
+              content: { rendered: '<p>Objazd autobusów.</p>' },
+              line_number: [],
+              meta: { _ztm_is_archived: '' },
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('overpass')) {
+        return new Response(JSON.stringify({ elements: [] }), { status: 200 });
+      }
+      return makeOsrmResponse(5000, 3600, origin, dest);
+    };
+
+    const options = await planRoutes(origin, dest, 'transit', {
+      departureTimeMs: depMs,
+      maxOptions: 4,
+    });
+
+    assert.ok(options.length >= 2);
+    const metroOption = options.find((r) => r.badges.includes('M1'));
+    const walkOption = options.find((r) => r.label === 'walk_only');
+    assert.ok(metroOption);
+    assert.ok(walkOption);
+
+    // Without proxy: honest scheduled status, zero fabricated live delays
+    assert.equal(metroOption.isLive, false);
+    assert.equal(metroOption.status, 'scheduled');
+    assert.equal(metroOption.delayMinutes, null);
+    assert.ok(metroOption.nextDepartureInMinutes !== null);
+
+    // WTP M1 alert attached, unrelated bus 517 alert NOT attached
+    assert.equal(metroOption.alerts.length, 1);
+    assert.equal(metroOption.alerts[0].id, 777);
+
+    // Steps include metro ride instruction
+    assert.ok(metroOption.steps.some((s) => s.mode === 'metro' && s.line === 'M1'));
+  } finally {
+    globalThis.fetch = originalFetch;
+    clearZtmTransitCaches();
+    if (prevProxy === undefined) delete process.env.EXPO_PUBLIC_ZTM_PROXY_URL;
+    else process.env.EXPO_PUBLIC_ZTM_PROXY_URL = prevProxy;
+  }
+});
+
+test('planRoutes respects caller AbortSignal', async () => {
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(
+    () => planRoutes(CENTRUM, DWORZEC_WILENSKI, 'transit', { signal: controller.signal }),
+    (err) => err instanceof Error && err.name === 'AbortError'
+  );
+});

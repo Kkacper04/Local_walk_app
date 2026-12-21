@@ -1,0 +1,409 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { registerHooks } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import path from 'node:path';
+
+// Allow Node's native TS runner to resolve extensionless relative imports inside src/
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (
+      context.parentURL &&
+      context.parentURL.includes('/src/') &&
+      (specifier.startsWith('./') || specifier.startsWith('../')) &&
+      !path.extname(specifier)
+    ) {
+      const parentPath = fileURLToPath(context.parentURL);
+      const candidate = path.resolve(path.dirname(parentPath), `${specifier}.ts`);
+      if (fs.existsSync(candidate)) {
+        return { url: pathToFileURL(candidate).href, shortCircuit: true };
+      }
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+const {
+  clearZtmTransitCaches,
+  estimateScheduledDepartures,
+  fetchLiveVehicles,
+  fetchStopDepartures,
+  fetchWtpServiceAlerts,
+  findNearbyTransitStops,
+  getConfiguredZtmProxyUrl,
+  isSafeProxyUrl,
+  parseWtpServiceAlerts,
+  ZTM_DATA_LIMITATIONS,
+} = await import('../src/services/ztmTransit.ts');
+
+const CENTRUM = { latitude: 52.2304, longitude: 21.0106 };
+
+test('isSafeProxyUrl enforces strict HTTPS with no credentials, query, or fragment', () => {
+  assert.equal(isSafeProxyUrl('https://ztm-proxy.example.com'), true);
+  assert.equal(isSafeProxyUrl('https://ztm-proxy.example.com/api/'), true);
+  assert.equal(isSafeProxyUrl('http://ztm-proxy.example.com'), false);
+  assert.equal(isSafeProxyUrl('https://user:pass@ztm-proxy.example.com'), false);
+  assert.equal(isSafeProxyUrl('https://ztm-proxy.example.com?token=abc'), false);
+  assert.equal(isSafeProxyUrl('https://ztm-proxy.example.com#frag'), false);
+  assert.equal(isSafeProxyUrl('javascript:alert(1)'), false);
+  assert.equal(isSafeProxyUrl('https://bad host.example.com'), false);
+  assert.equal(isSafeProxyUrl(''), false);
+  assert.equal(isSafeProxyUrl(null), false);
+});
+
+test('getConfiguredZtmProxyUrl returns null for unset/http env and trims trailing slash for https', () => {
+  const prev = process.env.EXPO_PUBLIC_ZTM_PROXY_URL;
+  try {
+    delete process.env.EXPO_PUBLIC_ZTM_PROXY_URL;
+    assert.equal(getConfiguredZtmProxyUrl(), null);
+
+    process.env.EXPO_PUBLIC_ZTM_PROXY_URL = 'http://insecure.example.com';
+    assert.equal(getConfiguredZtmProxyUrl(), null);
+
+    process.env.EXPO_PUBLIC_ZTM_PROXY_URL = 'https://proxy.warsaw.example.com///';
+    assert.equal(getConfiguredZtmProxyUrl(), 'https://proxy.warsaw.example.com');
+  } finally {
+    if (prev === undefined) delete process.env.EXPO_PUBLIC_ZTM_PROXY_URL;
+    else process.env.EXPO_PUBLIC_ZTM_PROXY_URL = prev;
+  }
+});
+
+test('parseWtpServiceAlerts classifies metro, tram, bus, SKM, WKD, strips HTML and unsafe URLs', () => {
+  const snapshot = parseWtpServiceAlerts(
+    [
+      {
+        id: 1,
+        link: 'https://www.wtp.waw.pl/utrudnienia/1/',
+        title: { rendered: 'Utrudnienia w kursowaniu autobusów linii: 140, 156, 512.' },
+        content: { rendered: '<p>Opóźnienia na trasie <strong>&bdquo;Marki&rdquo;</strong>.</p>' },
+        line_number: [9577, 9592],
+        meta: { _ztm_is_archived: '' },
+      },
+      {
+        id: 2,
+        link: 'http://unsafe.example.com/2',
+        title: { rendered: 'Utrudnienia w kursowaniu tramwajów linii 17 i 33' },
+        content: { rendered: '<script>alert(1)</script><p>Ruch wstrzymany &ndash; objazd.</p>' },
+        line_number: [],
+        meta: { _ztm_is_archived: '' },
+      },
+      {
+        id: 3,
+        link: 'https://www.wtp.waw.pl/utrudnienia/3/',
+        title: { rendered: 'Utrudnienia SKM linii S2' },
+        content: { rendered: '<p>Pociągi SKM kierowane przez Dworzec Centralny.</p>' },
+        line_number: [9861],
+        meta: { _ztm_is_archived: '' },
+      },
+      {
+        id: 4,
+        link: 'https://www.wtp.waw.pl/utrudnienia/4/',
+        title: { rendered: 'Utrudnienia WKD' },
+        content: { rendered: '<p>Zmiana rozkładu.</p>' },
+        line_number: [9864],
+        meta: { _ztm_is_archived: '' },
+      },
+      {
+        id: 5,
+        link: 'https://www.wtp.waw.pl/utrudnienia/5/',
+        title: { rendered: 'Zakończone. Utrudnienia na linii M1.' },
+        content: { rendered: '<p>Ruch przywrócony.</p>' },
+        line_number: [10182],
+        meta: { _ztm_is_archived: '1' },
+      },
+    ],
+    1700000000000
+  );
+
+  assert.equal(snapshot.active.length, 4);
+  assert.equal(snapshot.recentEnded.length, 1);
+  assert.equal(snapshot.byVehicleType.bus.length, 1);
+  assert.ok(snapshot.byVehicleType.bus[0].lines.includes('140'));
+  assert.ok(snapshot.byVehicleType.bus[0].lines.includes('512'));
+  assert.equal(snapshot.byVehicleType.bus[0].summary, 'Opóźnienia na trasie „Marki”.');
+  assert.equal(snapshot.byVehicleType.tram.length, 1);
+  assert.equal(snapshot.byVehicleType.tram[0].url, '');
+  assert.ok(!snapshot.byVehicleType.tram[0].summary.includes('<script>'));
+  assert.ok(snapshot.byVehicleType.tram[0].lines.includes('17'));
+  assert.ok(snapshot.byVehicleType.tram[0].lines.includes('33'));
+  assert.equal(snapshot.byVehicleType.skm.length, 1);
+  assert.equal(snapshot.byVehicleType.wkd.length, 1);
+  assert.equal(snapshot.recentEnded[0].isActive, false);
+  assert.deepEqual(snapshot.recentEnded[0].lines, ['M1']);
+});
+
+test('parseWtpServiceAlerts handles malformed inputs gracefully', () => {
+  const empty = parseWtpServiceAlerts({ unexpected: true });
+  assert.equal(empty.active.length, 0);
+  assert.equal(empty.recentEnded.length, 0);
+
+  const filtered = parseWtpServiceAlerts([
+    null,
+    'bad',
+    { id: 'not-a-number', title: { rendered: 'Skip' } },
+    { id: 99, title: { rendered: '' } },
+  ]);
+  assert.equal(filtered.active.length, 0);
+});
+
+test('fetchWtpServiceAlerts caches, handles malformed JSON and HTTP errors with offlineFallback', async () => {
+  const originalFetch = globalThis.fetch;
+  clearZtmTransitCaches();
+  let calls = 0;
+
+  try {
+    globalThis.fetch = async () => {
+      calls++;
+      return new Response(
+        JSON.stringify([
+          {
+            id: 200,
+            link: 'https://www.wtp.waw.pl/utrudnienia/200/',
+            title: { rendered: 'Utrudnienia M2' },
+            content: { rendered: '<p>Test</p>' },
+            line_number: [10183],
+            meta: { _ztm_is_archived: '' },
+          },
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+
+    const first = await fetchWtpServiceAlerts({ forceRefresh: true });
+    assert.equal(calls, 1);
+    assert.equal(first.active.length, 1);
+    assert.equal(first.offlineFallback, undefined);
+
+    const cached = await fetchWtpServiceAlerts();
+    assert.equal(calls, 1);
+    assert.equal(cached.active[0].id, 200);
+
+    globalThis.fetch = async () => {
+      calls++;
+      return new Response('{broken json', { status: 200 });
+    };
+    const fallback = await fetchWtpServiceAlerts({ forceRefresh: true });
+    assert.equal(calls, 2);
+    assert.equal(fallback.offlineFallback, true);
+    assert.equal(fallback.active[0].id, 200);
+  } finally {
+    globalThis.fetch = originalFetch;
+    clearZtmTransitCaches();
+  }
+});
+
+test('findNearbyTransitStops merges static Metro with Overpass and falls back cleanly when Overpass fails', async () => {
+  const originalFetch = globalThis.fetch;
+  clearZtmTransitCaches();
+
+  try {
+    // 1. Overpass returns bus + tram stops
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          elements: [
+            {
+              type: 'node',
+              id: 1001,
+              lat: 52.2308,
+              lon: 21.0112,
+              tags: { name: 'Centrum 01', highway: 'bus_stop', bus: 'yes', route_ref: '175;517' },
+            },
+            {
+              type: 'node',
+              id: 1002,
+              lat: 52.2309,
+              lon: 21.0109,
+              tags: { name: 'Centrum 07', railway: 'tram_stop', tram: 'yes', route_ref: '9;22' },
+            },
+            {
+              // Duplicate metro station should be ignored in favor of exact static coordinate
+              type: 'node',
+              id: 1003,
+              lat: 52.2305,
+              lon: 21.0106,
+              tags: { name: 'Centrum', station: 'subway', subway: 'yes' },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+
+    const stops = await findNearbyTransitStops(CENTRUM, { radiusMeters: 900, limit: 10 });
+    assert.ok(stops.some((s) => s.source === 'metro_static' && s.name === 'Centrum'));
+    assert.ok(stops.some((s) => s.source === 'overpass' && s.name === 'Centrum 01' && s.lines.includes('175')));
+    assert.ok(stops.some((s) => s.source === 'overpass' && s.name === 'Centrum 07' && s.vehicleTypes.includes('tram')));
+    // Świętokrzyska combined into single M1+M2 transfer stop
+    const swiet = stops.find((s) => s.name === 'Świętokrzyska');
+    assert.ok(swiet);
+    assert.deepEqual(swiet.lines.sort(), ['M1', 'M2']);
+
+    // 2. When Overpass fails completely, gracefully falls back to Metro stations
+    clearZtmTransitCaches();
+    globalThis.fetch = async () => {
+      throw new Error('timeout');
+    };
+    const fallbackStops = await findNearbyTransitStops(CENTRUM, { radiusMeters: 900 });
+    assert.ok(fallbackStops.length >= 2);
+    assert.ok(fallbackStops.every((s) => s.source === 'metro_static'));
+  } finally {
+    globalThis.fetch = originalFetch;
+    clearZtmTransitCaches();
+  }
+});
+
+test('estimateScheduledDepartures and fetchStopDepartures NEVER fake live status or delays without proxy', async () => {
+  const prev = process.env.EXPO_PUBLIC_ZTM_PROXY_URL;
+  delete process.env.EXPO_PUBLIC_ZTM_PROXY_URL;
+
+  const stop = {
+    id: 'm1-centrum',
+    name: 'Centrum',
+    vehicleTypes: ['metro'],
+    lines: ['M1'],
+    coordinate: CENTRUM,
+    distanceKm: 0.05,
+    source: 'metro_static',
+  };
+
+  try {
+    const est = estimateScheduledDepartures(stop, Date.parse('2026-12-21T07:30:00Z'), 4);
+    assert.equal(est.length, 4);
+    for (const d of est) {
+      assert.equal(d.isLive, false);
+      assert.equal(d.status, 'scheduled');
+      assert.equal(d.delayMinutes, null);
+      assert.equal(d.dataSource, 'warsaw_schedule_estimate');
+      assert.equal(d.expectedTime, d.scheduledTime);
+    }
+
+    const res = await fetchStopDepartures(stop, { maxCount: 3, nowMs: Date.parse('2026-12-21T07:30:00Z') });
+    assert.equal(res.isLive, false);
+    assert.equal(res.proxyConfigured, false);
+    assert.equal(res.dataSource, 'warsaw_schedule_estimate');
+    assert.equal(res.departures.length, 3);
+
+    const vehicles = await fetchLiveVehicles({ line: '175' });
+    assert.deepEqual(vehicles, { vehicles: [], isLive: false });
+
+    assert.equal(ZTM_DATA_LIMITATIONS.keylessLiveStopDelays, false);
+    assert.equal(ZTM_DATA_LIMITATIONS.keylessLiveAlerts, true);
+  } finally {
+    if (prev === undefined) delete process.env.EXPO_PUBLIC_ZTM_PROXY_URL;
+    else process.env.EXPO_PUBLIC_ZTM_PROXY_URL = prev;
+  }
+});
+
+test('fetchStopDepartures and fetchLiveVehicles plug in real proxy data when HTTPS proxy is configured', async () => {
+  const originalFetch = globalThis.fetch;
+  const prev = process.env.EXPO_PUBLIC_ZTM_PROXY_URL;
+  process.env.EXPO_PUBLIC_ZTM_PROXY_URL = 'https://proxy.warsaw.example.com';
+
+  const stop = {
+    id: 'm1-centrum',
+    name: 'Centrum',
+    vehicleTypes: ['metro'],
+    lines: ['M1'],
+    coordinate: CENTRUM,
+    distanceKm: 0.05,
+    source: 'metro_static',
+  };
+  const nowMs = Date.parse('2026-12-21T10:00:00Z');
+  const seenUrls = [];
+
+  try {
+    globalThis.fetch = async (input) => {
+      const url = String(input);
+      seenUrls.push(url);
+      if (url.includes('/v1/departures')) {
+        return new Response(
+          JSON.stringify({
+            isLive: true,
+            departures: [
+              {
+                id: 'dep-1',
+                line: 'M1',
+                vehicleType: 'metro',
+                headsign: 'Młociny',
+                scheduledTime: '2026-12-21T10:03:00Z',
+                delayMinutes: 3,
+                isLive: true,
+              },
+              {
+                id: 'dep-2',
+                line: 'M1',
+                vehicleType: 'metro',
+                headsign: 'Kabaty',
+                scheduledTime: '2026-12-21T10:05:00Z',
+                delayMinutes: 0,
+                isLive: true,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          vehicles: [
+            { id: 'v1', line: '175', vehicleType: 'bus', lat: 52.23, lon: 21.01, heading: 90 },
+            { id: 'bad', line: '9', vehicleType: 'tram', lat: 999, lon: 21.01 },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+
+    const depRes = await fetchStopDepartures(stop, { nowMs, maxCount: 4 });
+    assert.equal(depRes.isLive, true);
+    assert.equal(depRes.proxyConfigured, true);
+    assert.equal(depRes.dataSource, 'ztm_proxy_live');
+    assert.equal(depRes.departures[0].status, 'delayed');
+    assert.equal(depRes.departures[0].delayMinutes, 3);
+    assert.equal(depRes.departures[0].etaMinutes, 6);
+    assert.equal(depRes.departures[1].status, 'on_time');
+    assert.equal(depRes.departures[1].delayMinutes, 0);
+    assert.ok(seenUrls[0].startsWith('https://proxy.warsaw.example.com/v1/departures?'));
+
+    const vehRes = await fetchLiveVehicles({ line: '175', vehicleType: 'bus' });
+    assert.equal(vehRes.isLive, true);
+    assert.equal(vehRes.vehicles.length, 1);
+    assert.equal(vehRes.vehicles[0].line, '175');
+    assert.ok(vehRes.attribution?.includes('Miasto Stołeczne Warszawa'));
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prev === undefined) delete process.env.EXPO_PUBLIC_ZTM_PROXY_URL;
+    else process.env.EXPO_PUBLIC_ZTM_PROXY_URL = prev;
+  }
+});
+
+test('fetchStopDepartures falls back honestly to scheduled estimates on proxy error', async () => {
+  const originalFetch = globalThis.fetch;
+  const prev = process.env.EXPO_PUBLIC_ZTM_PROXY_URL;
+  process.env.EXPO_PUBLIC_ZTM_PROXY_URL = 'https://proxy.warsaw.example.com';
+
+  const stop = {
+    id: 'm2-rondo-onz',
+    name: 'Rondo ONZ',
+    vehicleTypes: ['metro'],
+    lines: ['M2'],
+    coordinate: { latitude: 52.233, longitude: 20.9985 },
+    distanceKm: 0.1,
+    source: 'metro_static',
+  };
+
+  try {
+    globalThis.fetch = async () => new Response('Bad Gateway', { status: 502 });
+    const res = await fetchStopDepartures(stop, { maxCount: 2 });
+    assert.equal(res.isLive, false);
+    assert.equal(res.proxyConfigured, true);
+    assert.equal(res.dataSource, 'warsaw_schedule_estimate');
+    assert.equal(res.departures[0].delayMinutes, null);
+    assert.equal(res.departures[0].status, 'scheduled');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prev === undefined) delete process.env.EXPO_PUBLIC_ZTM_PROXY_URL;
+    else process.env.EXPO_PUBLIC_ZTM_PROXY_URL = prev;
+  }
+});
