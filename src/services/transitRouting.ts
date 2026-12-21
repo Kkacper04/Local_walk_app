@@ -43,6 +43,7 @@ import {
 } from './ztmTransit';
 import {
   enrichVehiclesWithLocalGtfs,
+  hasLocalGtfsDb,
   planLocalGtfsRoutes,
   withLocalGtfsDb,
 } from './gtfsLocalRouter';
@@ -2177,19 +2178,28 @@ export async function planRoutes(
   }
 
   // 2. On-device SQLite GTFS RAPTOR router (0..5 transfers) + live vehicles.pb GPS delay overlay
-  const straightKmPreCheck = getDistanceKm(origin, destination);
-  if (straightKmPreCheck >= 0.9) {
+  const straightKm = getDistanceKm(origin, destination);
+  const fetchTransitData = straightKm >= 0.9;
+  let prefetchedAlerts: Awaited<ReturnType<typeof fetchWtpServiceAlerts>> | null = null;
+  let alertsAlreadyFetched = false;
+
+  if (fetchTransitData && hasLocalGtfsDb()) {
     const [localAlertsRes, localVehiclesRes] = await Promise.all([
       options?.includeAlerts === false
         ? Promise.resolve(null)
         : fetchWtpServiceAlerts({ signal: options?.signal }).catch(() => null),
       fetchLiveVehicles({
         near: origin,
-        radiusKm: 6,
-        maxCount: 120,
+        radiusKm: Math.max(6, Math.min(20, straightKm + 2)),
+        maxCount: 180,
         signal: options?.signal,
       }).catch(() => null),
     ]);
+    if (options?.signal?.aborted) {
+      throw createAbortError();
+    }
+    prefetchedAlerts = localAlertsRes;
+    alertsAlreadyFetched = options?.includeAlerts !== false;
 
     const localSqliteRoutes = await withLocalGtfsDb(async (db) => {
       const enriched =
@@ -2223,8 +2233,6 @@ export async function planRoutes(
     }
   }
 
-  const straightKm = getDistanceKm(origin, destination);
-  const fetchTransitData = straightKm >= 0.9;
   const needsOverpassStops =
     fetchTransitData && (allowType('tram') || allowType('bus'));
   const stopRadiusMeters = preferredSet?.has('tram') ? 1500 : 900;
@@ -2232,7 +2240,9 @@ export async function planRoutes(
   const [alertsSnapshot, originStops, destStops, walkBaseline] = await Promise.all([
     !fetchTransitData || options?.includeAlerts === false
       ? Promise.resolve(null)
-      : fetchWtpServiceAlerts({ signal: options?.signal }).catch(() => null),
+      : alertsAlreadyFetched
+        ? Promise.resolve(prefetchedAlerts)
+        : fetchWtpServiceAlerts({ signal: options?.signal }).catch(() => null),
     !needsOverpassStops || options?.includeNearbyStops === false
       ? Promise.resolve([] as TransitStop[])
       : findNearbyTransitStops(origin, {

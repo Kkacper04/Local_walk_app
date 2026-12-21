@@ -1053,6 +1053,9 @@ export async function fetchStopDepartures(
       maxCount: 60,
       signal: options?.signal,
     }).catch(() => null);
+    if (options?.signal?.aborted) {
+      throw createAbortError();
+    }
 
     const localResult = await withLocalGtfsDb(async (db) => {
       const enriched =

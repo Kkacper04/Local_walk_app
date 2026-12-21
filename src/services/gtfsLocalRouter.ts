@@ -197,6 +197,19 @@ export function setLocalGtfsDbAdapterForTesting(adapter: GtfsDbAdapter | null): 
 }
 
 /**
+ * Lightweight check indicating whether an on-device GTFS SQLite database
+ * exists (without keeping a database handle open during network I/O).
+ */
+export function hasLocalGtfsDb(): boolean {
+  if (testAdapterOverride) return true;
+  try {
+    return createExpoSwapFileOps().exists(GTFS_DB_NAME);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Safely runs a callback against the on-device `gtfs_warsaw.db` (or injected test adapter).
  * Returns `null` when the offline DB does not exist, is empty, or fails to open.
  * Never leaks open DB handles.
