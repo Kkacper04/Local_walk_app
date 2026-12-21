@@ -336,7 +336,7 @@ export function computeStopDepartures(
       delayMinutes,
       status: isLive ? classifyDelayStatus(delayMinutes) : 'scheduled',
       isLive,
-      dataSource: isLive ? 'ztm_proxy_live' : 'warsaw_schedule_estimate',
+      dataSource: isLive ? 'ztm_proxy_live' : 'unavailable',
     });
   }
 

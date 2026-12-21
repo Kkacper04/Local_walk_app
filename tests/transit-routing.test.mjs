@@ -228,11 +228,16 @@ test('planRoutes in transit mode builds Metro + walk legs, attaches live WTP ale
     assert.ok(metroOption);
     assert.ok(walkOption);
 
-    // Without proxy: honest scheduled status, zero fabricated live delays
+    // Without proxy and without approaching GPS vehicle: honest unavailable status, ZERO fake countdowns!
     assert.equal(metroOption.isLive, false);
-    assert.equal(metroOption.status, 'scheduled');
+    assert.equal(metroOption.hasLiveSchedule, false);
+    assert.equal(metroOption.status, 'unavailable');
     assert.equal(metroOption.delayMinutes, null);
-    assert.ok(metroOption.nextDepartureInMinutes !== null);
+    assert.equal(metroOption.nextDepartureInMinutes, null);
+    const metroLeg = metroOption.legs.find((l) => l.mode === 'metro');
+    assert.equal(metroLeg?.etaMinutes, undefined);
+    assert.equal(metroLeg?.departureTime, undefined);
+    assert.equal(metroLeg?.arrivalTime, undefined);
 
     // WTP M1 alert attached, unrelated bus 517 alert NOT attached
     assert.equal(metroOption.alerts.length, 1);
@@ -654,6 +659,117 @@ test('findMultiTransferItineraries supports 1..5 transfers and respects maxTrans
     maxTransferWalkKm: 0.05,
   });
   assert.equal(oneTransfer[0].transfers, 1);
+});
+
+test('planRoutes calls proxy /v1/plan when EXPO_PUBLIC_ZTM_PROXY_URL is configured and attaches WTP alerts', async () => {
+  const originalFetch = globalThis.fetch;
+  const prevProxy = process.env.EXPO_PUBLIC_ZTM_PROXY_URL;
+  process.env.EXPO_PUBLIC_ZTM_PROXY_URL = 'https://proxy.warsaw.example.com';
+  clearZtmTransitCaches();
+  let calledPlanUrl = '';
+
+  try {
+    globalThis.fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('/v1/plan')) {
+        calledPlanUrl = url;
+        return new Response(
+          JSON.stringify({
+            gtfsLoaded: true,
+            isLive: true,
+            routes: [
+              {
+                id: 'gtfs-17-4',
+                mode: 'transit',
+                label: 'fastest',
+                hasTransitLeg: true,
+                hasLiveSchedule: true,
+                badges: ['17', '4'],
+                totalDurationMinutes: 31,
+                totalDistanceKm: 11.4,
+                departureTime: '2026-12-21T10:00:00Z',
+                arrivalTime: '2026-12-21T10:31:00Z',
+                nextDepartureInMinutes: 4,
+                transfers: 1,
+                walkingMinutes: 5,
+                delayMinutes: 2,
+                status: 'delayed',
+                isLive: true,
+                dataSource: 'ztm_proxy_live',
+                legs: [
+                  {
+                    id: 'leg-17',
+                    mode: 'tram',
+                    line: '17',
+                    vehicleType: 'tram',
+                    color: '#E07A2F',
+                    fromName: 'Młociny',
+                    toName: 'Centrum',
+                    fromCoord: { latitude: 52.2907, longitude: 20.9293 },
+                    toCoord: { latitude: 52.2304, longitude: 21.0106 },
+                    distanceKm: 7.5,
+                    durationMinutes: 20,
+                    etaMinutes: 4,
+                    delayMinutes: 2,
+                    status: 'delayed',
+                    isLive: true,
+                    dataSource: 'ztm_proxy_live',
+                    coordinates: [
+                      { latitude: 52.2907, longitude: 20.9293 },
+                      { latitude: 52.2304, longitude: 21.0106 },
+                    ],
+                    alerts: [],
+                  },
+                ],
+                steps: [],
+                alerts: [],
+                warnings: [],
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('wtp.waw.pl')) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 909,
+              link: 'https://www.wtp.waw.pl/utrudnienia/909/',
+              title: { rendered: 'Utrudnienia tramwajów linii 17' },
+              content: { rendered: '<p>Opóźnienia.</p>' },
+              line_number: [],
+              meta: { _ztm_is_archived: '' },
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    const routes = await planRoutes(
+      { latitude: 52.2907, longitude: 20.9293 },
+      { latitude: 52.2122, longitude: 21.0285 },
+      'transit',
+      { preferredVehicleTypes: ['tram'], maxOptions: 6 }
+    );
+    assert.ok(calledPlanUrl.startsWith('https://proxy.warsaw.example.com/v1/plan?'));
+    assert.ok(calledPlanUrl.includes('types=tram'));
+    assert.ok(calledPlanUrl.includes('maxTransfers=5'));
+    assert.equal(routes.length, 1);
+    assert.equal(routes[0].id, 'gtfs-17-4');
+    assert.equal(routes[0].isLive, true);
+    assert.equal(routes[0].hasLiveSchedule, true);
+    assert.equal(routes[0].delayMinutes, 2);
+    assert.equal(routes[0].alerts.length, 1);
+    assert.equal(routes[0].alerts[0].id, 909);
+  } finally {
+    globalThis.fetch = originalFetch;
+    clearZtmTransitCaches();
+    if (prevProxy === undefined) delete process.env.EXPO_PUBLIC_ZTM_PROXY_URL;
+    else process.env.EXPO_PUBLIC_ZTM_PROXY_URL = prevProxy;
+  }
 });
 
 test('planRoutes respects caller AbortSignal', async () => {

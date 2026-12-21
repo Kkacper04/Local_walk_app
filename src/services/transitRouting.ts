@@ -31,6 +31,7 @@ import {
   fetchWtpServiceAlerts,
   findNearbyTransitStops,
   findRailItineraries,
+  getConfiguredZtmProxyUrl,
   WARSAW_RAIL_CORRIDORS,
   type DepartureStatus,
   type RailItineraryCandidate,
@@ -97,6 +98,7 @@ export interface PlannedRoute {
   mode: TravelMode;
   label: 'fastest' | 'fewest_transfers' | 'walk_only' | 'direct' | 'alternative';
   hasTransitLeg: boolean;
+  hasLiveSchedule: boolean;
   badges: string[];
   totalDurationMinutes: number;
   totalDistanceKm: number;
@@ -537,6 +539,7 @@ function dedupeAlerts(legs: TransitLeg[]): TransitAlert[] {
 
 function summarizeRouteLiveStatus(legs: TransitLeg[]): {
   isLive: boolean;
+  hasLiveSchedule: boolean;
   delayMinutes: number | null;
   status: DepartureStatus;
   dataSource: TransitDataSource;
@@ -544,20 +547,36 @@ function summarizeRouteLiveStatus(legs: TransitLeg[]): {
   const transitLegs = legs.filter(
     (l) => l.mode !== 'walk' && l.mode !== 'bicycle' && l.mode !== 'driving'
   );
-  const liveLeg = transitLegs.find((l) => l.isLive);
-  if (liveLeg) {
+  const proxyLiveLeg = transitLegs.find(
+    (l) => l.isLive && l.dataSource === 'ztm_proxy_live'
+  );
+  if (proxyLiveLeg) {
     return {
       isLive: true,
-      delayMinutes: liveLeg.delayMinutes,
-      status: liveLeg.status,
+      hasLiveSchedule: true,
+      delayMinutes: proxyLiveLeg.delayMinutes,
+      status: proxyLiveLeg.status,
       dataSource: 'ztm_proxy_live',
+    };
+  }
+  const gpsLiveLeg = transitLegs.find(
+    (l) => l.isLive && l.dataSource === 'gtfs_rt_mkuran_live'
+  );
+  if (gpsLiveLeg) {
+    return {
+      isLive: true,
+      hasLiveSchedule: true,
+      delayMinutes: null,
+      status: 'live_gps',
+      dataSource: 'gtfs_rt_mkuran_live',
     };
   }
   return {
     isLive: false,
+    hasLiveSchedule: false,
     delayMinutes: null,
-    status: 'scheduled',
-    dataSource: 'warsaw_schedule_estimate',
+    status: 'unavailable',
+    dataSource: 'unavailable',
   };
 }
 
@@ -738,9 +757,9 @@ async function buildSingleModeRoute(
     departureTime: departureIso,
     arrivalTime: arrivalIso,
     delayMinutes: null,
-    status: 'scheduled',
+    status: 'unavailable',
     isLive: false,
-    dataSource: 'warsaw_schedule_estimate',
+    dataSource: 'unavailable',
     coordinates: route.coordinates,
     alerts: [],
   };
@@ -750,6 +769,7 @@ async function buildSingleModeRoute(
     mode,
     label: mode === 'walking' ? 'walk_only' : 'direct',
     hasTransitLeg: false,
+    hasLiveSchedule: false,
     badges: [],
     totalDurationMinutes: durationMinutes,
     totalDistanceKm: route.distanceKm,
@@ -759,9 +779,9 @@ async function buildSingleModeRoute(
     transfers: 0,
     walkingMinutes: mode === 'walking' ? durationMinutes : 0,
     delayMinutes: null,
-    status: 'scheduled',
+    status: 'unavailable',
     isLive: false,
-    dataSource: 'warsaw_schedule_estimate',
+    dataSource: 'unavailable',
     legs: [leg],
     steps: routeStepsToTransitSteps(`${mode}-step`, legMode, route),
     alerts: [],
@@ -816,9 +836,9 @@ async function buildMetroPlannedRoute(
       departureTime: depIso,
       arrivalTime: new Date(cursorMs).toISOString(),
       delayMinutes: null,
-      status: 'scheduled',
+      status: 'unavailable',
       isLive: false,
-      dataSource: 'warsaw_schedule_estimate',
+      dataSource: 'unavailable',
       coordinates: accessRes.route.coordinates,
       alerts: [],
     });
@@ -848,18 +868,17 @@ async function buildMetroPlannedRoute(
     depResult.departures[0];
   let nextDepartureInMinutes: number | null = null;
 
-  // 3. Metro legs (+ transfer wait if M1 <-> M2)
+  // 3. Metro legs (+ transfer wait if M1 <-> M2) — NO fake headway wait times!
   for (let i = 0; i < candidate.segments.length; i++) {
     const seg = candidate.segments[i];
     const meta = getMetroLine(seg.line);
     const headsign =
       seg.direction === 'forward' ? meta.forwardTerminus : meta.backwardTerminus;
     const isFirst = i === 0;
+    const hasLiveDep = isFirst && Boolean(matchedDep?.isLive);
 
-    let waitMin = isFirst
-      ? matchedDep?.etaMinutes ?? 3
-      : TRANSFER_MINUTES;
-    if (isFirst) {
+    const waitMin = hasLiveDep ? matchedDep!.etaMinutes : isFirst ? 0 : TRANSFER_MINUTES;
+    if (isFirst && hasLiveDep) {
       nextDepartureInMinutes = Math.max(
         0,
         Math.round((cursorMs + waitMin * 60000 - departureTimeMs) / 60000)
@@ -869,11 +888,13 @@ async function buildMetroPlannedRoute(
     const boardMs = cursorMs + waitMin * 60000;
     const alightMs = boardMs + seg.estimatedMinutes * 60000;
     const legAlerts = matchAlertsForLeg(activeAlerts, 'metro', seg.line);
-    const legIsLive = isFirst && Boolean(matchedDep?.isLive);
-    const legDelay = legIsLive ? matchedDep?.delayMinutes ?? null : null;
-    const legStatus: DepartureStatus = legIsLive
-      ? matchedDep?.status ?? 'scheduled'
-      : 'scheduled';
+    const legDelay = hasLiveDep ? matchedDep?.delayMinutes ?? null : null;
+    const legStatus: DepartureStatus = hasLiveDep
+      ? matchedDep?.status ?? 'live_gps'
+      : 'unavailable';
+    const legSource: TransitDataSource = hasLiveDep
+      ? matchedDep?.dataSource ?? 'gtfs_rt_mkuran_live'
+      : 'unavailable';
 
     legs.push({
       id: `${candidate.id}-metro-${i}`,
@@ -894,13 +915,17 @@ async function buildMetroPlannedRoute(
       })),
       distanceKm: seg.distanceKm,
       durationMinutes: seg.estimatedMinutes,
-      departureTime: new Date(boardMs).toISOString(),
-      arrivalTime: new Date(alightMs).toISOString(),
-      etaMinutes: waitMin,
+      ...(hasLiveDep
+        ? {
+            departureTime: new Date(boardMs).toISOString(),
+            arrivalTime: new Date(alightMs).toISOString(),
+            etaMinutes: waitMin,
+          }
+        : {}),
       delayMinutes: legDelay,
       status: legStatus,
-      isLive: legIsLive,
-      dataSource: legIsLive ? 'ztm_proxy_live' : 'warsaw_schedule_estimate',
+      isLive: hasLiveDep,
+      dataSource: legSource,
       coordinates: seg.coordinates,
       alerts: legAlerts,
     });
@@ -957,9 +982,9 @@ async function buildMetroPlannedRoute(
       departureTime: depIso,
       arrivalTime: new Date(cursorMs).toISOString(),
       delayMinutes: null,
-      status: 'scheduled',
+      status: 'unavailable',
       isLive: false,
-      dataSource: 'warsaw_schedule_estimate',
+      dataSource: 'unavailable',
       coordinates: egressRes.route.coordinates,
       alerts: [],
     });
@@ -978,6 +1003,7 @@ async function buildMetroPlannedRoute(
     mode: 'transit',
     label: 'alternative',
     hasTransitLeg: true,
+    hasLiveSchedule: liveSummary.hasLiveSchedule,
     badges: candidate.segments.map((s) => s.line),
     totalDurationMinutes,
     totalDistanceKm,
@@ -1121,15 +1147,14 @@ async function buildSurfaceTransitRoute(
   });
   const matchedDep =
     reachableDeps.find((d) => d.line === lineLabel) ?? reachableDeps[0];
-  const waitMin = matchedDep
+  const hasLiveDep = Boolean(matchedDep?.isLive);
+  const waitMin = hasLiveDep
     ? Math.max(0, Math.round(
-        Number.isFinite(Date.parse(matchedDep.expectedTime || matchedDep.scheduledTime))
-          ? (Date.parse(matchedDep.expectedTime || matchedDep.scheduledTime) - arriveAtStopMs) / 60000
-          : matchedDep.etaMinutes
+        Number.isFinite(Date.parse(matchedDep!.expectedTime || matchedDep!.scheduledTime))
+          ? (Date.parse(matchedDep!.expectedTime || matchedDep!.scheduledTime) - arriveAtStopMs) / 60000
+          : matchedDep!.etaMinutes
       ))
-    : isTram
-      ? 5
-      : 7;
+    : 0;
 
   let cursorMs = departureTimeMs;
   const legs: TransitLeg[] = [];
@@ -1159,9 +1184,9 @@ async function buildSurfaceTransitRoute(
       departureTime: new Date(cursorMs).toISOString(),
       arrivalTime: new Date(cursorMs + accessMin * 60000).toISOString(),
       delayMinutes: null,
-      status: 'scheduled',
+      status: 'unavailable',
       isLive: false,
-      dataSource: 'warsaw_schedule_estimate',
+      dataSource: 'unavailable',
       coordinates: accessRes.route.coordinates,
       alerts: [],
     });
@@ -1173,11 +1198,14 @@ async function buildSurfaceTransitRoute(
 
   const boardMs = cursorMs + waitMin * 60000;
   const alightMs = boardMs + rideMinutes * 60000;
-  const legIsLive = Boolean(matchedDep?.isLive);
+  const legIsLive = hasLiveDep;
   const legDelay = legIsLive ? matchedDep?.delayMinutes ?? null : null;
   const legStatus: DepartureStatus = legIsLive
-    ? matchedDep?.status ?? 'scheduled'
-    : 'scheduled';
+    ? matchedDep?.status ?? 'live_gps'
+    : 'unavailable';
+  const legSource: TransitDataSource = legIsLive
+    ? matchedDep?.dataSource ?? 'gtfs_rt_mkuran_live'
+    : 'unavailable';
   const legAlerts = matchAlertsForLeg(activeAlerts, vehicleType, lineLabel);
 
   legs.push({
@@ -1194,13 +1222,17 @@ async function buildSurfaceTransitRoute(
     stops: Math.max(1, Math.round(rideDistanceKm / 0.5)),
     distanceKm: rideDistanceKm,
     durationMinutes: rideMinutes,
-    departureTime: new Date(boardMs).toISOString(),
-    arrivalTime: new Date(alightMs).toISOString(),
-    etaMinutes: waitMin,
+    ...(legIsLive
+      ? {
+          departureTime: new Date(boardMs).toISOString(),
+          arrivalTime: new Date(alightMs).toISOString(),
+          etaMinutes: waitMin,
+        }
+      : {}),
     delayMinutes: legDelay,
     status: legStatus,
     isLive: legIsLive,
-    dataSource: legIsLive ? 'ztm_proxy_live' : 'warsaw_schedule_estimate',
+    dataSource: legSource,
     coordinates: surfaceGeom.coordinates,
     alerts: legAlerts,
   });
@@ -1235,9 +1267,9 @@ async function buildSurfaceTransitRoute(
       departureTime: new Date(cursorMs).toISOString(),
       arrivalTime: new Date(cursorMs + egressMin * 60000).toISOString(),
       delayMinutes: null,
-      status: 'scheduled',
+      status: 'unavailable',
       isLive: false,
-      dataSource: 'warsaw_schedule_estimate',
+      dataSource: 'unavailable',
       coordinates: egressRes.route.coordinates,
       alerts: [],
     });
@@ -1254,13 +1286,14 @@ async function buildSurfaceTransitRoute(
     mode: 'transit',
     label: 'alternative',
     hasTransitLeg: true,
+    hasLiveSchedule: liveSummary.hasLiveSchedule,
     badges: [lineLabel],
     totalDurationMinutes,
     totalDistanceKm:
       accessRes.route.distanceKm + rideDistanceKm + egressRes.route.distanceKm,
     departureTime: new Date(departureTimeMs).toISOString(),
     arrivalTime: new Date(cursorMs).toISOString(),
-    nextDepartureInMinutes: accessMin + waitMin,
+    nextDepartureInMinutes: hasLiveDep ? accessMin + waitMin : null,
     transfers: 0,
     walkingMinutes: accessMin + egressMin,
     delayMinutes: liveSummary.delayMinutes,
@@ -1311,7 +1344,8 @@ async function buildRailPlannedRoute(
   const reachableDep =
     depResult.departures.find((d) => d.line === candidate.line && d.etaMinutes >= 0) ??
     depResult.departures[0];
-  const waitMin = reachableDep ? Math.max(0, reachableDep.etaMinutes) : 6;
+  const hasLiveDep = Boolean(reachableDep?.isLive);
+  const waitMin = hasLiveDep ? Math.max(0, reachableDep!.etaMinutes) : 0;
 
   let cursorMs = departureTimeMs;
   const legs: TransitLeg[] = [];
@@ -1334,9 +1368,9 @@ async function buildRailPlannedRoute(
       departureTime: new Date(cursorMs).toISOString(),
       arrivalTime: new Date(cursorMs + accessMin * 60000).toISOString(),
       delayMinutes: null,
-      status: 'scheduled',
+      status: 'unavailable',
       isLive: false,
-      dataSource: 'warsaw_schedule_estimate',
+      dataSource: 'unavailable',
       coordinates: accessRes.route.coordinates,
       alerts: [],
     });
@@ -1346,7 +1380,7 @@ async function buildRailPlannedRoute(
 
   const boardMs = cursorMs + waitMin * 60000;
   const alightMs = boardMs + candidate.estimatedMinutes * 60000;
-  const legIsLive = Boolean(reachableDep?.isLive);
+  const legIsLive = hasLiveDep;
   const legAlerts = matchAlertsForLeg(activeAlerts, candidate.vehicleType, candidate.line);
 
   legs.push({
@@ -1368,13 +1402,19 @@ async function buildRailPlannedRoute(
     })),
     distanceKm: candidate.distanceKm,
     durationMinutes: candidate.estimatedMinutes,
-    departureTime: new Date(boardMs).toISOString(),
-    arrivalTime: new Date(alightMs).toISOString(),
-    etaMinutes: waitMin,
+    ...(legIsLive
+      ? {
+          departureTime: new Date(boardMs).toISOString(),
+          arrivalTime: new Date(alightMs).toISOString(),
+          etaMinutes: waitMin,
+        }
+      : {}),
     delayMinutes: legIsLive ? reachableDep?.delayMinutes ?? null : null,
-    status: legIsLive ? reachableDep?.status ?? 'scheduled' : 'scheduled',
+    status: legIsLive ? reachableDep?.status ?? 'live_gps' : 'unavailable',
     isLive: legIsLive,
-    dataSource: legIsLive ? 'ztm_proxy_live' : 'warsaw_schedule_estimate',
+    dataSource: legIsLive
+      ? reachableDep?.dataSource ?? 'gtfs_rt_mkuran_live'
+      : 'unavailable',
     coordinates: candidate.coordinates,
     alerts: legAlerts,
   });
@@ -1409,9 +1449,9 @@ async function buildRailPlannedRoute(
       departureTime: new Date(cursorMs).toISOString(),
       arrivalTime: new Date(cursorMs + egressMin * 60000).toISOString(),
       delayMinutes: null,
-      status: 'scheduled',
+      status: 'unavailable',
       isLive: false,
-      dataSource: 'warsaw_schedule_estimate',
+      dataSource: 'unavailable',
       coordinates: egressRes.route.coordinates,
       alerts: [],
     });
@@ -1426,13 +1466,14 @@ async function buildRailPlannedRoute(
     mode: 'transit',
     label: 'alternative',
     hasTransitLeg: true,
+    hasLiveSchedule: liveSummary.hasLiveSchedule,
     badges: [candidate.line],
     totalDurationMinutes,
     totalDistanceKm:
       accessRes.route.distanceKm + candidate.distanceKm + egressRes.route.distanceKm,
     departureTime: new Date(departureTimeMs).toISOString(),
     arrivalTime: new Date(cursorMs).toISOString(),
-    nextDepartureInMinutes: accessMin + waitMin,
+    nextDepartureInMinutes: hasLiveDep ? accessMin + waitMin : null,
     transfers: 0,
     walkingMinutes: accessMin + egressMin,
     delayMinutes: liveSummary.delayMinutes,
@@ -1826,9 +1867,9 @@ async function buildGraphPlannedRoute(
       departureTime: new Date(cursorMs).toISOString(),
       arrivalTime: new Date(cursorMs + accessMin * 60000).toISOString(),
       delayMinutes: null,
-      status: 'scheduled',
+      status: 'unavailable',
       isLive: false,
-      dataSource: 'warsaw_schedule_estimate',
+      dataSource: 'unavailable',
       coordinates: accessRes.route.coordinates,
       alerts: [],
     });
@@ -1840,20 +1881,18 @@ async function buildGraphPlannedRoute(
 
   let nextDepartureInMinutes: number | null = null;
 
-  // 2. Transit legs + walk transfers (supports 0..5 transfers)
+  // 2. Transit legs + walk transfers (supports 0..5 transfers) — NO fake headway wait times!
   for (let i = 0; i < itinerary.legs.length; i++) {
     const ride = itinerary.legs[i];
     const isFirst = i === 0;
-    const waitMin = isFirst
-      ? Math.max(0, reachableDep?.etaMinutes ?? 4)
-      : TRANSFER_MINUTES;
-    if (isFirst) {
+    const hasLiveDep = isFirst && Boolean(reachableDep?.isLive);
+    const waitMin = hasLiveDep ? Math.max(0, reachableDep!.etaMinutes) : 0;
+    if (isFirst && hasLiveDep) {
       nextDepartureInMinutes = accessMin + waitMin;
     }
 
     const boardMs = cursorMs + waitMin * 60000;
     const alightMs = boardMs + ride.durationMinutes * 60000;
-    const legIsLive = isFirst && Boolean(reachableDep?.isLive);
     const legAlerts = matchAlertsForLeg(activeAlerts, ride.vehicleType, ride.line);
 
     legs.push({
@@ -1875,13 +1914,19 @@ async function buildGraphPlannedRoute(
       })),
       distanceKm: ride.distanceKm,
       durationMinutes: ride.durationMinutes,
-      departureTime: new Date(boardMs).toISOString(),
-      arrivalTime: new Date(alightMs).toISOString(),
-      etaMinutes: waitMin,
-      delayMinutes: legIsLive ? reachableDep?.delayMinutes ?? null : null,
-      status: legIsLive ? reachableDep?.status ?? 'scheduled' : 'scheduled',
-      isLive: legIsLive,
-      dataSource: legIsLive ? 'ztm_proxy_live' : 'warsaw_schedule_estimate',
+      ...(hasLiveDep
+        ? {
+            departureTime: new Date(boardMs).toISOString(),
+            arrivalTime: new Date(alightMs).toISOString(),
+            etaMinutes: waitMin,
+          }
+        : {}),
+      delayMinutes: hasLiveDep ? reachableDep?.delayMinutes ?? null : null,
+      status: hasLiveDep ? reachableDep?.status ?? 'live_gps' : 'unavailable',
+      isLive: hasLiveDep,
+      dataSource: hasLiveDep
+        ? reachableDep?.dataSource ?? 'gtfs_rt_mkuran_live'
+        : 'unavailable',
       coordinates: ride.coordinates,
       alerts: legAlerts,
     });
@@ -1931,9 +1976,9 @@ async function buildGraphPlannedRoute(
           departureTime: new Date(cursorMs).toISOString(),
           arrivalTime: new Date(cursorMs + tMin * 60000).toISOString(),
           delayMinutes: null,
-          status: 'scheduled',
+          status: 'unavailable',
           isLive: false,
-          dataSource: 'warsaw_schedule_estimate',
+          dataSource: 'unavailable',
           coordinates: [ride.toStop.coordinate, nextRide.fromStop.coordinate],
           alerts: [],
         });
@@ -1969,9 +2014,9 @@ async function buildGraphPlannedRoute(
       departureTime: new Date(cursorMs).toISOString(),
       arrivalTime: new Date(cursorMs + egressMin * 60000).toISOString(),
       delayMinutes: null,
-      status: 'scheduled',
+      status: 'unavailable',
       isLive: false,
-      dataSource: 'warsaw_schedule_estimate',
+      dataSource: 'unavailable',
       coordinates: egressRes.route.coordinates,
       alerts: [],
     });
@@ -1988,6 +2033,7 @@ async function buildGraphPlannedRoute(
     mode: 'transit',
     label: 'alternative',
     hasTransitLeg: true,
+    hasLiveSchedule: liveSummary.hasLiveSchedule,
     badges: itinerary.legs.map((l) => l.line),
     totalDurationMinutes,
     totalDistanceKm,
@@ -2046,6 +2092,83 @@ export async function planRoutes(
       ? new Set<TransitVehicleType>(options.preferredVehicleTypes)
       : null;
   const allowType = (vt: TransitVehicleType) => !preferredSet || preferredSet.has(vt);
+
+  // 1. Live GTFS RAPTOR router via optional HTTPS proxy (/v1/plan) — real stop_times & live GPS delays
+  const proxyUrl = getConfiguredZtmProxyUrl();
+  if (proxyUrl) {
+    const params = new URLSearchParams({
+      fromLat: origin.latitude.toFixed(5),
+      fromLon: origin.longitude.toFixed(5),
+      toLat: destination.latitude.toFixed(5),
+      toLon: destination.longitude.toFixed(5),
+      mode: 'transit',
+      departureMs: String(departureTimeMs),
+      maxOptions: String(maxOptions),
+      maxTransfers: String(MAX_SUPPORTED_TRANSFERS),
+    });
+    if (preferredSet) {
+      params.set('types', Array.from(preferredSet).join(','));
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 7000);
+    const onExternalAbort = () => controller.abort();
+    options?.signal?.addEventListener('abort', onExternalAbort, { once: true });
+
+    try {
+      const [planRes, alertsRes] = await Promise.all([
+        fetch(`${proxyUrl}/v1/plan?${params.toString()}`, {
+          signal: controller.signal,
+          redirect: 'error',
+          headers: { Accept: 'application/json', 'User-Agent': 'LocalWalkApp/1.0' },
+        }),
+        options?.includeAlerts === false
+          ? Promise.resolve(null)
+          : fetchWtpServiceAlerts({ signal: options?.signal }).catch(() => null),
+      ]);
+
+      if (planRes.ok) {
+        const json = (await planRes.json()) as { routes?: unknown };
+        const rawRoutes = Array.isArray(json?.routes) ? json.routes : [];
+        const liveAlerts = alertsRes?.active ?? [];
+        const validRoutes: PlannedRoute[] = [];
+
+        for (const item of rawRoutes) {
+          if (!item || typeof item !== 'object') continue;
+          const r = item as PlannedRoute;
+          if (!r.id || !Array.isArray(r.legs) || r.legs.length === 0) continue;
+          if (!Number.isFinite(r.totalDurationMinutes)) continue;
+
+          const enrichedLegs = r.legs.map((leg) => ({
+            ...leg,
+            alerts:
+              leg.vehicleType
+                ? matchAlertsForLeg(liveAlerts, leg.vehicleType, leg.line)
+                : [],
+          }));
+          validRoutes.push({
+            ...r,
+            hasTransitLeg: enrichedLegs.some(
+              (l) => l.mode !== 'walk' && l.mode !== 'bicycle' && l.mode !== 'driving'
+            ),
+            hasLiveSchedule: true,
+            legs: enrichedLegs,
+            alerts: dedupeAlerts(enrichedLegs),
+          });
+        }
+
+        if (validRoutes.length > 0) {
+          return validRoutes.slice(0, maxOptions);
+        }
+      }
+    } catch {
+      if (options?.signal?.aborted) throw createAbortError();
+      // Fall through to local topology + keyless live GPS enrichment
+    } finally {
+      clearTimeout(timeoutId);
+      options?.signal?.removeEventListener('abort', onExternalAbort);
+    }
+  }
 
   const straightKm = getDistanceKm(origin, destination);
   const fetchTransitData = straightKm >= 0.9;
@@ -2198,6 +2321,7 @@ export async function planRoutes(
     mode: 'transit',
     label: 'walk_only',
     hasTransitLeg: false,
+    hasLiveSchedule: false,
   };
   if (includeWalkAlt) {
     planned.push(walkAlt);

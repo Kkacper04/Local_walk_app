@@ -44,7 +44,8 @@ Aplikacja automatycznie wykryje proxy i zacznie wyświetlać realne opóźnienia
 
 - `GET /health` — stan serwera, liczba żywych pojazdów, stan załadowanego GTFS.
 - `GET /v1/vehicles?line=175&vehicleType=bus&lat=52.23&lon=21.01&radiusKm=5&limit=120` — pozycje GPS na żywo (z opóźnieniem, gdy GTFS jest załadowany).
-- `GET /v1/departures?stopId=...&lines=175,517&limit=6` — odjazdy z przystanku (rozkładowe + żywe korekty GPS).
+- `GET /v1/departures?stopId=...&lines=175,517&limit=6` — rzeczywiste odjazdy z GTFS `stop_times` + żywe korekty opóźnień GPS.
+- `GET /v1/plan?fromLat=...&fromLon=...&toLat=...&toLon=...&mode=transit&types=metro,tram&departureMs=...&maxOptions=6&maxTransfers=5` — routing RAPTOR (0–5 przesiadek) na pełnym rozkładzie GTFS z żywymi opóźnieniami.
 
 ## Atrybucja danych
 

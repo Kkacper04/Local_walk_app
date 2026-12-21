@@ -30,12 +30,18 @@ import {
 } from './gtfsRtDecoder';
 
 export type TransitVehicleType = 'metro' | 'tram' | 'bus' | 'skm' | 'wkd';
-export type DepartureStatus = 'on_time' | 'delayed' | 'early' | 'scheduled';
+export type DepartureStatus =
+  | 'on_time'
+  | 'delayed'
+  | 'early'
+  | 'live_gps'
+  | 'scheduled'
+  | 'unavailable';
 export type TransitDataSource =
   | 'ztm_proxy_live'
   | 'gtfs_rt_mkuran_live'
   | 'wtp_rest_live'
-  | 'warsaw_schedule_estimate';
+  | 'unavailable';
 
 export interface TransitAlert {
   id: number;
@@ -846,74 +852,19 @@ function inferVehicleTypeForLine(stop: TransitStop, line: string): TransitVehicl
   return stop.vehicleTypes[0] ?? 'bus';
 }
 
-/**
- * Generates honest scheduled cadence estimates based on typical Warsaw ZTM/WTP
- * headways. Always sets `isLive: false`, `status: 'scheduled'`, and `delayMinutes: null`.
- * Never fabricates live delays or claims real-time GPS accuracy.
- */
-export function estimateScheduledDepartures(
-  stop: TransitStop,
-  nowMs: number = Date.now(),
-  maxCount: number = 6
-): StopDeparture[] {
-  const safeMax = Math.round(clamp(maxCount, 1, 20));
-  const hour = getWarsawLocalHour(nowMs);
-  const lines =
-    stop.lines.length > 0
-      ? stop.lines
-      : [
-          stop.vehicleTypes[0] === 'metro'
-            ? 'M1'
-            : stop.vehicleTypes[0] === 'tram'
-              ? 'TRAM'
-              : stop.vehicleTypes[0] === 'skm'
-                ? 'SKM'
-                : stop.vehicleTypes[0] === 'wkd'
-                  ? 'WKD'
-                  : 'BUS',
-        ];
-
-  const departures: StopDeparture[] = [];
-
-  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
-    const line = lines[lineIdx];
-    const vehicleType = inferVehicleTypeForLine(stop, line);
-    const headway = getHeadwayMinutes(vehicleType, hour);
-    const headsigns = defaultHeadsignsForLine(vehicleType, line);
-    const slots = Math.max(1, Math.ceil(safeMax / lines.length));
-    const phaseMinutes = (lineIdx * 2) % headway;
-
-    const nowMinute = Math.floor(nowMs / 60000);
-    const nextSlotOffset = headway - ((nowMinute - phaseMinutes + headway) % headway);
-    const firstEta = nextSlotOffset === 0 ? headway : nextSlotOffset;
-
-    for (let s = 0; s < slots; s++) {
-      const etaMinutes = firstEta + s * headway;
-      const scheduledMs = nowMs + etaMinutes * 60000;
-      const scheduledIso = new Date(scheduledMs).toISOString();
-      const headsign =
-        headsigns.length > 0 ? headsigns[s % headsigns.length] : stop.name;
-
-      departures.push({
-        id: `est-${stop.id}-${line}-${s}-${scheduledMs}`,
-        stopId: stop.id,
-        stopName: stop.name,
-        line,
-        vehicleType,
-        headsign,
-        scheduledTime: scheduledIso,
-        expectedTime: scheduledIso,
-        etaMinutes,
-        delayMinutes: null,
-        status: 'scheduled',
-        isLive: false,
-        dataSource: 'warsaw_schedule_estimate',
-      });
-    }
+function urbanSpeedKmh(vehicleType: TransitVehicleType): number {
+  switch (vehicleType) {
+    case 'metro':
+      return 34;
+    case 'skm':
+    case 'wkd':
+      return 38;
+    case 'tram':
+      return 18;
+    case 'bus':
+    default:
+      return 19;
   }
-
-  departures.sort((a, b) => a.etaMinutes - b.etaMinutes || a.line.localeCompare(b.line));
-  return departures.slice(0, safeMax);
 }
 
 function parseProxyDepartures(
@@ -997,7 +948,7 @@ function parseProxyDepartures(
       delayMinutes: rawDelay,
       status,
       isLive: itemIsLive,
-      dataSource: itemIsLive ? 'ztm_proxy_live' : 'warsaw_schedule_estimate',
+      dataSource: 'ztm_proxy_live',
     });
   }
 
@@ -1010,7 +961,7 @@ function parseProxyDepartures(
     fetchedAt: nowMs,
     departures: parsed,
     isLive: anyLive,
-    dataSource: anyLive ? 'ztm_proxy_live' : 'warsaw_schedule_estimate',
+    dataSource: 'ztm_proxy_live',
     proxyConfigured: true,
     attribution:
       typeof obj.attribution === 'string' && obj.attribution.trim()
@@ -1020,10 +971,15 @@ function parseProxyDepartures(
 }
 
 /**
- * Fetches departures for a stop. Uses optional `EXPO_PUBLIC_ZTM_PROXY_URL`
- * (strictly HTTPS validated) when configured for real-time arrivals & delays.
- * Otherwise falls back gracefully to honest scheduled cadence estimates
- * (`isLive: false`, `status: 'scheduled'`, `delayMinutes: null`).
+ * Fetches live departures for a stop — ZERO hardcoded headway tables.
+ *
+ * 1. When `EXPO_PUBLIC_ZTM_PROXY_URL` is configured: queries `/v1/departures`
+ *    for real GTFS `stop_times` + real GPS-computed delays (`ztm_proxy_live`).
+ * 2. Otherwise (keyless): checks live approaching GPS vehicles near the stop
+ *    via `fetchLiveVehicles()` (`mkuran.pl/gtfs/warsaw/vehicles.pb`), returning
+ *    ONLY genuinely nearby vehicles (`status: 'live_gps'`, `delayMinutes: null`).
+ * 3. If neither returns anything: returns `departures: []`, `isLive: false`,
+ *    `dataSource: 'unavailable'`.
  */
 export async function fetchStopDepartures(
   stop: TransitStop,
@@ -1073,10 +1029,73 @@ export async function fetchStopDepartures(
       if (options?.signal?.aborted) {
         throw createAbortError();
       }
-      // Fall back honestly to scheduled estimates
+      // Fall through to live keyless GPS vehicle proximity lookup
     } finally {
       clearTimeout(timeoutId);
       options?.signal?.removeEventListener('abort', onExternalAbort);
+    }
+  }
+
+  // Keyless fallback: real approaching live GPS vehicles only (NEVER fake headways!)
+  if (isValidLatLng(stop.coordinate)) {
+    const lineFilterSet =
+      stop.lines.length > 0
+        ? new Set(stop.lines.map((l) => l.trim().toUpperCase()))
+        : null;
+    const typeFilterSet = new Set(stop.vehicleTypes);
+
+    const liveFeed = await fetchLiveVehicles({
+      near: stop.coordinate,
+      radiusKm: 1.5,
+      maxCount: 24,
+      signal: options?.signal,
+    });
+
+    if (liveFeed.isLive && liveFeed.vehicles.length > 0) {
+      const approaching: StopDeparture[] = [];
+      for (const v of liveFeed.vehicles) {
+        if (lineFilterSet && !lineFilterSet.has(v.line.toUpperCase())) continue;
+        if (!lineFilterSet && typeFilterSet.size > 0 && !typeFilterSet.has(v.vehicleType)) {
+          continue;
+        }
+        const distKm = getDistanceKm(stop.coordinate, v.coordinate);
+        const etaMinutes = Math.max(
+          0,
+          Math.round((distKm * 1.2 / urbanSpeedKmh(v.vehicleType)) * 60)
+        );
+        const etaIso = new Date(nowMs + etaMinutes * 60000).toISOString();
+
+        approaching.push({
+          id: `gps-${v.id}-${stop.id}`,
+          stopId: stop.id,
+          stopName: stop.name,
+          line: v.line,
+          vehicleType: v.vehicleType,
+          headsign: v.nextStopName || stop.name,
+          scheduledTime: etaIso,
+          expectedTime: etaIso,
+          etaMinutes,
+          delayMinutes: null,
+          status: 'live_gps',
+          isLive: true,
+          dataSource: 'gtfs_rt_mkuran_live',
+        });
+      }
+
+      approaching.sort((a, b) => a.etaMinutes - b.etaMinutes || a.line.localeCompare(b.line));
+      const trimmed = approaching.slice(0, maxCount);
+      if (trimmed.length > 0) {
+        return {
+          stopId: stop.id,
+          stopName: stop.name,
+          fetchedAt: nowMs,
+          departures: trimmed,
+          isLive: true,
+          dataSource: 'gtfs_rt_mkuran_live',
+          proxyConfigured: Boolean(proxyUrl),
+          attribution: liveFeed.attribution,
+        };
+      }
     }
   }
 
@@ -1084,9 +1103,9 @@ export async function fetchStopDepartures(
     stopId: stop.id,
     stopName: stop.name,
     fetchedAt: nowMs,
-    departures: estimateScheduledDepartures(stop, nowMs, maxCount),
+    departures: [],
     isLive: false,
-    dataSource: 'warsaw_schedule_estimate',
+    dataSource: 'unavailable',
     proxyConfigured: Boolean(proxyUrl),
   };
 }
