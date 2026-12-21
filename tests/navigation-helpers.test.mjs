@@ -47,16 +47,31 @@ const {
 } = await import('../src/utils/navigationHelpers.ts');
 
 test('resolveDepartureBadge strictly refuses to show live status when isLive is false', () => {
-  // Even if caller mistakenly passes delayed + delayMinutes: 5, !isLive MUST stay scheduled
-  const pl = resolveDepartureBadge('delayed', 5, false, 'pl');
+  // Even if caller mistakenly passes delayed + delayMinutes: 5, !isLive MUST NOT claim live
+  assert.equal(resolveDepartureBadge('delayed', 5, false, 'pl'), null);
+  assert.equal(resolveDepartureBadge('on_time', 0, false, 'en'), null);
+  assert.equal(resolveDepartureBadge('unavailable', null, false, 'pl'), null);
+  assert.equal(resolveDepartureBadge('unavailable', null, true, 'en'), null);
+
+  // Only real GTFS scheduled status displays Scheduled / Wg rozkładu
+  const pl = resolveDepartureBadge('scheduled', null, false, 'pl');
   assert.equal(pl.kind, 'scheduled');
   assert.equal(pl.isLive, false);
   assert.equal(pl.label, 'Wg rozkładu');
 
-  const en = resolveDepartureBadge('on_time', 0, false, 'en');
+  const en = resolveDepartureBadge('scheduled', null, false, 'en');
   assert.equal(en.kind, 'scheduled');
   assert.equal(en.isLive, false);
   assert.equal(en.label, 'Scheduled');
+
+  // Approaching live GPS vehicle (no schedule delay computed)
+  const gpsPl = resolveDepartureBadge('live_gps', null, true, 'pl');
+  assert.equal(gpsPl.kind, 'live_gps');
+  assert.equal(gpsPl.isLive, true);
+  assert.equal(gpsPl.label, 'GPS na żywo');
+
+  const gpsEn = resolveDepartureBadge('live_gps', null, true, 'en');
+  assert.equal(gpsEn.label, 'Live GPS');
 });
 
 test('resolveDepartureBadge reports live on_time / delayed / early when isLive is true', () => {
