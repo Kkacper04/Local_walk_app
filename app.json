@@ -46,7 +46,8 @@
       ],
       "@maplibre/maplibre-react-native",
       "./plugins/withDisableStylusHandwriting",
-      "./plugins/withDynamicIcons"
+      "./plugins/withDynamicIcons",
+      "expo-sqlite"
     ]
   }
 }
