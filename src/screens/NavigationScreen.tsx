@@ -644,7 +644,7 @@ export function NavigationScreen({
           />
         </GeoJSONSource>
 
-        {/* Selected walking legs (high-contrast dashed blue like Google Maps) */}
+        {/* Selected walking legs (solid high-contrast blue; Android MapLibre RN v11 drops line-dasharray) */}
         <GeoJSONSource id="nav-walk-legs" data={routesGeoJSON.selectedWalkLegs}>
           <Layer
             id="nav-walk-legs-casing"
@@ -662,7 +662,6 @@ export function NavigationScreen({
             paint={{
               'line-color': isLightMap ? '#1D4ED8' : '#7CC4FA',
               'line-width': 4.5,
-              'line-dasharray': [1.8, 1.5],
             }}
             layout={{ 'line-cap': 'round', 'line-join': 'round' }}
           />
