@@ -22,6 +22,7 @@ import {
   haversineMeters,
   parseCsvLine,
   parseGtfsTimeToSec,
+  parseWarsawLocalTimestampMs,
 } from './delayCalculator.mjs';
 
 const MKURAN_VEHICLES_PB_URL = 'https://mkuran.pl/gtfs/warsaw/vehicles.pb';
@@ -423,7 +424,8 @@ export function createDelayServer(options = {}) {
             const line = String(rec?.Lines ?? '').trim().toUpperCase();
             const vid = String(rec?.VehicleNumber ?? '').trim();
             if (!line || !vid || !Number.isFinite(lat) || !Number.isFinite(lon)) continue;
-            const tsMs = rec?.Time ? Date.parse(String(rec.Time).replace(' ', 'T') + 'Z') : now;
+            const parsedTs = rec?.Time ? parseWarsawLocalTimestampMs(String(rec.Time)) : null;
+            const tsMs = parsedTs !== null ? parsedTs : now;
             results.push({
               id: `UM/${line}/${vid}`,
               line,
@@ -431,8 +433,8 @@ export function createDelayServer(options = {}) {
               lat: Math.round(lat * 100000) / 100000,
               lon: Math.round(lon * 100000) / 100000,
               label: vid,
-              timestampMs: Number.isFinite(tsMs) ? tsMs : now,
-              updatedAt: new Date(Number.isFinite(tsMs) ? tsMs : now).toISOString(),
+              timestampMs: tsMs,
+              updatedAt: new Date(tsMs).toISOString(),
             });
           }
         }
@@ -444,7 +446,14 @@ export function createDelayServer(options = {}) {
           headers: { 'User-Agent': 'LocalWalkAppDelayProxy/1.0' },
         });
         if (!res.ok) throw new Error(`Upstream HTTP ${res.status}`);
+        const clHeader = res.headers?.get?.('content-length');
+        if (clHeader && Number.parseInt(clHeader, 10) > MAX_PB_BYTES) {
+          throw new Error('Upstream protobuf exceeds MAX_PB_BYTES');
+        }
         const ab = await res.arrayBuffer();
+        if (ab.byteLength === 0 || ab.byteLength > MAX_PB_BYTES) {
+          throw new Error('Upstream protobuf size out of bounds');
+        }
         decoded = decodeVehiclesPb(new Uint8Array(ab), now);
       }
 

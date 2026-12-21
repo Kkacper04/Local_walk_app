@@ -9,6 +9,7 @@ import {
   extractZipEntries,
   parseCsvLine,
   parseGtfsTimeToSec,
+  parseWarsawLocalTimestampMs,
 } from '../proxy/delayCalculator.mjs';
 import {
   buildGtfsIndex,
@@ -50,6 +51,17 @@ test('parseGtfsTimeToSec handles standard and >24h GTFS service times', () => {
   assert.equal(parseGtfsTimeToSec('25:15:00'), 90900);
   assert.equal(parseGtfsTimeToSec('bad'), null);
   assert.equal(parseGtfsTimeToSec('10:75:00'), null);
+
+  // Warsaw local time -> exact UTC epoch ms (CET +01:00 in winter, CEST +02:00 in summer)
+  assert.equal(
+    new Date(parseWarsawLocalTimestampMs('2026-12-21 12:30:00')).toISOString(),
+    '2026-12-21T11:30:00.000Z'
+  );
+  assert.equal(
+    new Date(parseWarsawLocalTimestampMs('2026-07-15 12:30:00')).toISOString(),
+    '2026-07-15T10:30:00.000Z'
+  );
+  assert.equal(parseWarsawLocalTimestampMs('invalid'), null);
 });
 
 test('computeTripDelay accurately computes on-time, delayed, early, and mid-segment interpolated delays', () => {

@@ -181,8 +181,9 @@ export function computeTripDelay(stopTimes, vehicle, options = {}) {
   }
 
   const delayMinutes = Math.round(delaySeconds / 60);
-  const remainingToStopBSec = Math.max(0, arrB - scheduledSec);
-  const nextStop = bestT < 0.02 && bestIdx === 0 ? stopA : stopB;
+  const atFirstStop = bestT < 0.02 && bestIdx === 0;
+  const remainingToNextSec = atFirstStop ? 0 : Math.max(0, arrB - scheduledSec);
+  const nextStop = atFirstStop ? stopA : stopB;
 
   return {
     matched: true,
@@ -196,8 +197,68 @@ export function computeTripDelay(stopTimes, vehicle, options = {}) {
     segmentProgress: Math.round(bestT * 1000) / 1000,
     distanceToRouteMeters: Math.round(bestDistMeters),
     scheduledSec: Math.round(scheduledSec),
-    etaToNextStopMinutes: Math.max(0, Math.round(remainingToStopBSec / 60)),
+    etaToNextStopMinutes: Math.max(0, Math.round(remainingToNextSec / 60)),
   };
+}
+
+/**
+ * Parses a Warsaw local timestamp string (`"YYYY-MM-DD HH:mm:ss"` from `api.um.warszawa.pl`)
+ * into UTC epoch milliseconds, accurately applying CET (+01:00) or CEST (+02:00).
+ */
+export function parseWarsawLocalTimestampMs(timeStr) {
+  if (typeof timeStr !== 'string') return null;
+  const match = timeStr
+    .trim()
+    .match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})$/);
+  if (!match) return null;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  if (
+    month < 1 || month > 12 ||
+    day < 1 || day > 31 ||
+    hour > 23 || minute > 59 || second > 59
+  ) {
+    return null;
+  }
+
+  const utcGuess = Date.UTC(year, month - 1, day, hour, minute, second);
+  if (!Number.isFinite(utcGuess)) return null;
+
+  try {
+    const fmt = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Europe/Warsaw',
+      hour12: false,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+    const toMap = (ms) => {
+      const m = {};
+      for (const p of fmt.formatToParts(new Date(ms))) {
+        m[p.type] = Number.parseInt(p.value, 10);
+      }
+      return m;
+    };
+    const asLocal = (ms) => {
+      const p = toMap(ms);
+      return Date.UTC(p.year, p.month - 1, p.day, p.hour % 24, p.minute, p.second);
+    };
+    // Single-pass + refinement handles DST boundary hours cleanly
+    const offset1 = asLocal(utcGuess) - utcGuess;
+    const candidate = utcGuess - offset1;
+    const offset2 = asLocal(candidate) - candidate;
+    return utcGuess - offset2;
+  } catch {
+    return utcGuess - 3600 * 1000;
+  }
 }
 
 /**
