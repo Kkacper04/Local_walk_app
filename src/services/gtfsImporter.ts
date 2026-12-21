@@ -584,7 +584,9 @@ export async function streamUnzipGtfsIntoDb(
         try {
           const lines = splitter.push(data, final);
           if (lines.length > 0) {
-            entryState.lines.push(...lines);
+            for (let i = 0; i < lines.length; i++) {
+              entryState.lines.push(lines[i]);
+            }
             if (!activeEntryLines.includes(entryState)) {
               activeEntryLines.push(entryState);
             }
