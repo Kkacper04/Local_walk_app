@@ -74,7 +74,7 @@ function decodeHtmlEntities(input: string): string {
   });
 }
 
-function stripHtml(raw: unknown): string {
+export function stripHtml(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   const withoutInline = raw.replace(/<\/?(?:strong|b|em|i|span|a|u)\b[^>]*>/gi, '');
   const withoutTags = withoutInline.replace(/<[^>]*>/g, ' ');
