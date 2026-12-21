@@ -372,7 +372,8 @@ export function ActiveNavigationHud({
         ]}
         pointerEvents="box-none"
       >
-        <View style={[styles.topBanner, { borderLeftColor: legColor }]}>
+        <View style={styles.topBanner}>
+          <View style={[styles.bannerAccentBar, { backgroundColor: legColor }]} />
           <View
             style={[
               styles.bannerBadge,
@@ -763,19 +764,30 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   topBanner: {
+    position: 'relative',
     flexDirection: 'row',
     alignItems: 'center',
     gap: SPACING.sm + 2,
     backgroundColor: 'rgba(22, 26, 23, 0.96)',
     borderRadius: 18,
-    borderLeftWidth: 4,
+    overflow: 'hidden',
     paddingVertical: 10,
-    paddingHorizontal: SPACING.md,
+    paddingLeft: SPACING.md + 4,
+    paddingRight: SPACING.md,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 6 },
     shadowOpacity: 0.38,
     shadowRadius: 12,
     elevation: 10,
+  },
+  bannerAccentBar: {
+    position: 'absolute',
+    left: 0,
+    top: 10,
+    bottom: 10,
+    width: 3.5,
+    borderTopRightRadius: 3,
+    borderBottomRightRadius: 3,
   },
   bannerBadge: {
     minWidth: 38,
