@@ -1099,7 +1099,7 @@ export function NavigationScreen({
   const activeAlertsCount = alertsSnapshot?.active.length ?? 0;
   const alertsOffline =
     !alertsLoading && (!alertsSnapshot || Boolean(alertsSnapshot.offlineFallback));
-  const hasFallbackRoute = routes.some((r) => r.fallbackGeometry);
+  const hasFallbackRoute = Boolean(selectedRoute?.fallbackGeometry);
   const hasAnyTransitRoute = routes.some((r) => hasPublicTransitLeg(r));
   const anyLiveRoute = routes.some(
     (r) => hasPublicTransitLeg(r) && (r.hasLiveSchedule || r.isLive)

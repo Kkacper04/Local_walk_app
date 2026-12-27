@@ -694,6 +694,15 @@ export function findMetroItineraries(
   return candidates;
 }
 
+const WALK_LEG_CACHE_TTL_MS = 3 * 60 * 1000;
+const WALK_LEG_CACHE_MAX_ENTRIES = 64;
+const walkLegCache = new Map<string, { route: RouteResult; cachedAt: number }>();
+const walkLegInFlight = new Map<string, Promise<{ route: RouteResult; fallback: boolean }>>();
+
+function buildWalkLegCacheKey(from: LatLng, to: LatLng): string {
+  return `${from.latitude.toFixed(4)},${from.longitude.toFixed(4)}->${to.latitude.toFixed(4)},${to.longitude.toFixed(4)}`;
+}
+
 async function fetchWalkLegSafe(
   from: LatLng,
   to: LatLng,
@@ -705,13 +714,42 @@ async function fetchWalkLegSafe(
       fallback: false,
     };
   }
-  try {
-    const route = await fetchRoutedPath(from, to, [], 'foot', signal);
-    return { route, fallback: false };
-  } catch (err) {
-    if (signal?.aborted) throw err;
-    return { route: buildFallbackRouteResult(from, to, WALK_SPEED_KMH, 1.25), fallback: true };
+
+  const key = buildWalkLegCacheKey(from, to);
+  const now = Date.now();
+  const cached = walkLegCache.get(key);
+  if (cached && now - cached.cachedAt < WALK_LEG_CACHE_TTL_MS) {
+    return { route: cached.route, fallback: false };
   }
+
+  const pending = walkLegInFlight.get(key);
+  if (pending) {
+    const res = await pending;
+    if (signal?.aborted) {
+      throw new Error('Aborted');
+    }
+    return res;
+  }
+
+  const task = (async (): Promise<{ route: RouteResult; fallback: boolean }> => {
+    try {
+      const route = await fetchRoutedPath(from, to, [], 'foot', signal);
+      if (walkLegCache.size >= WALK_LEG_CACHE_MAX_ENTRIES) {
+        const oldestKey = walkLegCache.keys().next().value;
+        if (oldestKey !== undefined) walkLegCache.delete(oldestKey);
+      }
+      walkLegCache.set(key, { route, cachedAt: Date.now() });
+      return { route, fallback: false };
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      return { route: buildFallbackRouteResult(from, to, WALK_SPEED_KMH, 1.25), fallback: true };
+    } finally {
+      walkLegInFlight.delete(key);
+    }
+  })();
+
+  walkLegInFlight.set(key, task);
+  return task;
 }
 
 async function buildSingleModeRoute(
