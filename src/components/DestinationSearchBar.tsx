@@ -18,7 +18,7 @@ import {
 import { Feather, Ionicons } from '@expo/vector-icons';
 import { COLORS, SPACING, RADIUS, FONTS } from '../theme';
 import { useI18n } from '../i18n';
-import type { TravelMode } from '../services/transitRouting';
+import type { TravelMode, TransitRoutePreference } from '../services/transitRouting';
 import {
   LIVE_MAP_FILTERS,
   TRANSIT_VEHICLE_FILTERS,
@@ -47,6 +47,7 @@ export interface DestinationSearchBarProps {
   mode: TravelMode;
   vehicleFilter: TransitVehicleFilter;
   maxTransfers?: number;
+  routePreference?: TransitRoutePreference;
   departureTimeMs?: number | null;
   isLightMap: boolean;
   activeAlertsCount: number;
@@ -60,6 +61,7 @@ export interface DestinationSearchBarProps {
   onModeChange: (mode: TravelMode) => void;
   onVehicleFilterChange: (filter: TransitVehicleFilter) => void;
   onMaxTransfersChange?: (value: number) => void;
+  onRoutePreferenceChange?: (pref: TransitRoutePreference) => void;
   onPressDepartureTime?: () => void;
   onOpenAlerts: () => void;
   onHeightChange?: (height: number) => void;
@@ -75,6 +77,7 @@ export function DestinationSearchBar({
   mode,
   vehicleFilter,
   maxTransfers = 5,
+  routePreference = 'fastest',
   departureTimeMs = null,
   isLightMap,
   activeAlertsCount,
@@ -88,6 +91,7 @@ export function DestinationSearchBar({
   onModeChange,
   onVehicleFilterChange,
   onMaxTransfersChange,
+  onRoutePreferenceChange,
   onPressDepartureTime,
   onOpenAlerts,
   onHeightChange,
@@ -501,6 +505,65 @@ export function DestinationSearchBar({
               );
             })}
           </ScrollView>
+
+          {onRoutePreferenceChange && (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.filterRow}
+              keyboardShouldPersistTaps="handled"
+            >
+              {(
+                [
+                  { key: 'fastest', label: t.navPrefFastest, icon: 'zap' },
+                  { key: 'least_walking', label: t.navPrefLeastWalking, icon: 'feather' },
+                  {
+                    key: 'avoid_disruptions',
+                    label: t.navPrefAvoidDisruptions,
+                    icon: 'shield',
+                  },
+                ] as const
+              ).map((pref) => {
+                const selected = routePreference === pref.key;
+                return (
+                  <TouchableOpacity
+                    key={pref.key}
+                    style={[
+                      styles.filterChip,
+                      selected
+                        ? styles.filterChipActive
+                        : {
+                            backgroundColor: isLightMap
+                              ? 'rgba(255, 255, 255, 0.90)'
+                              : 'rgba(28, 31, 29, 0.88)',
+                          },
+                    ]}
+                    onPress={() => onRoutePreferenceChange(pref.key)}
+                    activeOpacity={0.78}
+                    hitSlop={{ top: 6, bottom: 6, left: 2, right: 2 }}
+                    accessibilityRole="button"
+                    accessibilityLabel={pref.label}
+                    accessibilityState={{ selected }}
+                  >
+                    <Feather
+                      name={pref.icon}
+                      size={12}
+                      color={selected ? '#FFFFFF' : COLORS.accentLight}
+                    />
+                    <Text
+                      style={[
+                        styles.filterChipText,
+                        { color: selected ? '#FFFFFF' : textMain },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {pref.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          )}
 
           {onMaxTransfersChange && (
             <View

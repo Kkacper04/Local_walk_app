@@ -236,6 +236,19 @@ export interface Translations {
   navTransfersMax1: string;
   navTransfersMax2: string;
   navTransfersAny: string;
+  navPrefFastest: string;
+  navPrefLeastWalking: string;
+  navPrefAvoidDisruptions: string;
+  navBadgeAvoidsDisruptions: string;
+  navBadgeLeastWalking: string;
+  navLeaveNow: string;
+  navLeaveInMin: (min: number) => string;
+  navTransferSafe: (min: number) => string;
+  navTransferTight: (min: number) => string;
+  navTransferRisky: (min: number) => string;
+  navRadarApproaching: (vehicleLabel: string, line: string, distText: string, etaMin: number) => string;
+  navAlightInStops: (stops: number, alightStop: string) => string;
+  navAlightNextStop: (alightStop: string) => string;
   navDepartureLabel: string;
   navDeparturePickerTitle: string;
   navDepartureNow: string;
@@ -564,6 +577,31 @@ const translations: Record<Language, Translations> = {
     navTransfersMax1: 'Maks. 1',
     navTransfersMax2: 'Maks. 2',
     navTransfersAny: 'Dowolnie',
+    navPrefFastest: 'Najszybciej',
+    navPrefLeastWalking: 'Mniej pieszo',
+    navPrefAvoidDisruptions: 'Bez utrudnień',
+    navBadgeAvoidsDisruptions: 'Omija utrudnienia',
+    navBadgeLeastWalking: 'Najmniej chodzenia',
+    navLeaveNow: 'Wyjdź teraz!',
+    navLeaveInMin: (min: number) => `Wyjdź za ${min} min`,
+    navTransferSafe: (min: number) => `Pewna przesiadka · ${min} min`,
+    navTransferTight: (min: number) => `Ciasna przesiadka · ${min} min`,
+    navTransferRisky: (min: number) => `Ryzykowna przesiadka · ${min} min`,
+    navRadarApproaching: (vehicleLabel: string, line: string, distText: string, etaMin: number) =>
+      `Twój ${vehicleLabel} ${line} · ${distText} · ${etaMin <= 0 ? '< 1 min' : `~${etaMin} min`}`,
+    navAlightInStops: (stops: number, alightStop: string) => {
+      const n = Math.max(1, Math.round(stops));
+      const mod10 = n % 10;
+      const mod100 = n % 100;
+      const unit =
+        n === 1
+          ? 'przystanek'
+          : mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)
+            ? 'przystanki'
+            : 'przystanków';
+      return `Wysiądź za ${n} ${unit} · ${alightStop}`;
+    },
+    navAlightNextStop: (alightStop: string) => `Następny przystanek — wysiadaj! (${alightStop})`,
     navDepartureLabel: 'Odjazd',
     navDeparturePickerTitle: 'Godzina odjazdu',
     navDepartureNow: 'Teraz',
@@ -876,6 +914,23 @@ const translations: Record<Language, Translations> = {
     navTransfersMax1: 'Max 1',
     navTransfersMax2: 'Max 2',
     navTransfersAny: 'Any',
+    navPrefFastest: 'Fastest',
+    navPrefLeastWalking: 'Less walk',
+    navPrefAvoidDisruptions: 'Avoid delays',
+    navBadgeAvoidsDisruptions: 'Avoids disruptions',
+    navBadgeLeastWalking: 'Least walking',
+    navLeaveNow: 'Leave now!',
+    navLeaveInMin: (min: number) => `Leave in ${min} min`,
+    navTransferSafe: (min: number) => `Safe transfer · ${min} min`,
+    navTransferTight: (min: number) => `Tight transfer · ${min} min`,
+    navTransferRisky: (min: number) => `Risky transfer · ${min} min`,
+    navRadarApproaching: (vehicleLabel: string, line: string, distText: string, etaMin: number) =>
+      `Your ${vehicleLabel} ${line} · ${distText} · ${etaMin <= 0 ? '< 1 min' : `~${etaMin} min`}`,
+    navAlightInStops: (stops: number, alightStop: string) => {
+      const n = Math.max(1, Math.round(stops));
+      return `Get off in ${n === 1 ? '1 stop' : `${n} stops`} · ${alightStop}`;
+    },
+    navAlightNextStop: (alightStop: string) => `Next stop — get off! (${alightStop})`,
     navDepartureLabel: 'Depart',
     navDeparturePickerTitle: 'Departure time',
     navDepartureNow: 'Now',

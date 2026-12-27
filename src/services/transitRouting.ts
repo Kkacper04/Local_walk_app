@@ -50,6 +50,8 @@ import {
 } from './gtfsLocalRouter';
 
 export type TravelMode = 'transit' | 'walking' | 'cycling' | 'driving';
+export type TransitRoutePreference = 'fastest' | 'least_walking' | 'avoid_disruptions';
+export type TransferRiskLevel = 'safe' | 'tight' | 'risky';
 export type TransitLegMode =
   | 'walk'
   | 'metro'
@@ -124,6 +126,11 @@ export interface PlannedRoute {
   alerts: TransitAlert[];
   warnings: string[];
   fallbackGeometry?: boolean;
+  avoidsDisruptions?: boolean;
+  isLeastWalking?: boolean;
+  leaveInMinutes?: number | null;
+  minTransferBufferMin?: number | null;
+  transferRisk?: TransferRiskLevel | null;
 }
 
 export interface PlanRoutesOptions {
@@ -133,6 +140,7 @@ export interface PlanRoutesOptions {
   maxOptions?: number;
   maxTransfers?: number;
   preferredVehicleTypes?: TransitVehicleType[];
+  routePreference?: TransitRoutePreference;
   signal?: AbortSignal;
 }
 
@@ -544,6 +552,162 @@ function dedupeAlerts(legs: TransitLeg[]): TransitAlert[] {
     }
   }
   return out;
+}
+
+function isPublicTransitLeg(leg: TransitLeg): boolean {
+  return (
+    leg.mode !== 'walk' &&
+    leg.mode !== 'bicycle' &&
+    leg.mode !== 'driving'
+  );
+}
+
+/**
+ * Computes honest live leave-countdown (`leaveInMinutes`, ONLY when `hasLiveSchedule`
+ * is true) and transfer confidence (`minTransferBufferMin`, `transferRisk`) across
+ * consecutive public transit legs, factoring in live GPS delays when present.
+ */
+export function enrichRouteTimingAndRisk(
+  route: PlannedRoute,
+  referenceNowMs: number = Date.now()
+): PlannedRoute {
+  const legs = route.legs ?? [];
+  const transitIndices: number[] = [];
+  for (let i = 0; i < legs.length; i++) {
+    if (isPublicTransitLeg(legs[i])) {
+      transitIndices.push(i);
+    }
+  }
+
+  let leaveInMinutes: number | null = null;
+  if (route.hasLiveSchedule && transitIndices.length > 0) {
+    const firstIdx = transitIndices[0];
+    const firstTransit = legs[firstIdx];
+    let accessWalkMin = 0;
+    for (let i = 0; i < firstIdx; i++) {
+      if (legs[i].mode === 'walk') {
+        accessWalkMin += legs[i].durationMinutes;
+      }
+    }
+    const firstBoardMs = firstTransit.departureTime
+      ? Date.parse(firstTransit.departureTime)
+      : Number.NaN;
+    if (Number.isFinite(firstBoardMs)) {
+      leaveInMinutes = Math.max(
+        0,
+        Math.round((firstBoardMs - accessWalkMin * 60000 - referenceNowMs) / 60000)
+      );
+    } else if (
+      typeof route.nextDepartureInMinutes === 'number' &&
+      Number.isFinite(route.nextDepartureInMinutes)
+    ) {
+      leaveInMinutes = Math.max(
+        0,
+        Math.round(route.nextDepartureInMinutes - accessWalkMin)
+      );
+    }
+  }
+
+  let minTransferBufferMin: number | null = null;
+  let transferRisk: TransferRiskLevel | null = null;
+
+  if (transitIndices.length >= 2) {
+    let minBuf = Infinity;
+    for (let t = 0; t < transitIndices.length - 1; t++) {
+      const prevIdx = transitIndices[t];
+      const nextIdx = transitIndices[t + 1];
+      const prevLeg = legs[prevIdx];
+      const nextLeg = legs[nextIdx];
+
+      let walkBetweenMin = 0;
+      for (let i = prevIdx + 1; i < nextIdx; i++) {
+        if (legs[i].mode === 'walk') {
+          const distWalkMin =
+            legs[i].distanceKm > 0
+              ? (legs[i].distanceKm * 1.15 / WALK_SPEED_KMH) * 60
+              : legs[i].durationMinutes;
+          walkBetweenMin += Math.min(legs[i].durationMinutes, distWalkMin);
+        }
+      }
+
+      const prevArrMs = prevLeg.arrivalTime ? Date.parse(prevLeg.arrivalTime) : Number.NaN;
+      const nextDepMs = nextLeg.departureTime ? Date.parse(nextLeg.departureTime) : Number.NaN;
+      let bufferMin: number;
+      if (Number.isFinite(prevArrMs) && Number.isFinite(nextDepMs)) {
+        const rawGapMin = (nextDepMs - prevArrMs) / 60000;
+        bufferMin = rawGapMin - walkBetweenMin;
+        // If incoming leg has a live positive delay while the next leg's schedule is static,
+        // deduct the live delay from the available transfer margin.
+        if (
+          prevLeg.isLive &&
+          typeof prevLeg.delayMinutes === 'number' &&
+          prevLeg.delayMinutes > 0 &&
+          !nextLeg.isLive
+        ) {
+          bufferMin -= prevLeg.delayMinutes;
+        }
+      } else {
+        bufferMin = TRANSFER_MINUTES - walkBetweenMin;
+      }
+
+      if (bufferMin < minBuf) {
+        minBuf = bufferMin;
+      }
+    }
+
+    if (Number.isFinite(minBuf)) {
+      minTransferBufferMin = Math.max(0, Math.round(minBuf));
+      transferRisk =
+        minBuf < 2 ? 'risky' : minBuf < 4 ? 'tight' : 'safe';
+    }
+  }
+
+  return {
+    ...route,
+    leaveInMinutes,
+    minTransferBufferMin,
+    transferRisk,
+  };
+}
+
+function applyComparisonInsights(
+  routes: PlannedRoute[],
+  routePreference: TransitRoutePreference
+): void {
+  const transitRoutes = routes.filter((r) => r.hasTransitLeg);
+  const anyDisrupted = transitRoutes.some((r) => r.alerts.length > 0);
+  const firstTransit = transitRoutes[0] ?? null;
+
+  let leastWalkRoute: PlannedRoute | null = null;
+  for (const r of transitRoutes) {
+    if (
+      !leastWalkRoute ||
+      r.walkingMinutes < leastWalkRoute.walkingMinutes ||
+      (r.walkingMinutes === leastWalkRoute.walkingMinutes &&
+        r.totalDurationMinutes < leastWalkRoute.totalDurationMinutes)
+    ) {
+      leastWalkRoute = r;
+    }
+  }
+
+  const maxWalkAmongTransit = transitRoutes.reduce(
+    (acc, r) => Math.max(acc, r.walkingMinutes),
+    0
+  );
+  const qualifiesLeastWalking = Boolean(
+    leastWalkRoute &&
+      transitRoutes.length >= 2 &&
+      ((firstTransit &&
+        leastWalkRoute.id !== firstTransit.id &&
+        leastWalkRoute.walkingMinutes <= firstTransit.walkingMinutes - 3) ||
+        (routePreference === 'least_walking' &&
+          leastWalkRoute.walkingMinutes <= maxWalkAmongTransit - 3))
+  );
+
+  for (const r of routes) {
+    r.avoidsDisruptions = Boolean(anyDisrupted && r.hasTransitLeg && r.alerts.length === 0);
+    r.isLeastWalking = Boolean(qualifiesLeastWalking && leastWalkRoute && r.id === leastWalkRoute.id);
+  }
 }
 
 function summarizeRouteLiveStatus(legs: TransitLeg[]): {
@@ -2215,6 +2379,7 @@ export async function planRoutes(
     typeof options?.maxTransfers === 'number' && Number.isFinite(options.maxTransfers)
       ? Math.max(0, Math.min(MAX_SUPPORTED_TRANSFERS, Math.round(options.maxTransfers)))
       : MAX_SUPPORTED_TRANSFERS;
+  const routePreference: TransitRoutePreference = options?.routePreference ?? 'fastest';
 
   if (mode !== 'transit') {
     const route = await buildSingleModeRoute(
@@ -2302,7 +2467,25 @@ export async function planRoutes(
         }
 
         if (validRoutes.length > 0) {
-          return validRoutes.slice(0, maxOptions);
+          const enrichedProxy = validRoutes.map((r) =>
+            enrichRouteTimingAndRisk(r, departureTimeMs)
+          );
+          if (routePreference === 'avoid_disruptions') {
+            enrichedProxy.sort(
+              (a, b) =>
+                (a.alerts.length > 0 ? 1 : 0) - (b.alerts.length > 0 ? 1 : 0) ||
+                a.totalDurationMinutes - b.totalDurationMinutes
+            );
+          } else if (routePreference === 'least_walking') {
+            enrichedProxy.sort(
+              (a, b) =>
+                a.walkingMinutes - b.walkingMinutes ||
+                a.totalDurationMinutes - b.totalDurationMinutes
+            );
+          }
+          const sliced = enrichedProxy.slice(0, maxOptions);
+          applyComparisonInsights(sliced, routePreference);
+          return sliced;
         }
       }
     } catch {
@@ -2348,25 +2531,63 @@ export async function planRoutes(
         preferredVehicleTypes: preferredSet ? Array.from(preferredSet) : undefined,
         maxTransfers: effectiveMaxTransfers,
         maxOptions,
+        routePreference,
         tripDelayMap: enriched?.tripDelayMap,
       });
     });
 
     if (localSqliteRoutes && localSqliteRoutes.length > 0) {
       const liveAlerts = localAlertsRes?.active ?? [];
-      return localSqliteRoutes.map((route) => {
+      const enrichedLocal = localSqliteRoutes.map((route) => {
         const enrichedLegs = route.legs.map((leg) => ({
           ...leg,
           alerts: leg.vehicleType
             ? matchAlertsForLeg(liveAlerts, leg.vehicleType, leg.line)
             : [],
         }));
-        return {
-          ...route,
-          legs: enrichedLegs,
-          alerts: dedupeAlerts(enrichedLegs),
-        };
+        return enrichRouteTimingAndRisk(
+          {
+            ...route,
+            legs: enrichedLegs,
+            alerts: dedupeAlerts(enrichedLegs),
+          },
+          departureTimeMs
+        );
       });
+
+      const localScore = (r: PlannedRoute): number => {
+        const alertPen =
+          r.alerts.length > 0
+            ? routePreference === 'avoid_disruptions'
+              ? 45
+              : 8
+            : 0;
+        if (routePreference === 'least_walking') {
+          return r.walkingMinutes * 3 + r.totalDurationMinutes * 0.5 + alertPen;
+        }
+        return r.totalDurationMinutes + alertPen;
+      };
+      enrichedLocal.sort(
+        (a, b) =>
+          localScore(a) - localScore(b) ||
+          a.totalDurationMinutes - b.totalDurationMinutes ||
+          a.transfers - b.transfers
+      );
+      for (const r of enrichedLocal) {
+        if (r.hasTransitLeg) r.label = 'alternative';
+      }
+      if (enrichedLocal[0]?.hasTransitLeg) {
+        enrichedLocal[0].label = 'fastest';
+        const fewest = enrichedLocal.find(
+          (r) =>
+            r.id !== enrichedLocal[0].id &&
+            r.hasTransitLeg &&
+            r.transfers < enrichedLocal[0].transfers
+        );
+        if (fewest) fewest.label = 'fewest_transfers';
+      }
+      applyComparisonInsights(enrichedLocal, routePreference);
+      return enrichedLocal;
     }
   }
 
@@ -2558,7 +2779,9 @@ export async function planRoutes(
       uniqueMap.set(key, r);
     }
   }
-  const uniqueRaw = Array.from(uniqueMap.values());
+  const uniqueRaw = Array.from(uniqueMap.values()).map((r) =>
+    enrichRouteTimingAndRisk(r, departureTimeMs)
+  );
 
   // In transit mode, a real walk (>= 0.75 km and >= 10 min) should never outrank a reasonable tram/bus/metro route.
   const preferTransitOverWalk =
@@ -2572,9 +2795,19 @@ export async function planRoutes(
           : 0)
       );
     }
+    const disruptionPenalty =
+      r.alerts.length > 0
+        ? routePreference === 'avoid_disruptions'
+          ? 45
+          : 8
+        : 0;
+    if (routePreference === 'least_walking') {
+      return r.walkingMinutes * 3 + r.totalDurationMinutes * 0.5 + disruptionPenalty;
+    }
     return (
       r.totalDurationMinutes +
-      (r.walkingMinutes > 14 ? (r.walkingMinutes - 14) * 0.65 : 0)
+      (r.walkingMinutes > 14 ? (r.walkingMinutes - 14) * 0.65 : 0) +
+      disruptionPenalty
     );
   };
 
@@ -2680,7 +2913,8 @@ export async function planRoutes(
     !trimmed.some((r) => r.id === walkAlt.id) &&
     maxOptions >= 2
   ) {
-    trimmed[trimmed.length - 1] = walkAlt;
+    trimmed[trimmed.length - 1] = enrichRouteTimingAndRisk(walkAlt, departureTimeMs);
   }
+  applyComparisonInsights(trimmed, routePreference);
   return trimmed;
 }

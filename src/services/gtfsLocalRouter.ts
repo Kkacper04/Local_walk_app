@@ -29,6 +29,7 @@ import type {
 import type {
   PlannedRoute,
   TransitLeg,
+  TransitRoutePreference,
   TransitStep,
 } from './transitRouting';
 
@@ -699,12 +700,14 @@ export async function planLocalGtfsRoutes(
     preferredVehicleTypes?: TransitVehicleType[];
     maxTransfers?: number;
     maxOptions?: number;
+    routePreference?: TransitRoutePreference;
     tripDelayMap?: Map<string, LocalDelayMatch>;
   }
 ): Promise<PlannedRoute[]> {
   const departureMs = options?.departureMs ?? Date.now();
   const maxTransfers = Math.max(0, Math.min(5, Math.round(options?.maxTransfers ?? 5)));
   const maxOptions = Math.max(1, Math.min(8, Math.round(options?.maxOptions ?? 6)));
+  const routePreference: TransitRoutePreference = options?.routePreference ?? 'fastest';
   const typeSet =
     options?.preferredVehicleTypes && options.preferredVehicleTypes.length > 0
       ? new Set(options.preferredVehicleTypes)
@@ -1216,16 +1219,28 @@ export async function planLocalGtfsRoutes(
     }
   }
 
-  candidates.sort(
-    (a, b) =>
-      a.totalDurationMinutes - b.totalDurationMinutes ||
-      a.transfers - b.transfers ||
-      a.walkingMinutes - b.walkingMinutes
-  );
+  if (routePreference === 'least_walking') {
+    candidates.sort(
+      (a, b) =>
+        a.walkingMinutes - b.walkingMinutes ||
+        a.totalDurationMinutes - b.totalDurationMinutes ||
+        a.transfers - b.transfers
+    );
+  } else {
+    candidates.sort(
+      (a, b) =>
+        a.totalDurationMinutes - b.totalDurationMinutes ||
+        a.transfers - b.transfers ||
+        a.walkingMinutes - b.walkingMinutes
+    );
+  }
 
   // Prune absurdly slow multi-transfer detours (e.g. 3h when a 50m route exists)
   // and strictly dominated routes with more transfers + slower time.
-  const fastestMin = candidates[0]?.totalDurationMinutes ?? Infinity;
+  const fastestMin = candidates.reduce(
+    (min, c) => Math.min(min, c.totalDurationMinutes),
+    Infinity
+  );
   const maxAllowedMin = Number.isFinite(fastestMin)
     ? Math.max(Math.round(fastestMin * 1.65), fastestMin + 25)
     : Infinity;
@@ -1254,5 +1269,28 @@ export async function planLocalGtfsRoutes(
     if (fewest) fewest.label = 'fewest_transfers';
   }
 
-  return pruned.slice(0, maxOptions);
+  const sliced = pruned.slice(0, maxOptions);
+  // Preserve the best least_walking candidate when slicing if it saves >= 3 min walking vs top route
+  if (pruned.length > maxOptions && sliced.length >= 2) {
+    let bestWalk: PlannedRoute | null = null;
+    for (const c of pruned) {
+      if (
+        !bestWalk ||
+        c.walkingMinutes < bestWalk.walkingMinutes ||
+        (c.walkingMinutes === bestWalk.walkingMinutes &&
+          c.totalDurationMinutes < bestWalk.totalDurationMinutes)
+      ) {
+        bestWalk = c;
+      }
+    }
+    if (
+      bestWalk &&
+      !sliced.some((r) => r.id === bestWalk!.id) &&
+      bestWalk.walkingMinutes <= sliced[0].walkingMinutes - 3
+    ) {
+      sliced[sliced.length - 1] = bestWalk;
+    }
+  }
+
+  return sliced;
 }

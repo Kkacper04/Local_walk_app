@@ -31,6 +31,7 @@ import {
   getLegDisplayColor,
   hasPublicTransitLeg,
   resolveDepartureBadge,
+  type ActiveTransitProgress,
 } from '../utils/navigationHelpers';
 import { formatElapsedTime, formatPaceOrSpeed, type NextRouteCue } from '../utils/tracking';
 import { AppDialog } from './AppDialog';
@@ -282,6 +283,7 @@ export interface ActiveNavigationHudProps {
   followUser: boolean;
   paused: boolean;
   nextCue: NextRouteCue | null;
+  transitProgress?: ActiveTransitProgress | null;
   onToggleFollow: () => void;
   onTogglePause: () => void;
   onExit: () => void;
@@ -300,6 +302,7 @@ export function ActiveNavigationHud({
   followUser,
   paused,
   nextCue,
+  transitProgress = null,
   onToggleFollow,
   onTogglePause,
   onExit,
@@ -463,6 +466,40 @@ export function ActiveNavigationHud({
             />
           </TouchableOpacity>
         </View>
+
+        {hasTransit && transitProgress && (
+          <View
+            style={[
+              styles.alightPill,
+              transitProgress.shouldPrepareToAlight && styles.alightPillUrgent,
+            ]}
+            accessibilityRole="alert"
+          >
+            <Feather
+              name={transitProgress.shouldPrepareToAlight ? 'bell' : 'map-pin'}
+              size={13}
+              color={
+                transitProgress.shouldPrepareToAlight
+                  ? COLORS.markerWaypoint
+                  : COLORS.accentLight
+              }
+            />
+            <Text
+              style={[
+                styles.alightText,
+                transitProgress.shouldPrepareToAlight && styles.alightTextUrgent,
+              ]}
+              numberOfLines={1}
+            >
+              {transitProgress.shouldPrepareToAlight
+                ? t.navAlightNextStop(transitProgress.alightStopName)
+                : t.navAlightInStops(
+                    transitProgress.stopsRemaining,
+                    transitProgress.alightStopName
+                  )}
+            </Text>
+          </View>
+        )}
 
         {isOffRoute && (
           <View style={styles.offRoutePill} accessibilityRole="alert">
@@ -883,6 +920,31 @@ const styles = StyleSheet.create({
     color: COLORS.markerWaypoint,
     fontSize: 11.5,
     ...FONTS.semibold,
+  },
+  alightPill: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(22, 28, 24, 0.95)',
+    borderWidth: 1,
+    borderColor: 'rgba(99, 166, 118, 0.35)',
+    borderRadius: RADIUS.pill,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+  },
+  alightPillUrgent: {
+    backgroundColor: 'rgba(38, 28, 16, 0.96)',
+    borderColor: 'rgba(229, 160, 55, 0.55)',
+  },
+  alightText: {
+    color: COLORS.textPrimary,
+    fontSize: 11.5,
+    ...FONTS.semibold,
+  },
+  alightTextUrgent: {
+    color: COLORS.markerWaypoint,
+    ...FONTS.bold,
   },
 
   bottomStrip: {

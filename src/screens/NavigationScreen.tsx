@@ -62,16 +62,20 @@ import {
   planRoutes,
   type PlannedRoute,
   type TravelMode,
+  type TransitRoutePreference,
 } from '../services/transitRouting';
 import {
   QUICK_WARSAW_DESTINATIONS,
   buildLiveVehiclesGeoJson,
   buildMetroNetworkGeoJson,
   buildRoutesGeoJSON,
+  computeActiveTransitProgress,
   computeRouteBounds,
   filterLiveVehiclesByMode,
+  findApproachingFirstLegVehicle,
   flattenRouteCoordinates,
   formatEtaMinutes,
+  formatStepDistance,
   formatVehicleAge,
   getLegDisplayColor,
   getLiveVehicleColor,
@@ -245,6 +249,8 @@ export function NavigationScreen({
   const [maxTransfers, setMaxTransfers] = useState<number>(
     draftState?.maxTransfers ?? 5
   );
+  const [routePreference, setRoutePreference] =
+    useState<TransitRoutePreference>('fastest');
   const [departureTimeMs, setDepartureTimeMs] = useState<number | null>(null);
   const [departureModalOpen, setDepartureModalOpen] = useState(false);
   const [routes, setRoutes] = useState<PlannedRoute[]>(draftState?.routes ?? []);
@@ -556,6 +562,7 @@ export function NavigationScreen({
       maxOptions: 6,
       departureTimeMs: departureTimeMs ?? Date.now(),
       maxTransfers: mode === 'transit' ? maxTransfers : undefined,
+      routePreference: mode === 'transit' ? routePreference : undefined,
       preferredVehicleTypes,
       signal: controller.signal,
     })
@@ -585,7 +592,7 @@ export function NavigationScreen({
     return () => {
       controller.abort();
     };
-  }, [origin, destination, mode, vehicleFilter, maxTransfers, departureTimeMs, retrySeq]);
+  }, [origin, destination, mode, vehicleFilter, maxTransfers, routePreference, departureTimeMs, retrySeq]);
 
   const selectedRoute = useMemo(
     () => routes.find((r) => r.id === selectedRouteId) ?? routes[0] ?? null,
@@ -900,14 +907,65 @@ export function NavigationScreen({
     [shouldShowLiveVehicles, showMetroOverlay, renderedLiveVehicles, vehicleFilter]
   );
 
+  const approachingFirstLegVehicle = useMemo(() => {
+    if (
+      !destination ||
+      !selectedRoute ||
+      !shouldShowLiveVehicles ||
+      showMetroOverlay ||
+      trackingActive
+    ) {
+      return null;
+    }
+    return findApproachingFirstLegVehicle(
+      selectedRoute,
+      filteredLiveVehicles,
+      vehicleMotionBearingRef.current
+    );
+  }, [
+    destination,
+    selectedRoute,
+    shouldShowLiveVehicles,
+    showMetroOverlay,
+    trackingActive,
+    filteredLiveVehicles,
+  ]);
+
+  const activeTrackingUserCoord = useMemo<LatLng | null>(() => {
+    const trailCoords = completedTrailGeoJSON?.geometry.coordinates;
+    if (Array.isArray(trailCoords) && trailCoords.length > 0) {
+      const last = trailCoords[trailCoords.length - 1];
+      if (
+        Array.isArray(last) &&
+        last.length >= 2 &&
+        Number.isFinite(last[0]) &&
+        Number.isFinite(last[1])
+      ) {
+        return { latitude: last[1], longitude: last[0] };
+      }
+    }
+    return gpsCoord;
+  }, [completedTrailGeoJSON, gpsCoord]);
+
+  const activeTransitProgress = useMemo(() => {
+    if (!trackingActive || !selectedRoute) return null;
+    return computeActiveTransitProgress(selectedRoute, activeTrackingUserCoord);
+  }, [trackingActive, selectedRoute, activeTrackingUserCoord]);
+
   const liveVehiclesGeoJSON = useMemo(
     () =>
       buildLiveVehiclesGeoJson(filteredLiveVehicles, {
         filter: vehicleFilter,
         selectedVehicleId: selectedVehicle?.id ?? null,
         motionBearings: vehicleMotionBearingRef.current,
+        radarVehicleId: approachingFirstLegVehicle?.vehicle.id ?? null,
       }),
-    [filteredLiveVehicles, vehicleFilter, selectedVehicle?.id]
+    [
+      filteredLiveVehicles,
+      vehicleFilter,
+      selectedVehicle?.id,
+      approachingFirstLegVehicle?.vehicle.id,
+    ]
   );
 
   const metroNetworkGeoJSON = useMemo(
@@ -1632,6 +1690,29 @@ export function NavigationScreen({
                 'text-halo-width': 0.75,
               }}
             />
+            {/* F3: Subtle cartographic radar ring for the user's approaching first-leg vehicle */}
+            <Layer
+              id="nav-live-vehicles-radar-halo"
+              type="circle"
+              filter={['==', ['get', 'isRadar'], 1]}
+              paint={{
+                'circle-radius': [
+                  'interpolate',
+                  ['linear'],
+                  ['zoom'],
+                  10,
+                  15,
+                  13,
+                  20,
+                  16,
+                  25,
+                ],
+                'circle-color': COLORS.accentLight,
+                'circle-opacity': 0.24,
+                'circle-stroke-width': 2.5,
+                'circle-stroke-color': COLORS.accentLight,
+              }}
+            />
             {/* Always-visible dedicated selected-vehicle layers (never decluttered) */}
             <Layer
               id="nav-live-vehicles-selected-halo"
@@ -1786,6 +1867,7 @@ export function NavigationScreen({
           mode={mode}
           vehicleFilter={vehicleFilter}
           maxTransfers={maxTransfers}
+          routePreference={routePreference}
           departureTimeMs={departureTimeMs}
           isLightMap={isLightMap}
           activeAlertsCount={activeAlertsCount}
@@ -1799,6 +1881,7 @@ export function NavigationScreen({
           onModeChange={setMode}
           onVehicleFilterChange={setVehicleFilter}
           onMaxTransfersChange={setMaxTransfers}
+          onRoutePreferenceChange={setRoutePreference}
           onPressDepartureTime={() => setDepartureModalOpen(true)}
           onOpenAlerts={() => setAlertsModalOpen(true)}
           onHeightChange={setSearchBarHeight}
@@ -1952,6 +2035,47 @@ export function NavigationScreen({
             />
           </TouchableOpacity>
         </View>
+      )}
+
+      {/* F3: Compact tappable First-Leg Vehicle Radar pill */}
+      {approachingFirstLegVehicle && !selectedVehicle && !trackingActive && (
+        <TouchableOpacity
+          style={[
+            styles.radarPill,
+            { bottom: tabBarHeight + sheetHeight + 14 },
+          ]}
+          onPress={() => {
+            const v = approachingFirstLegVehicle.vehicle;
+            setSelectedMetroStation(null);
+            setSelectedVehicle(v);
+            cameraRef.current?.flyTo({
+              center: [v.coordinate.longitude, v.coordinate.latitude],
+              zoom: 15,
+              duration: 500,
+            });
+          }}
+          activeOpacity={0.85}
+          hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+          accessibilityRole="button"
+          accessibilityLabel={t.navRadarApproaching(
+            getVehicleTypeDisplayName(approachingFirstLegVehicle.vehicleType, language).toLowerCase(),
+            approachingFirstLegVehicle.line,
+            formatStepDistance(approachingFirstLegVehicle.distanceMeters),
+            approachingFirstLegVehicle.etaMinutes
+          )}
+        >
+          <View style={styles.radarDot} />
+          <TransitIcon3D kind={approachingFirstLegVehicle.vehicleType} size={15} />
+          <Text style={styles.radarPillText} numberOfLines={1}>
+            {t.navRadarApproaching(
+              getVehicleTypeDisplayName(approachingFirstLegVehicle.vehicleType, language).toLowerCase(),
+              approachingFirstLegVehicle.line,
+              formatStepDistance(approachingFirstLegVehicle.distanceMeters),
+              approachingFirstLegVehicle.etaMinutes
+            )}
+          </Text>
+          <Feather name="crosshair" size={13} color={COLORS.accentLight} />
+        </TouchableOpacity>
       )}
 
       {selectedVehicle && shouldShowLiveVehicles && !showMetroOverlay && !trackingActive && (() => {
@@ -2142,6 +2266,7 @@ export function NavigationScreen({
           followUser={trackingFollowUser}
           paused={trackingPaused}
           nextCue={nextCue}
+          transitProgress={activeTransitProgress}
           onToggleFollow={toggleFollow}
           onTogglePause={togglePause}
           onExit={handleExitNavigation}
@@ -2666,6 +2791,40 @@ const styles = StyleSheet.create({
     shadowRadius: 10,
     elevation: 12,
     zIndex: 14,
+  },
+  radarPill: {
+    position: 'absolute',
+    left: 14,
+    right: 70,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    backgroundColor: 'rgba(22, 28, 24, 0.96)',
+    borderWidth: 1,
+    borderColor: 'rgba(99, 166, 118, 0.4)',
+    borderRadius: RADIUS.pill,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.32,
+    shadowRadius: 8,
+    elevation: 11,
+    zIndex: 13,
+  },
+  radarDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+    backgroundColor: COLORS.accentLight,
+  },
+  radarPillText: {
+    flex: 1,
+    minWidth: 0,
+    color: COLORS.textPrimary,
+    fontSize: 12,
+    ...FONTS.semibold,
+    fontVariant: ['tabular-nums'],
   },
   vehicleCardTopRow: {
     flexDirection: 'row',

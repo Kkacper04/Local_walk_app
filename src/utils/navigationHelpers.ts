@@ -1077,14 +1077,15 @@ export function filterLiveVehiclesByMode(
 export interface BuildLiveVehiclesGeoJsonOptions {
   filter?: TransitVehicleFilter;
   selectedVehicleId?: string | null;
+  radarVehicleId?: string | null;
   motionBearings?: Readonly<Record<string, number>>;
 }
 
 /**
  * Builds a MapLibre-ready GeoJSON FeatureCollection for live Warsaw GPS vehicles.
  * Safely drops entries with invalid coordinates, optionally filters by transit mode,
- * attaches MapLibre icon keys / heading / selection state, and preserves honest null
- * delays whenever no GTFS-matched delay is present.
+ * attaches MapLibre icon keys / heading / selection / radar highlight state, and preserves
+ * honest null delays whenever no GTFS-matched delay is present.
  */
 export function buildLiveVehiclesGeoJson(
   vehicles: readonly LiveVehiclePosition[],
@@ -1101,6 +1102,10 @@ export function buildLiveVehiclesGeoJson(
   const selectedId =
     typeof options?.selectedVehicleId === 'string' && options.selectedVehicleId.length > 0
       ? options.selectedVehicleId
+      : null;
+  const radarId =
+    typeof options?.radarVehicleId === 'string' && options.radarVehicleId.length > 0
+      ? options.radarVehicleId
       : null;
 
   for (const v of filtered) {
@@ -1150,6 +1155,7 @@ export function buildLiveVehiclesGeoJson(
         heading: normalizedHeading,
         hasHeading: hasValidHeading ? 1 : 0,
         selected: selectedId !== null && id === selectedId ? 1 : 0,
+        isRadar: radarId !== null && id === radarId ? 1 : 0,
         delayMinutes: safeDelay,
         status: safeDelay !== null && v.status ? v.status : null,
         updatedAt: typeof v.updatedAt === 'string' ? v.updatedAt : '',
@@ -1353,5 +1359,326 @@ export function buildRoutesGeoJSON(
     selectedWalkLegs: { type: 'FeatureCollection', features: selectedWalkFeatures },
     altLegs: { type: 'FeatureCollection', features: altFeatures },
     stops: { type: 'FeatureCollection', features: stopFeatures },
+  };
+}
+
+export interface ApproachingVehicleMatch {
+  vehicle: LiveVehiclePosition;
+  line: string;
+  vehicleType: 'tram' | 'bus';
+  distanceMeters: number;
+  etaMinutes: number;
+  boardingStopName: string;
+}
+
+export interface ActiveTransitProgress {
+  legIndex: number;
+  mode: TransitLegMode;
+  line?: string;
+  nextStopName: string;
+  alightStopName: string;
+  stopsRemaining: number;
+  distanceToAlightMeters: number;
+  shouldPrepareToAlight: boolean;
+}
+
+const RADAR_MAX_DISTANCE_M = 3000;
+const RADAR_PASSED_BEYOND_M = 180;
+const ACTIVE_TRANSIT_MAX_OFF_ROUTE_M = 1500;
+
+function isFiniteCoord(c: LatLng | null | undefined): c is LatLng {
+  return Boolean(
+    c &&
+      typeof c.latitude === 'number' &&
+      Number.isFinite(c.latitude) &&
+      typeof c.longitude === 'number' &&
+      Number.isFinite(c.longitude) &&
+      c.latitude >= -90 &&
+      c.latitude <= 90 &&
+      c.longitude >= -180 &&
+      c.longitude <= 180
+  );
+}
+
+function planarVectorMeters(from: LatLng, to: LatLng): { dx: number; dy: number; distM: number } {
+  const refLatRad = ((from.latitude + to.latitude) * 0.5 * Math.PI) / 180;
+  const mPerDegLon = 111_320 * Math.max(0.1, Math.cos(refLatRad));
+  const dx = (to.longitude - from.longitude) * mPerDegLon;
+  const dy = (to.latitude - from.latitude) * 111_320;
+  return { dx, dy, distM: Math.hypot(dx, dy) };
+}
+
+function compassBearingDeg(dx: number, dy: number): number {
+  return ((Math.atan2(dx, dy) * 180) / Math.PI + 360) % 360;
+}
+
+function smallestAngleDiffDeg(a: number, b: number): number {
+  return Math.abs((((a - b + 540) % 360) - 180));
+}
+
+function projectOntoPolylineMeters(
+  pt: LatLng,
+  polyline: readonly LatLng[]
+): { distM: number; alongM: number; totalM: number; cumDistM: number[] } {
+  const cumDistM: number[] = [0];
+  let totalM = 0;
+  for (let i = 1; i < polyline.length; i++) {
+    totalM += planarVectorMeters(polyline[i - 1], polyline[i]).distM;
+    cumDistM.push(totalM);
+  }
+
+  let bestDistM = Infinity;
+  let bestAlongM = 0;
+  for (let i = 0; i < polyline.length - 1; i++) {
+    const a = polyline[i];
+    const b = polyline[i + 1];
+    const seg = planarVectorMeters(a, b);
+    const ap = planarVectorMeters(a, pt);
+    const segLenSq = seg.dx * seg.dx + seg.dy * seg.dy;
+    const t =
+      segLenSq > 1e-6
+        ? Math.max(0, Math.min(1, (ap.dx * seg.dx + ap.dy * seg.dy) / segLenSq))
+        : 0;
+    const distM = Math.hypot(ap.dx - seg.dx * t, ap.dy - seg.dy * t);
+    if (distM < bestDistM) {
+      bestDistM = distM;
+      bestAlongM = cumDistM[i] + seg.distM * t;
+    }
+  }
+
+  return { distM: bestDistM, alongM: bestAlongM, totalM, cumDistM };
+}
+
+/**
+ * Matches the closest real live GPS tram or bus approaching the boarding stop of a
+ * planned route's first public transit leg (within 3000m, heading-aligned when heading
+ * or motionBearing is known, rejecting vehicles that have already passed >180m beyond
+ * the boarding stop toward the next stop). Zero fabricated positions or ETAs.
+ */
+export function findApproachingFirstLegVehicle(
+  route: PlannedRoute | null | undefined,
+  liveVehicles: readonly LiveVehiclePosition[],
+  motionBearings?: Readonly<Record<string, number>>
+): ApproachingVehicleMatch | null {
+  if (
+    !route ||
+    !Array.isArray(route.legs) ||
+    !Array.isArray(liveVehicles) ||
+    liveVehicles.length === 0
+  ) {
+    return null;
+  }
+
+  const firstTransitLeg = route.legs.find((l) => PUBLIC_TRANSIT_LEG_MODES.has(l.mode));
+  if (
+    !firstTransitLeg ||
+    (firstTransitLeg.mode !== 'tram' && firstTransitLeg.mode !== 'bus') ||
+    !firstTransitLeg.line?.trim() ||
+    !isFiniteCoord(firstTransitLeg.fromCoord)
+  ) {
+    return null;
+  }
+
+  const targetLine = firstTransitLeg.line.trim().toUpperCase();
+  const targetMode: 'tram' | 'bus' = firstTransitLeg.mode;
+  const boardCoord = firstTransitLeg.fromCoord;
+
+  // Determine the initial forward direction leaving the boarding stop
+  let nextRefCoord: LatLng | null = null;
+  if (Array.isArray(firstTransitLeg.intermediateStops)) {
+    for (const st of firstTransitLeg.intermediateStops) {
+      if (isFiniteCoord(st.coordinate) && planarVectorMeters(boardCoord, st.coordinate).distM >= 50) {
+        nextRefCoord = st.coordinate;
+        break;
+      }
+    }
+  }
+  if (!nextRefCoord && Array.isArray(firstTransitLeg.coordinates)) {
+    for (const c of firstTransitLeg.coordinates) {
+      if (isFiniteCoord(c) && planarVectorMeters(boardCoord, c).distM >= 50) {
+        nextRefCoord = c;
+        break;
+      }
+    }
+  }
+  if (!nextRefCoord && isFiniteCoord(firstTransitLeg.toCoord)) {
+    nextRefCoord = firstTransitLeg.toCoord;
+  }
+
+  const fwdVec = nextRefCoord ? planarVectorMeters(boardCoord, nextRefCoord) : null;
+  const hasFwdDir = Boolean(fwdVec && fwdVec.distM >= 30);
+  const fx = hasFwdDir ? fwdVec!.dx / fwdVec!.distM : 0;
+  const fy = hasFwdDir ? fwdVec!.dy / fwdVec!.distM : 0;
+  const legForwardBearing = hasFwdDir ? compassBearingDeg(fwdVec!.dx, fwdVec!.dy) : null;
+
+  let bestVehicle: LiveVehiclePosition | null = null;
+  let bestDistM = Infinity;
+
+  for (const v of liveVehicles) {
+    if (!v || v.vehicleType !== targetMode || !isFiniteCoord(v.coordinate)) continue;
+    if ((v.line ?? '').trim().toUpperCase() !== targetLine) continue;
+
+    const rel = planarVectorMeters(boardCoord, v.coordinate);
+    if (rel.distM > RADAR_MAX_DISTANCE_M) continue;
+
+    // Reject vehicles that already passed >180m beyond the boarding stop toward the next stop
+    if (hasFwdDir) {
+      const alongForwardM = rel.dx * fx + rel.dy * fy;
+      if (alongForwardM > RADAR_PASSED_BEYOND_M) {
+        continue;
+      }
+    }
+
+    const rawHeading =
+      typeof v.heading === 'number' && Number.isFinite(v.heading)
+        ? v.heading
+        : motionBearings &&
+            typeof motionBearings[v.id] === 'number' &&
+            Number.isFinite(motionBearings[v.id])
+          ? motionBearings[v.id]
+          : null;
+
+    if (rawHeading !== null) {
+      const normHeading = ((rawHeading % 360) + 360) % 360;
+      if (rel.distM >= 80) {
+        const bearingToBoard = compassBearingDeg(-rel.dx, -rel.dy);
+        const alignedToBoard = smallestAngleDiffDeg(normHeading, bearingToBoard) <= 75;
+        const alignedToLeg =
+          legForwardBearing !== null &&
+          smallestAngleDiffDeg(normHeading, legForwardBearing) <= 75;
+        if (!alignedToBoard && !alignedToLeg) {
+          continue;
+        }
+      } else if (
+        legForwardBearing !== null &&
+        smallestAngleDiffDeg(normHeading, legForwardBearing) > 95
+      ) {
+        continue;
+      }
+    }
+
+    if (rel.distM < bestDistM) {
+      bestDistM = rel.distM;
+      bestVehicle = v;
+    }
+  }
+
+  if (!bestVehicle || !Number.isFinite(bestDistM)) {
+    return null;
+  }
+
+  const speedMps =
+    typeof bestVehicle.speedMps === 'number' &&
+    Number.isFinite(bestVehicle.speedMps) &&
+    bestVehicle.speedMps >= 1.5 &&
+    bestVehicle.speedMps <= 20
+      ? bestVehicle.speedMps
+      : targetMode === 'tram'
+        ? 5.0
+        : 4.6;
+  const distanceMeters = Math.round(bestDistM);
+  const etaMinutes =
+    distanceMeters < 80 ? 0 : Math.max(1, Math.round(distanceMeters / speedMps / 60));
+
+  return {
+    vehicle: bestVehicle,
+    line: firstTransitLeg.line.trim(),
+    vehicleType: targetMode,
+    distanceMeters,
+    etaMinutes,
+    boardingStopName: firstTransitLeg.fromName || '',
+  };
+}
+
+/**
+ * Projects the user's live GPS coordinate onto the active public transit leg's
+ * ordered stops to compute exact stops remaining until the alight stop and
+ * whether to alert the user to prepare to alight (`<= 1` stop or `<= 250m`).
+ */
+export function computeActiveTransitProgress(
+  route: PlannedRoute | null | undefined,
+  userCoord: LatLng | null | undefined
+): ActiveTransitProgress | null {
+  if (!route || !Array.isArray(route.legs) || !isFiniteCoord(userCoord)) {
+    return null;
+  }
+
+  let bestMatch: {
+    legIndex: number;
+    leg: TransitLeg;
+    stops: { name: string; coord: LatLng }[];
+    distToLegM: number;
+  } | null = null;
+
+  for (let i = 0; i < route.legs.length; i++) {
+    const leg = route.legs[i];
+    if (!leg || !PUBLIC_TRANSIT_LEG_MODES.has(leg.mode)) continue;
+
+    const rawStops: { name: string; coord: LatLng }[] = [];
+    const pushStop = (name: string, coord: LatLng | null | undefined) => {
+      if (!isFiniteCoord(coord)) return;
+      const prev = rawStops[rawStops.length - 1];
+      if (prev && planarVectorMeters(prev.coord, coord).distM < 25) return;
+      rawStops.push({ name: name || '', coord });
+    };
+
+    pushStop(leg.fromName, leg.fromCoord);
+    if (Array.isArray(leg.intermediateStops)) {
+      for (const s of leg.intermediateStops) {
+        pushStop(s.name, s.coordinate);
+      }
+    }
+    pushStop(leg.toName, leg.toCoord);
+
+    if (rawStops.length < 2) continue;
+
+    const geom =
+      Array.isArray(leg.coordinates) && leg.coordinates.length >= 2
+        ? leg.coordinates.filter(isFiniteCoord)
+        : rawStops.map((s) => s.coord);
+    const distToLegM =
+      geom.length >= 2
+        ? projectOntoPolylineMeters(userCoord, geom).distM
+        : Math.min(...rawStops.map((s) => planarVectorMeters(userCoord, s.coord).distM));
+
+    if (distToLegM <= ACTIVE_TRANSIT_MAX_OFF_ROUTE_M && (!bestMatch || distToLegM < bestMatch.distToLegM)) {
+      bestMatch = { legIndex: i, leg, stops: rawStops, distToLegM };
+    }
+  }
+
+  if (!bestMatch) {
+    return null;
+  }
+
+  const { legIndex, leg, stops } = bestMatch;
+  const stopCoords = stops.map((s) => s.coord);
+  const proj = projectOntoPolylineMeters(userCoord, stopCoords);
+  const lastIdx = stops.length - 1;
+
+  let passedIdx = 0;
+  for (let i = 1; i <= lastIdx; i++) {
+    if (proj.alongM >= proj.cumDistM[i] - 40) {
+      passedIdx = i;
+    } else {
+      break;
+    }
+  }
+
+  const stopsRemaining = Math.max(0, lastIdx - passedIdx);
+  const nextStopIdx = Math.min(lastIdx, passedIdx + 1);
+  const distanceToAlightMeters = Math.round(
+    planarVectorMeters(userCoord, stops[lastIdx].coord).distM
+  );
+  const shouldPrepareToAlight = stopsRemaining <= 1 || distanceToAlightMeters <= 250;
+
+  return {
+    legIndex,
+    mode: leg.mode,
+    ...(leg.line ? { line: leg.line } : {}),
+    nextStopName: stops[nextStopIdx].name,
+    alightStopName: stops[lastIdx].name,
+    stopsRemaining,
+    distanceToAlightMeters,
+    shouldPrepareToAlight,
   };
 }

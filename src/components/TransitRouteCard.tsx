@@ -144,6 +144,30 @@ export function TransitRouteCard({
           ? COLORS.water
           : COLORS.textSecondary;
 
+  const hasLeaveCountdown =
+    hasLiveSched &&
+    typeof route.leaveInMinutes === 'number' &&
+    Number.isFinite(route.leaveInMinutes);
+  const leaveLabel = hasLeaveCountdown
+    ? route.leaveInMinutes! <= 0
+      ? t.navLeaveNow
+      : t.navLeaveInMin(route.leaveInMinutes!)
+    : '';
+  const transferRiskLabel =
+    hasTransit && route.transferRisk && typeof route.minTransferBufferMin === 'number'
+      ? route.transferRisk === 'risky'
+        ? t.navTransferRisky(route.minTransferBufferMin)
+        : route.transferRisk === 'tight'
+          ? t.navTransferTight(route.minTransferBufferMin)
+          : t.navTransferSafe(route.minTransferBufferMin)
+      : '';
+  const showSmartBadges =
+    hasTransit &&
+    (leaveLabel !== '' ||
+      route.avoidsDisruptions === true ||
+      route.isLeastWalking === true ||
+      transferRiskLabel !== '');
+
   return (
     <TouchableOpacity
       style={[styles.row, selected && styles.rowSelected]}
@@ -190,6 +214,113 @@ export function TransitRouteCard({
         <View style={styles.legsChain}>
           {displayLegs.map((leg, idx) => renderLegChip(leg, idx, displayLegs.length))}
         </View>
+
+        {/* F1 & F2: Live leave-countdown, WTP disruption avoidance, least-walking & transfer confidence */}
+        {showSmartBadges && (
+          <View style={styles.smartBadgesRow}>
+            {leaveLabel !== '' && (
+              <View
+                style={[
+                  styles.smartBadge,
+                  route.leaveInMinutes! <= 1
+                    ? styles.smartBadgeUrgent
+                    : styles.smartBadgeLeave,
+                ]}
+              >
+                <Feather
+                  name="clock"
+                  size={10.5}
+                  color={
+                    route.leaveInMinutes! <= 1
+                      ? COLORS.markerWaypoint
+                      : COLORS.accentLight
+                  }
+                />
+                <Text
+                  style={[
+                    styles.smartBadgeText,
+                    {
+                      color:
+                        route.leaveInMinutes! <= 1
+                          ? COLORS.markerWaypoint
+                          : COLORS.accentLight,
+                    },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {leaveLabel}
+                </Text>
+              </View>
+            )}
+
+            {route.avoidsDisruptions && (
+              <View style={[styles.smartBadge, styles.smartBadgeSafe]}>
+                <Feather name="shield" size={10.5} color={COLORS.accentLight} />
+                <Text
+                  style={[styles.smartBadgeText, { color: COLORS.accentLight }]}
+                  numberOfLines={1}
+                >
+                  {t.navBadgeAvoidsDisruptions}
+                </Text>
+              </View>
+            )}
+
+            {route.isLeastWalking && (
+              <View style={[styles.smartBadge, styles.smartBadgeWater]}>
+                <Ionicons name="walk" size={11} color={COLORS.water} />
+                <Text
+                  style={[styles.smartBadgeText, { color: COLORS.water }]}
+                  numberOfLines={1}
+                >
+                  {t.navBadgeLeastWalking}
+                </Text>
+              </View>
+            )}
+
+            {transferRiskLabel !== '' && (
+              <View
+                style={[
+                  styles.smartBadge,
+                  route.transferRisk === 'risky'
+                    ? styles.smartBadgeRisky
+                    : route.transferRisk === 'tight'
+                      ? styles.smartBadgeUrgent
+                      : styles.smartBadgeSafe,
+                ]}
+              >
+                <Feather
+                  name={
+                    route.transferRisk === 'safe' ? 'check-circle' : 'alert-triangle'
+                  }
+                  size={10.5}
+                  color={
+                    route.transferRisk === 'risky'
+                      ? COLORS.error
+                      : route.transferRisk === 'tight'
+                        ? COLORS.markerWaypoint
+                        : COLORS.accentLight
+                  }
+                />
+                <Text
+                  style={[
+                    styles.smartBadgeText,
+                    {
+                      color:
+                        route.transferRisk === 'risky'
+                          ? COLORS.error
+                          : route.transferRisk === 'tight'
+                            ? COLORS.markerWaypoint
+                            : COLORS.accentLight,
+                    },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {transferRiskLabel}
+                </Text>
+              </View>
+            )}
+          </View>
+        )}
 
         {/* Single crisp status + metadata line */}
         <View style={styles.metaLine}>
@@ -358,6 +489,40 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     alignItems: 'center',
     gap: 8,
+  },
+  smartBadgesRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 5,
+  },
+  smartBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 2.5,
+    borderRadius: RADIUS.pill,
+  },
+  smartBadgeLeave: {
+    backgroundColor: COLORS.accentSoft,
+  },
+  smartBadgeSafe: {
+    backgroundColor: COLORS.accentSoft,
+  },
+  smartBadgeWater: {
+    backgroundColor: COLORS.waterSoft,
+  },
+  smartBadgeUrgent: {
+    backgroundColor: 'rgba(229, 160, 55, 0.16)',
+  },
+  smartBadgeRisky: {
+    backgroundColor: COLORS.errorBg,
+  },
+  smartBadgeText: {
+    fontSize: 10.5,
+    ...FONTS.semibold,
+    fontVariant: ['tabular-nums'],
   },
   countdownText: {
     color: COLORS.accentLight,
