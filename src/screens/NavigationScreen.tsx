@@ -19,6 +19,7 @@ import {
   Linking,
   AppState,
   PanResponder,
+  NativeSyntheticEvent,
   useWindowDimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -33,6 +34,7 @@ import {
   Layer,
   type CameraRef,
   type LngLatBounds,
+  type PressEvent,
 } from '@maplibre/maplibre-react-native';
 import { Feather, Ionicons } from '@expo/vector-icons';
 
@@ -49,6 +51,8 @@ import {
   getMetroTypicalHeadwayMinutes,
   type TransitAlertsSnapshot,
   type LiveVehiclePosition,
+  type TransitStop,
+  type TransitVehicleType,
 } from '../services/ztmTransit';
 import {
   getGtfsDbStatus,
@@ -94,6 +98,7 @@ import {
 import { PlaceSearchModal } from '../components/PlaceSearchModal';
 import { OfflineGtfsModal } from '../components/OfflineGtfsModal';
 import { VehicleRouteModal } from '../components/VehicleRouteModal';
+import { StopDeparturesModal } from '../components/StopDeparturesModal';
 import { DepartureTimeModal } from '../components/DepartureTimeModal';
 import {
   buildResolvedVehicleRoute,
@@ -124,6 +129,7 @@ interface SelectedMetroStation {
   line: string;
   isTransfer: boolean;
   color: string;
+  coordinate: LatLng;
 }
 
 const MAP_THEME_STORAGE_KEY = '@WalkLoop_mapTheme';
@@ -277,6 +283,7 @@ export function NavigationScreen({
   selectedVehicleGeometryRef.current = selectedVehicleRoute?.geometry ?? null;
   const [selectedMetroStation, setSelectedMetroStation] =
     useState<SelectedMetroStation | null>(null);
+  const [departuresStop, setDeparturesStop] = useState<TransitStop | null>(null);
   const [hasLiveApiConfig, setHasLiveApiConfig] = useState<boolean>(() =>
     hasConfiguredLiveApi()
   );
@@ -926,6 +933,14 @@ export function NavigationScreen({
     const feat = event?.nativeEvent?.features?.[0];
     const props = feat?.properties;
     if (!props?.id || !props?.name) return;
+    const coords = feat?.geometry?.coordinates;
+    const coordinate: LatLng =
+      Array.isArray(coords) &&
+      coords.length >= 2 &&
+      Number.isFinite(coords[0]) &&
+      Number.isFinite(coords[1])
+        ? { latitude: Number(coords[1]), longitude: Number(coords[0]) }
+        : DEFAULT_WARSAW_CENTER;
     setSelectedVehicle(null);
     setSelectedMetroStation({
       id: String(props.id),
@@ -933,8 +948,91 @@ export function NavigationScreen({
       line: String(props.line ?? 'M1'),
       isTransfer: Number(props.isTransfer) === 1,
       color: typeof props.color === 'string' ? props.color : '#0052A5',
+      coordinate,
     });
   }, []);
+
+  const handlePressRouteStop = useCallback(
+    (event: any) => {
+      const feat = event?.nativeEvent?.features?.[0];
+      const props = feat?.properties;
+      const coords = feat?.geometry?.coordinates;
+      if (!props?.name || !Array.isArray(coords) || coords.length < 2) return;
+      const lat = Number(coords[1]);
+      const lng = Number(coords[0]);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+      const rawMode = String(props.mode ?? 'bus');
+      const vt: TransitVehicleType =
+        rawMode === 'metro' ||
+        rawMode === 'tram' ||
+        rawMode === 'bus' ||
+        rawMode === 'skm' ||
+        rawMode === 'wkd'
+          ? rawMode
+          : 'bus';
+      const lineStr = typeof props.line === 'string' ? props.line.trim() : '';
+      const stopCoord: LatLng = { latitude: lat, longitude: lng };
+      setDeparturesStop({
+        id: `route-stop-${lat.toFixed(4)}-${lng.toFixed(4)}`,
+        name: String(props.name),
+        vehicleTypes: [vt],
+        lines: lineStr ? [lineStr] : [],
+        coordinate: stopCoord,
+        distanceKm: getDistanceKm(effectiveOriginCoord, stopCoord),
+        source: vt === 'metro' ? 'metro_static' : 'overpass',
+      });
+    },
+    [effectiveOriginCoord]
+  );
+
+  const handleOpenMetroDepartures = useCallback(
+    (station: SelectedMetroStation) => {
+      const lines = station.line
+        .split('·')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      setDeparturesStop({
+        id: station.id,
+        name: station.name,
+        vehicleTypes: ['metro'],
+        lines: lines.length > 0 ? lines : ['M1'],
+        coordinate: station.coordinate,
+        distanceKm: getDistanceKm(effectiveOriginCoord, station.coordinate),
+        source: 'metro_static',
+      });
+    },
+    [effectiveOriginCoord]
+  );
+
+  const handleSetStopAsDestination = useCallback((stop: TransitStop) => {
+    setDeparturesStop(null);
+    setSelectedMetroStation(null);
+    setSelectedVehicle(null);
+    setRoutesSheetCollapsed(false);
+    setDestination({
+      label: stop.name,
+      coordinate: stop.coordinate,
+    });
+  }, []);
+
+  const handleMapLongPress = useCallback(
+    (event: NativeSyntheticEvent<PressEvent>) => {
+      if (trackingActive) return;
+      const { lngLat } = event.nativeEvent;
+      if (!Array.isArray(lngLat) || lngLat.length < 2) return;
+      const lng = Number(lngLat[0]);
+      const lat = Number(lngLat[1]);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+      setSelectedVehicle(null);
+      setSelectedMetroStation(null);
+      setRoutesSheetCollapsed(false);
+      setDestination({
+        label: `${t.navMapPinLabel} (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
+        coordinate: { latitude: lat, longitude: lng },
+      });
+    },
+    [trackingActive, t.navMapPinLabel]
+  );
 
   const handleToggleLiveVehicles = useCallback(() => {
     setLiveVehiclesEnabled((prev) => {
@@ -1060,6 +1158,18 @@ export function NavigationScreen({
     [fitCameraToCoords]
   );
 
+  const handlePressAltRoute = useCallback(
+    (event: any) => {
+      const routeId = event?.nativeEvent?.features?.[0]?.properties?.routeId;
+      if (!routeId) return;
+      const match = routes.find((r) => r.id === String(routeId));
+      if (match) {
+        handleSelectRoute(match);
+      }
+    },
+    [routes, handleSelectRoute]
+  );
+
   const handleStartNavigation = useCallback(async () => {
     if (!selectedRoute) return;
     const coords = flattenRouteCoordinates(selectedRoute);
@@ -1155,6 +1265,7 @@ export function NavigationScreen({
       <Map
         style={styles.map}
         mapStyle={MAP_STYLES[mapTheme]}
+        onLongPress={handleMapLongPress}
         onDidFinishLoadingMap={handleDidFinishLoadingMap}
         logo={false}
         attribution={false}
@@ -1172,8 +1283,13 @@ export function NavigationScreen({
 
         {locationGranted && <UserLocation />}
 
-        {/* Alternative (dimmed) route polylines */}
-        <GeoJSONSource id="nav-alt-legs" data={routesGeoJSON.altLegs}>
+        {/* Alternative (dimmed) route polylines — tappable to switch routes on the map */}
+        <GeoJSONSource
+          id="nav-alt-legs"
+          data={routesGeoJSON.altLegs}
+          onPress={handlePressAltRoute}
+          hitbox={{ top: 12, right: 12, bottom: 12, left: 12 }}
+        >
           <Layer
             id="nav-alt-legs-line"
             type="line"
@@ -1247,8 +1363,13 @@ export function NavigationScreen({
           </GeoJSONSource>
         )}
 
-        {/* Transit stop dots & endpoint labels */}
-        <GeoJSONSource id="nav-stops" data={routesGeoJSON.stops}>
+        {/* Transit stop dots & endpoint labels — tappable to open live departure board */}
+        <GeoJSONSource
+          id="nav-stops"
+          data={routesGeoJSON.stops}
+          onPress={handlePressRouteStop}
+          hitbox={{ top: 14, right: 14, bottom: 14, left: 14 }}
+        >
           <Layer
             id="nav-stops-circle"
             type="circle"
@@ -1982,6 +2103,18 @@ export function NavigationScreen({
                 </Text>
               </View>
               <TouchableOpacity
+                style={styles.vehicleDetailsBtn}
+                onPress={() => handleOpenMetroDepartures(selectedMetroStation)}
+                activeOpacity={0.8}
+                hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                accessibilityRole="button"
+                accessibilityLabel={t.stopDeparturesBtn}
+              >
+                <Text style={styles.vehicleDetailsBtnText}>
+                  {t.stopDeparturesBtn}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
                 style={styles.vehicleCloseBtn}
                 onPress={() => setSelectedMetroStation(null)}
                 hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
@@ -2329,6 +2462,13 @@ export function NavigationScreen({
         onClose={() => setVehicleRouteModalOpen(false)}
         onSwitchDirection={handleSwitchVehicleDirection}
         onSelectStop={handleSelectVehicleRouteStop}
+      />
+
+      <StopDeparturesModal
+        visible={departuresStop !== null}
+        stop={departuresStop}
+        onClose={() => setDeparturesStop(null)}
+        onSetDestination={handleSetStopAsDestination}
       />
 
       <OfflineGtfsModal

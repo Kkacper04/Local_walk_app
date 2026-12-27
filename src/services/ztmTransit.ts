@@ -472,6 +472,132 @@ async function fetchWarsawUmRawFeed(
   });
 }
 
+const WARSAW_PARTS_FORMATTER =
+  typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function'
+    ? (() => {
+        try {
+          return new Intl.DateTimeFormat('en-GB', {
+            timeZone: 'Europe/Warsaw',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hour12: false,
+          });
+        } catch {
+          return null;
+        }
+      })()
+    : null;
+
+function getWarsawOffsetMsFallback(utcMs: number): number {
+  const d = new Date(utcMs);
+  const year = d.getUTCFullYear();
+  // EU DST: last Sunday of March 01:00 UTC -> last Sunday of October 01:00 UTC
+  const lastSundayUtc = (monthZeroBased: number): number => {
+    const lastDay = new Date(Date.UTC(year, monthZeroBased + 1, 0, 1, 0, 0));
+    const dayOfWeek = lastDay.getUTCDay();
+    return Date.UTC(year, monthZeroBased + 1, -dayOfWeek, 1, 0, 0);
+  };
+  const dstStart = lastSundayUtc(2); // March
+  const dstEnd = lastSundayUtc(9); // October
+  return utcMs >= dstStart && utcMs < dstEnd ? 2 * 3600_000 : 1 * 3600_000;
+}
+
+function getWarsawOffsetMsAt(utcMs: number): number {
+  if (!WARSAW_PARTS_FORMATTER) {
+    return getWarsawOffsetMsFallback(utcMs);
+  }
+  try {
+    const parts = WARSAW_PARTS_FORMATTER.formatToParts(new Date(utcMs));
+    let year = 0;
+    let month = 0;
+    let day = 0;
+    let hour = 0;
+    let minute = 0;
+    let second = 0;
+    for (const p of parts) {
+      if (p.type === 'year') year = Number.parseInt(p.value, 10);
+      else if (p.type === 'month') month = Number.parseInt(p.value, 10);
+      else if (p.type === 'day') day = Number.parseInt(p.value, 10);
+      else if (p.type === 'hour') hour = Number.parseInt(p.value, 10) % 24;
+      else if (p.type === 'minute') minute = Number.parseInt(p.value, 10);
+      else if (p.type === 'second') second = Number.parseInt(p.value, 10);
+    }
+    if (year > 0 && month >= 1 && day >= 1) {
+      const asUtc = Date.UTC(year, month - 1, day, hour, minute, second);
+      const offset = asUtc - utcMs;
+      if (offset === 3600_000 || offset === 7200_000) {
+        return offset;
+      }
+    }
+  } catch {
+    // Fall through to deterministic EU DST rule
+  }
+  return getWarsawOffsetMsFallback(utcMs);
+}
+
+/**
+ * Parses a Warsaw UM local timestamp (`YYYY-MM-DD HH:mm:ss`, no timezone suffix)
+ * explicitly in `Europe/Warsaw` (CET UTC+1 / CEST UTC+2, including DST boundaries)
+ * and returns a normalized ISO-8601 UTC string, or `null` if malformed.
+ * If `raw` already includes an explicit timezone offset (`Z` or `±HH:MM`), parses it directly.
+ */
+export function parseWarsawLocalTimestamp(raw: string): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed)) {
+    const ms = Date.parse(trimmed);
+    return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+  }
+
+  const m = trimmed.match(
+    /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?$/
+  );
+  if (!m) return null;
+
+  const year = Number.parseInt(m[1], 10);
+  const month = Number.parseInt(m[2], 10);
+  const day = Number.parseInt(m[3], 10);
+  const hour = Number.parseInt(m[4], 10);
+  const minute = Number.parseInt(m[5], 10);
+  const second = Number.parseInt(m[6], 10);
+  const millis = m[7] ? Number.parseInt(m[7].padEnd(3, '0'), 10) : 0;
+
+  if (
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31 ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59
+  ) {
+    return null;
+  }
+
+  const guessUtc = Date.UTC(year, month - 1, day, hour, minute, second, millis);
+  const check = new Date(guessUtc);
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+
+  // Two-pass offset refinement handles CET<->CEST DST transition boundaries cleanly
+  const offset1 = getWarsawOffsetMsAt(guessUtc);
+  const utc1 = guessUtc - offset1;
+  const offset2 = getWarsawOffsetMsAt(utc1);
+  const exactUtc = guessUtc - offset2;
+  return Number.isFinite(exactUtc) ? new Date(exactUtc).toISOString() : null;
+}
+
 /**
  * Parses official Warsaw City Hall (`dane.um.warszawa.pl` direct JSON array or
  * legacy `api.um.warszawa.pl` `{ result: [...] }`) payload into normalized
@@ -521,12 +647,13 @@ export function parseWarsawUmVehicles(
     const rawTime = typeof rec.Time === 'string' ? rec.Time.trim() : '';
     let updatedIso = new Date(nowMs).toISOString();
     if (rawTime) {
-      const parsedMs = Date.parse(rawTime.replace(' ', 'T'));
-      if (Number.isFinite(parsedMs)) {
+      const parsedIso = parseWarsawLocalTimestamp(rawTime);
+      const parsedMs = parsedIso ? Date.parse(parsedIso) : Number.NaN;
+      if (parsedIso && Number.isFinite(parsedMs)) {
         if (Math.abs(nowMs - parsedMs) > maxStaleMs && parsedMs < nowMs) {
           continue;
         }
-        updatedIso = new Date(parsedMs).toISOString();
+        updatedIso = parsedIso;
         if (latestMs === null || parsedMs > latestMs) {
           latestMs = parsedMs;
         }

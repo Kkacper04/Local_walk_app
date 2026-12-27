@@ -107,32 +107,96 @@ function formatClockHHMM(ms: number): string {
 function getVehicleSpeedProfile(vehicleType: TransitVehicleType): {
   speedKmPerMin: number;
   dwellMin: number;
+  minKmh: number;
+  maxKmh: number;
 } {
   switch (vehicleType) {
     case 'metro':
-      return { speedKmPerMin: 34 / 60, dwellMin: 0.45 };
+      return { speedKmPerMin: 34 / 60, dwellMin: 0.45, minKmh: 18, maxKmh: 60 };
     case 'skm':
     case 'wkd':
-      return { speedKmPerMin: 38 / 60, dwellMin: 0.5 };
+      return { speedKmPerMin: 38 / 60, dwellMin: 0.5, minKmh: 20, maxKmh: 70 };
     case 'tram':
-      return { speedKmPerMin: 18.5 / 60, dwellMin: 0.45 };
+      return { speedKmPerMin: 18.5 / 60, dwellMin: 0.45, minKmh: 10, maxKmh: 38 };
     case 'bus':
     default:
-      return { speedKmPerMin: 20.0 / 60, dwellMin: 0.4 };
+      return { speedKmPerMin: 20.0 / 60, dwellMin: 0.4, minKmh: 10, maxKmh: 45 };
   }
+}
+
+const POLYLINE_SNAP_MAX_KM = 0.15;
+
+interface PolylineMetricIndex {
+  points: readonly LatLng[];
+  segKm: number[];
+  cumKm: number[];
+  kmPerDegLon: number;
+}
+
+function buildPolylineMetricIndex(polyline: readonly LatLng[]): PolylineMetricIndex | null {
+  if (!Array.isArray(polyline) || polyline.length < 2) return null;
+  const segKm: number[] = [];
+  const cumKm: number[] = [0];
+  let total = 0;
+  for (let i = 1; i < polyline.length; i++) {
+    const d = getDistanceKm(polyline[i - 1], polyline[i]);
+    segKm.push(d);
+    total += d;
+    cumKm.push(total);
+  }
+  if (total <= 0) return null;
+  const refLatRad = (polyline[0].latitude * Math.PI) / 180;
+  return {
+    points: polyline,
+    segKm,
+    cumKm,
+    kmPerDegLon: 111.32 * Math.max(0.1, Math.cos(refLatRad)),
+  };
+}
+
+function projectOntoPolylineKm(
+  pt: LatLng,
+  index: PolylineMetricIndex
+): { alongKm: number; distKm: number } {
+  const kmPerDegLat = 111.32;
+  const kmPerDegLon = index.kmPerDegLon;
+  let bestDistKm = Infinity;
+  let bestAlongKm = 0;
+
+  for (let i = 0; i < index.segKm.length; i++) {
+    const a = index.points[i];
+    const b = index.points[i + 1];
+    const abx = (b.longitude - a.longitude) * kmPerDegLon;
+    const aby = (b.latitude - a.latitude) * kmPerDegLat;
+    const apx = (pt.longitude - a.longitude) * kmPerDegLon;
+    const apy = (pt.latitude - a.latitude) * kmPerDegLat;
+    const abLenSq = abx * abx + aby * aby;
+    const t =
+      abLenSq > 0 ? Math.max(0, Math.min(1, (apx * abx + apy * aby) / abLenSq)) : 0;
+    const distKm = Math.hypot(apx - abx * t, apy - aby * t);
+    if (distKm < bestDistKm) {
+      bestDistKm = distKm;
+      bestAlongKm = index.cumKm[i] + index.segKm[i] * t;
+    }
+  }
+
+  return { alongKm: bestAlongKm, distKm: bestDistKm };
 }
 
 /**
  * Projects a vehicle's position onto an ordered list of stops to determine
  * which stops are already passed, which stop is next, and estimated arrival
  * minutes + clock times (`etaMinutes`, `etaClock`) for every upcoming stop.
+ * Measures distances along `direction.geometry` when available and blends
+ * live `speedMps` (1.5..25 m/s) with baseline mode speed for sharper ETAs.
  */
 export function resolveVehicleProgress(
   vehicleCoord: LatLng,
   direction: VehicleRouteDirection,
   headingDeg?: number,
   vehicleType: TransitVehicleType = 'tram',
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  speedMps?: number
 ): {
   stops: VehicleRouteStop[];
   nextStopIndex: number;
@@ -207,7 +271,46 @@ export function resolveVehicleProgress(
     headingAlignmentScore = Math.cos((diff * Math.PI) / 180);
   }
 
-  const { speedKmPerMin, dwellMin } = getVehicleSpeedProfile(vehicleType);
+  const { speedKmPerMin, dwellMin, minKmh, maxKmh } = getVehicleSpeedProfile(vehicleType);
+  const hasLiveSpeed =
+    typeof speedMps === 'number' &&
+    Number.isFinite(speedMps) &&
+    speedMps >= 1.5 &&
+    speedMps <= 25;
+  const clampedLiveKmPerMin = hasLiveSpeed
+    ? Math.max(minKmh, Math.min(maxKmh, speedMps * 3.6)) / 60
+    : speedKmPerMin;
+  const nextLegSpeedKmPerMin = hasLiveSpeed
+    ? 0.55 * clampedLiveKmPerMin + 0.45 * speedKmPerMin
+    : speedKmPerMin;
+  const laterLegSpeedKmPerMin = hasLiveSpeed
+    ? 0.3 * clampedLiveKmPerMin + 0.7 * speedKmPerMin
+    : speedKmPerMin;
+
+  const polyIndex = buildPolylineMetricIndex(direction.geometry);
+  const vehProj = polyIndex ? projectOntoPolylineKm(vehicleCoord, polyIndex) : null;
+  const stopProjs = polyIndex
+    ? rawStops.map((s) => projectOntoPolylineKm(s.coordinate, polyIndex))
+    : null;
+
+  const measureLegKm = (
+    fromCoord: LatLng,
+    toCoord: LatLng,
+    fromProj: { alongKm: number; distKm: number } | null,
+    toProj: { alongKm: number; distKm: number } | null
+  ): number => {
+    if (
+      fromProj &&
+      toProj &&
+      fromProj.distKm <= POLYLINE_SNAP_MAX_KM &&
+      toProj.distKm <= POLYLINE_SNAP_MAX_KM &&
+      toProj.alongKm > fromProj.alongKm
+    ) {
+      return toProj.alongKm - fromProj.alongKm;
+    }
+    return getDistanceKm(fromCoord, toCoord) * 1.15;
+  };
+
   let cumMin = 0;
   let lastEtaMin: number | null = null;
 
@@ -219,14 +322,24 @@ export function resolveVehicleProgress(
 
     if (!passed) {
       if (isNext) {
-        const distToNextKm = getDistanceKm(vehicleCoord, s.coordinate);
-        // Multiply straight-line distance by 1.15 urban track/street winding factor
-        cumMin = (distToNextKm * 1.15) / speedKmPerMin;
+        const legKm = measureLegKm(
+          vehicleCoord,
+          s.coordinate,
+          vehProj,
+          stopProjs ? stopProjs[idx] : null
+        );
+        cumMin = legKm / nextLegSpeedKmPerMin;
       } else {
-        const segKm = getDistanceKm(rawStops[idx - 1].coordinate, s.coordinate);
-        cumMin += dwellMin + (segKm * 1.15) / speedKmPerMin;
+        const segKm = measureLegKm(
+          rawStops[idx - 1].coordinate,
+          s.coordinate,
+          stopProjs ? stopProjs[idx - 1] : null,
+          stopProjs ? stopProjs[idx] : null
+        );
+        cumMin += dwellMin + segKm / laterLegSpeedKmPerMin;
       }
-      etaMinutes = Math.max(0, Math.round(cumMin));
+      const rounded = Math.max(0, Math.round(cumMin));
+      etaMinutes = lastEtaMin !== null ? Math.max(lastEtaMin, rounded) : rounded;
       etaClock = formatClockHHMM(nowMs + etaMinutes * 60_000);
       lastEtaMin = etaMinutes;
     }
@@ -301,7 +414,8 @@ export function buildResolvedVehicleRoute(
   directions: VehicleRouteDirection[],
   source: 'gtfs_sqlite' | 'overpass_osm' | 'curated_tram_network',
   directionIndex: number,
-  headingDeg?: number
+  headingDeg?: number,
+  speedMps?: number
 ): ResolvedVehicleRoute | null {
   if (directions.length === 0) return null;
   const safeIdx = ((directionIndex % directions.length) + directions.length) % directions.length;
@@ -310,7 +424,9 @@ export function buildResolvedVehicleRoute(
     vehicleCoord,
     dir,
     headingDeg,
-    vehicleType
+    vehicleType,
+    Date.now(),
+    speedMps
   );
   const geometry =
     dir.geometry.length >= 2
@@ -713,7 +829,7 @@ function getCuratedTramDirections(line: string): VehicleRouteDirection[] {
  * for a live Warsaw tram or bus.
  */
 export async function fetchVehicleLineRoute(
-  vehicle: Pick<LiveVehiclePosition, 'line' | 'vehicleType' | 'coordinate' | 'heading' | 'tripId'>,
+  vehicle: Pick<LiveVehiclePosition, 'line' | 'vehicleType' | 'coordinate' | 'heading' | 'tripId' | 'speedMps'>,
   options?: {
     headingOverrideDeg?: number;
     signal?: AbortSignal;
@@ -745,7 +861,8 @@ export async function fetchVehicleLineRoute(
       cached.directions,
       cached.source,
       dirIdx,
-      headingDeg
+      headingDeg,
+      vehicle.speedMps
     );
   }
 
@@ -765,7 +882,8 @@ export async function fetchVehicleLineRoute(
       gtfsDirs,
       'gtfs_sqlite',
       dirIdx,
-      headingDeg
+      headingDeg,
+      vehicle.speedMps
     );
   }
 
@@ -789,7 +907,8 @@ export async function fetchVehicleLineRoute(
       osmDirs,
       'overpass_osm',
       dirIdx,
-      headingDeg
+      headingDeg,
+      vehicle.speedMps
     );
   }
 
@@ -814,7 +933,8 @@ export async function fetchVehicleLineRoute(
         curatedDirs,
         'curated_tram_network',
         dirIdx,
-        headingDeg
+        headingDeg,
+        vehicle.speedMps
       );
     }
   }

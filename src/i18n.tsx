@@ -202,6 +202,13 @@ export interface Translations {
   navCollapseRoutes: string;
   navExpandRoutes: string;
   navRoutesCount: (n: number) => string;
+  navMapPinLabel: string;
+  stopDeparturesBtn: string;
+  stopDeparturesTitle: string;
+  stopDeparturesLoading: string;
+  stopDeparturesEmpty: string;
+  stopDeparturesEmptyHint: string;
+  stopSetAsDestination: string;
   navStepsTitle: string;
   navWalkTotal: (min: number) => string;
   navArriveBy: (clock: string) => string;
@@ -523,6 +530,13 @@ const translations: Record<Language, Translations> = {
       }
       return `${n} tras`;
     },
+    navMapPinLabel: 'Punkt na mapie',
+    stopDeparturesBtn: 'Odjazdy',
+    stopDeparturesTitle: 'Najbliższe odjazdy',
+    stopDeparturesLoading: 'Pobieranie odjazdów…',
+    stopDeparturesEmpty: 'Brak najbliższych odjazdów dla tego przystanku.',
+    stopDeparturesEmptyHint: 'Pobierz rozkład offline GTFS lub włącz GPS na żywo, aby zobaczyć odjazdy.',
+    stopSetAsDestination: 'Ustaw jako cel',
     navStepsTitle: 'Plan krok po kroku',
     navWalkTotal: (min: number) => `${min} min pieszo`,
     navArriveBy: (clock: string) => `Przyjazd ${clock}`,
@@ -828,6 +842,13 @@ const translations: Record<Language, Translations> = {
     navCollapseRoutes: 'Hide routes',
     navExpandRoutes: 'Show routes',
     navRoutesCount: (n: number) => (n === 1 ? '1 route' : `${n} routes`),
+    navMapPinLabel: 'Dropped pin',
+    stopDeparturesBtn: 'Departures',
+    stopDeparturesTitle: 'Upcoming departures',
+    stopDeparturesLoading: 'Loading departures…',
+    stopDeparturesEmpty: 'No upcoming departures for this stop.',
+    stopDeparturesEmptyHint: 'Download the offline GTFS timetable or enable live GPS to see departures.',
+    stopSetAsDestination: 'Set as destination',
     navStepsTitle: 'Step-by-step plan',
     navWalkTotal: (min: number) => `${min} min walk`,
     navArriveBy: (clock: string) => `Arrive ${clock}`,
