@@ -22,6 +22,12 @@ export interface BusLineCorridor {
 export const WARSAW_BUS_COLOR = '#2B7A9E';
 
 const B: Record<string, BusStop> = {
+  mlociny_uksw: { id: 'bus-mlociny-uksw', name: 'Młociny-UKSW', coordinate: { latitude: 52.3042, longitude: 20.9205 } },
+  heroldow: { id: 'bus-heroldow', name: 'Heroldów', coordinate: { latitude: 52.2995, longitude: 20.9235 } },
+  metro_mlociny: { id: 'bus-metro-mlociny', name: 'Metro Młociny', coordinate: { latitude: 52.2907, longitude: 20.9293 } },
+  metro_wawrzyszew: { id: 'bus-metro-wawrzyszew', name: 'Metro Wawrzyszew', coordinate: { latitude: 52.2862, longitude: 20.9394 } },
+  metro_slodowiec: { id: 'bus-metro-slodowiec', name: 'Metro Słodowiec', coordinate: { latitude: 52.2768, longitude: 20.9600 } },
+  metro_marymont: { id: 'bus-metro-marymont', name: 'Metro Marymont', coordinate: { latitude: 52.2718, longitude: 20.9718 } },
   pl_wilsona: { id: 'bus-pl-wilsona', name: 'Pl. Wilsona', coordinate: { latitude: 52.2691, longitude: 20.9852 } },
   dw_gdanski: { id: 'bus-dw-gdanski', name: 'Dworzec Gdański', coordinate: { latitude: 52.2582, longitude: 20.9945 } },
   muranowska: { id: 'bus-muranowska', name: 'Muranowska', coordinate: { latitude: 52.2537, longitude: 20.9996 } },
@@ -56,6 +62,31 @@ function seq(...keys: (keyof typeof B)[]): BusStop[] {
 }
 
 export const WARSAW_BUS_LINES: readonly BusLineCorridor[] = [
+  {
+    line: '114',
+    color: WARSAW_BUS_COLOR,
+    avgMinutesPerStop: 2.2,
+    stops: seq(
+      'mlociny_uksw',
+      'heroldow',
+      'metro_mlociny',
+      'metro_wawrzyszew',
+      'metro_slodowiec',
+      'metro_marymont',
+      'pl_wilsona'
+    ),
+  },
+  {
+    line: '181',
+    color: WARSAW_BUS_COLOR,
+    avgMinutesPerStop: 2.2,
+    stops: seq(
+      'mlociny_uksw',
+      'heroldow',
+      'metro_mlociny',
+      'pl_wilsona'
+    ),
+  },
   {
     line: '116',
     color: WARSAW_BUS_COLOR,

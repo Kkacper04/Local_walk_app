@@ -850,6 +850,10 @@ export async function planLocalGtfsRoutes(
       const depSec = normalizedDepSec + delaySec;
       const needBy = entry.timeSec + (k > 1 ? TRANSFER_BUFFER_SEC : 0);
       if (depSec < needBy) continue;
+      // Cap single-stop wait time to 35 min (60 min overnight) so multi-transfer "Any"
+      // searches never sit for hours waiting at a transfer stop and turn a 50m trip into 3h.
+      const maxWaitSec = includeOvernight ? 3600 : 2100;
+      if (depSec - needBy > maxWaitSec) continue;
 
       const groupKey = `${b.stop_id}|${b.route_id}|${b.headsign}`;
       const existing = chosenTrips.get(groupKey);
@@ -1219,13 +1223,36 @@ export async function planLocalGtfsRoutes(
       a.walkingMinutes - b.walkingMinutes
   );
 
-  if (candidates.length > 0) {
-    candidates[0].label = 'fastest';
-    const fewest = candidates.find(
-      (r) => r.id !== candidates[0].id && r.transfers < candidates[0].transfers
+  // Prune absurdly slow multi-transfer detours (e.g. 3h when a 50m route exists)
+  // and strictly dominated routes with more transfers + slower time.
+  const fastestMin = candidates[0]?.totalDurationMinutes ?? Infinity;
+  const maxAllowedMin = Number.isFinite(fastestMin)
+    ? Math.max(Math.round(fastestMin * 1.65), fastestMin + 25)
+    : Infinity;
+  const pruned: PlannedRoute[] = [];
+  for (const c of candidates) {
+    if (c.totalDurationMinutes > maxAllowedMin) continue;
+    if (
+      c.transfers > 0 &&
+      pruned.some(
+        (better) =>
+          better.transfers < c.transfers &&
+          c.totalDurationMinutes >= better.totalDurationMinutes + 3 &&
+          c.walkingMinutes >= better.walkingMinutes - 4
+      )
+    ) {
+      continue;
+    }
+    pruned.push(c);
+  }
+
+  if (pruned.length > 0) {
+    pruned[0].label = 'fastest';
+    const fewest = pruned.find(
+      (r) => r.id !== pruned[0].id && r.transfers < pruned[0].transfers
     );
     if (fewest) fewest.label = 'fewest_transfers';
   }
 
-  return candidates.slice(0, maxOptions);
+  return pruned.slice(0, maxOptions);
 }

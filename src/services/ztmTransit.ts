@@ -2288,7 +2288,8 @@ export async function fetchSurfaceRouteGeometry(
     throw createAbortError();
   }
 
-  // 1. For tram legs, try Overpass railway=tram track graph in padded bbox
+  // 1. For tram legs, try Overpass railway=tram track graph in padded bbox.
+  // Trams MUST NEVER fall back to car-road OSRM routing (which draws trams off tracks).
   if (mode === 'tram') {
     const cacheKey = `${from.latitude.toFixed(3)},${from.longitude.toFixed(3)}->${to.latitude.toFixed(3)},${to.longitude.toFixed(3)}`;
     const cached = cachedTramTrackPaths.get(cacheKey);
@@ -2296,18 +2297,29 @@ export async function fetchSurfaceRouteGeometry(
       return cached.result;
     }
 
-    const pad = 0.008;
-    const south = Math.max(-90, Math.min(from.latitude, to.latitude) - pad).toFixed(5);
-    const north = Math.min(90, Math.max(from.latitude, to.latitude) + pad).toFixed(5);
-    const west = Math.max(-180, Math.min(from.longitude, to.longitude) - pad).toFixed(5);
-    const east = Math.min(180, Math.max(from.longitude, to.longitude) + pad).toFixed(5);
-    const query = `[out:json][timeout:4];way["railway"="tram"](${south},${west},${north},${east});out geom;`;
+    const pad = 0.012;
+    const allPts = [from, ...(options?.intermediateStops ?? []).filter(isValidLatLng), to];
+    let minLat = from.latitude;
+    let maxLat = from.latitude;
+    let minLon = from.longitude;
+    let maxLon = from.longitude;
+    for (const pt of allPts) {
+      if (pt.latitude < minLat) minLat = pt.latitude;
+      if (pt.latitude > maxLat) maxLat = pt.latitude;
+      if (pt.longitude < minLon) minLon = pt.longitude;
+      if (pt.longitude > maxLon) maxLon = pt.longitude;
+    }
+    const south = Math.max(-90, minLat - pad).toFixed(5);
+    const north = Math.min(90, maxLat + pad).toFixed(5);
+    const west = Math.max(-180, minLon - pad).toFixed(5);
+    const east = Math.min(180, maxLon + pad).toFixed(5);
+    const query = `[out:json][timeout:5];way["railway"="tram"](${south},${west},${north},${east});out geom;`;
     const body = `data=${encodeURIComponent(query)}`;
 
     for (const endpoint of WARSAW_TRANSIT_DATA_SOURCES.overpassEndpoints) {
       if (options?.signal?.aborted) throw createAbortError();
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), TRAM_OVERPASS_TIMEOUT_MS);
+      const timeoutId = setTimeout(() => controller.abort(), TRAM_OVERPASS_TIMEOUT_MS + 1500);
       const onExternalAbort = () => controller.abort();
       options?.signal?.addEventListener('abort', onExternalAbort, { once: true });
 
@@ -2340,6 +2352,15 @@ export async function fetchSurfaceRouteGeometry(
         options?.signal?.removeEventListener('abort', onExternalAbort);
       }
     }
+
+    // Do NOT route trams onto car streets via OSRM routed-car: return ordered tram stops instead
+    const stopCoords = allPts.length >= 2 ? allPts : [from, to];
+    const approxKm = Math.max(0.05, measurePolylineKm(stopCoords));
+    return {
+      coordinates: stopCoords,
+      distanceKm: approxKm,
+      isRealGeometry: false,
+    };
   }
 
   // 2. Street/bridge geometry via OSRM routed-car (for bus, tram fallback, or unmapped rail)

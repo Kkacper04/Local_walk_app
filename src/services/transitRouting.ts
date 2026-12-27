@@ -1153,7 +1153,9 @@ async function buildSurfaceTransitRoute(
   const fallbackLine = startStop.lines.find((line) =>
     lineMatchesVehicleType(line, vehicleType)
   );
-  const lineLabel = sharedLine ?? fallbackLine ?? (isTram ? 'TRAM' : 'BUS');
+  // Never emit unlabeled generic 'BUS' or 'TRAM' cards when no real line number is known.
+  const lineLabel = sharedLine ?? fallbackLine;
+  if (!lineLabel) return null;
   const speedKmh = isTram ? TRAM_SPEED_KMH : BUS_SPEED_KMH;
 
   const [accessRes, egressRes, surfaceGeom] = await Promise.all([
@@ -1675,8 +1677,13 @@ export function findMultiTransferItineraries(
   for (let i = 0; i < occs.length; i++) {
     if (startDists[i] > maxAccessWalkKm) continue;
     const walkMin = (startDists[i] * 1.25 / WALK_SPEED_KMH) * 60;
-    // Penalize long access walks (>0.85 km) so a short bus/tram feeder beats a 25-min walk
-    const walkDiscomfort = startDists[i] > 0.85 ? walkMin * 0.45 : 0;
+    // Penalize long access walks (>0.85 km, steeper >1.3 km) so a short bus/tram feeder beats a 20+ min walk
+    const walkDiscomfort =
+      startDists[i] > 1.3
+        ? walkMin * 0.95
+        : startDists[i] > 0.85
+          ? walkMin * 0.55
+          : 0;
     const state = i * stride;
     const cost = walkMin + walkDiscomfort + 3;
     if (cost < distCost[state]) {
@@ -1704,7 +1711,12 @@ export function findMultiTransferItineraries(
 
     if (endDists[nodeIdx] <= maxAccessWalkKm) {
       const egressMin = (endDists[nodeIdx] * 1.25 / WALK_SPEED_KMH) * 60;
-      const egressDiscomfort = endDists[nodeIdx] > 0.85 ? egressMin * 0.45 : 0;
+      const egressDiscomfort =
+        endDists[nodeIdx] > 1.3
+          ? egressMin * 0.95
+          : endDists[nodeIdx] > 0.85
+            ? egressMin * 0.55
+            : 0;
       const totalMin = actualMin[curr.state] + egressMin;
       bestGoals.push({
         state: curr.state,
@@ -1825,6 +1837,21 @@ export function findMultiTransferItineraries(
     }
 
     if (invalidPath || legs.length === 0) continue;
+    // Reject nonsensical multi-leg detours where the final transit leg takes the rider
+    // further away from the destination than its boarding stop.
+    if (legs.length >= 2) {
+      const lastLeg = legs[legs.length - 1];
+      const boardToDest = getDistanceKm(lastLeg.fromStop.coordinate, destination);
+      const alightToDest = getDistanceKm(lastLeg.toStop.coordinate, destination);
+      if (alightToDest > boardToDest + 0.15) continue;
+    }
+    // Never emit multi-hour detours when a much faster itinerary already exists
+    if (
+      itineraries.length > 0 &&
+      goal.totalMin > Math.max(itineraries[0].estimatedTotalMin * 1.55, itineraries[0].estimatedTotalMin + 20)
+    ) {
+      continue;
+    }
     // Deduplicate by line sequence so we don't emit near-identical stop variants of the same line chain
     const lineChainSig = legs.map((l) => `${l.vehicleType}:${l.line}`).join('->');
     const signature = `${lineChainSig}|${legs[0].fromStop.id}->${legs[legs.length - 1].toStop.id}`;
@@ -1916,9 +1943,26 @@ async function buildGraphPlannedRoute(
   const firstLeg = itinerary.legs[0];
   const lastLeg = itinerary.legs[itinerary.legs.length - 1];
 
-  const [accessRes, egressRes] = await Promise.all([
+  const [accessRes, egressRes, legGeoms] = await Promise.all([
     fetchWalkLegSafe(origin, firstLeg.fromStop.coordinate, signal),
     fetchWalkLegSafe(lastLeg.toStop.coordinate, destination, signal),
+    Promise.all(
+      itinerary.legs.map((ride) => {
+        if (ride.vehicleType === 'tram' || ride.vehicleType === 'bus') {
+          return fetchSurfaceRouteGeometry(
+            ride.vehicleType,
+            ride.fromStop.coordinate,
+            ride.toStop.coordinate,
+            {
+              line: ride.line,
+              intermediateStops: ride.stops.slice(1, -1).map((s) => s.coordinate),
+              signal,
+            }
+          ).catch(() => null);
+        }
+        return Promise.resolve(null);
+      })
+    ),
   ]);
 
   const accessMin =
@@ -2025,7 +2069,10 @@ async function buildGraphPlannedRoute(
       dataSource: hasLiveDep
         ? reachableDep?.dataSource ?? 'gtfs_rt_mkuran_live'
         : 'unavailable',
-      coordinates: ride.coordinates,
+      coordinates:
+        legGeoms[i]?.isRealGeometry && legGeoms[i]!.coordinates.length >= 2
+          ? legGeoms[i]!.coordinates
+          : ride.coordinates,
       alerts: legAlerts,
     });
 
@@ -2522,29 +2569,40 @@ export async function planRoutes(
   }
   const uniqueRaw = Array.from(uniqueMap.values());
 
+  const comfortScore = (r: PlannedRoute): number =>
+    r.totalDurationMinutes +
+    (r.hasTransitLeg && r.walkingMinutes > 14 ? (r.walkingMinutes - 14) * 0.65 : 0);
+
   uniqueRaw.sort(
     (a, b) =>
+      comfortScore(a) - comfortScore(b) ||
       a.totalDurationMinutes - b.totalDurationMinutes ||
       a.transfers - b.transfers ||
       a.walkingMinutes - b.walkingMinutes
   );
 
-  // Drop strictly dominated transfer routes that share the same primary mode/line
-  // while being slower AND having more transfers (unless they save >= 5 min of walking).
+  // Drop strictly dominated multi-transfer routes (more transfers + slower without saving
+  // meaningful walking) and absurdly slow detours (e.g. 2-3h routes when a 50m route exists).
+  const fastestTransitDuration =
+    uniqueRaw.find((r) => r.hasTransitLeg)?.totalDurationMinutes ?? Infinity;
+  const maxReasonableTransitMin = Number.isFinite(fastestTransitDuration)
+    ? Math.max(Math.round(fastestTransitDuration * 1.65), fastestTransitDuration + 25)
+    : Infinity;
+
   const unique: PlannedRoute[] = [];
-  const fastestDirect = uniqueRaw.find((r) => r.hasTransitLeg && r.transfers === 0) ?? null;
   for (const r of uniqueRaw) {
-    if (
-      fastestDirect &&
-      r.hasTransitLeg &&
-      r.transfers > 0 &&
-      r.totalDurationMinutes >= fastestDirect.totalDurationMinutes + 4 &&
-      r.walkingMinutes >= fastestDirect.walkingMinutes - 4
-    ) {
-      const sameModesOnly = r.legs
-        .filter((l) => l.mode !== 'walk')
-        .every((l) => fastestDirect.legs.some((fl) => fl.mode === l.mode));
-      if (sameModesOnly) continue;
+    if (r.hasTransitLeg && r.totalDurationMinutes > maxReasonableTransitMin) {
+      continue;
+    }
+    if (r.hasTransitLeg && r.transfers > 0) {
+      const dominated = unique.some(
+        (better) =>
+          better.hasTransitLeg &&
+          better.transfers < r.transfers &&
+          r.totalDurationMinutes >= better.totalDurationMinutes + 3 &&
+          r.walkingMinutes >= better.walkingMinutes - 4
+      );
+      if (dominated) continue;
     }
     unique.push(r);
   }

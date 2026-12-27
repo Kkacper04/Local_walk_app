@@ -431,7 +431,7 @@ test('planRoutes guarantees at most ONE fastest label, sets hasTransitLeg, filte
         return new Response(JSON.stringify([]), { status: 200 });
       }
       if (url.includes('overpass')) {
-        const body = String(init?.body ?? '');
+        const body = decodeURIComponent(String(init?.body ?? ''));
         if (body.includes('railway"="tram"')) {
           return new Response(
             JSON.stringify({

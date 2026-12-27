@@ -25,6 +25,10 @@ export const WARSAW_TRAM_COLOR = '#E07A2F';
 
 const S: Record<string, TramStop> = {
   mlociny: { id: 'tr-mlociny', name: 'Metro Młociny', coordinate: { latitude: 52.2907, longitude: 20.9293 } },
+  zgrupowania_ak_kampinos: { id: 'tr-kampinos', name: 'Zgrupowania AK „Kampinos”', coordinate: { latitude: 52.2962, longitude: 20.9315 } },
+  stare_swidry: { id: 'tr-stare-swidry', name: 'Stare Świdry', coordinate: { latitude: 52.3095, longitude: 20.9495 } },
+  przy_agorze: { id: 'tr-przy-agorze', name: 'Przy Agorze', coordinate: { latitude: 52.2882, longitude: 20.9465 } },
+  awf: { id: 'tr-awf', name: 'AWF', coordinate: { latitude: 52.2815, longitude: 20.9545 } },
   wawrzyszew: { id: 'tr-wawrzyszew', name: 'Wawrzyszew', coordinate: { latitude: 52.2861, longitude: 20.9388 } },
   aspekt: { id: 'tr-aspekt', name: 'Aspekt', coordinate: { latitude: 52.2798, longitude: 20.9495 } },
   piaski: { id: 'tr-piaski', name: 'Piaski', coordinate: { latitude: 52.2712, longitude: 20.9501 } },
@@ -94,8 +98,14 @@ export const WARSAW_TRAM_LINES: readonly TramLineCorridor[] = [
   {
     line: '2',
     color: WARSAW_TRAM_COLOR,
-    avgMinutesPerStop: 2.4,
-    stops: seq('winnica', 'tarchomin', 'mlociny'),
+    avgMinutesPerStop: 2.2,
+    stops: seq('winnica', 'tarchomin', 'stare_swidry', 'zgrupowania_ak_kampinos', 'mlociny'),
+  },
+  {
+    line: '6',
+    color: WARSAW_TRAM_COLOR,
+    avgMinutesPerStop: 2.3,
+    stops: seq('mlociny', 'zgrupowania_ak_kampinos', 'przy_agorze', 'awf', 'slodowiec', 'marymont', 'pl_wilsona', 'rondo_starzynskiego', 'dw_wilenski', 'al_zieleniecka', 'rondo_waszyngtona', 'goclawek'),
   },
   {
     line: '4',
@@ -124,8 +134,8 @@ export const WARSAW_TRAM_LINES: readonly TramLineCorridor[] = [
   {
     line: '17',
     color: WARSAW_TRAM_COLOR,
-    avgMinutesPerStop: 2.4,
-    stops: seq('tarchomin', 'mlociny', 'slodowiec', 'marymont', 'grunwaldzki', 'rondo_babka', 'femina', 'rondo_onz', 'dw_centralny', 'pole_mokotowskie', 'kielecka', 'woronicza', 'sluzewiec'),
+    avgMinutesPerStop: 2.3,
+    stops: seq('tarchomin', 'stare_swidry', 'zgrupowania_ak_kampinos', 'mlociny', 'przy_agorze', 'awf', 'slodowiec', 'marymont', 'grunwaldzki', 'rondo_babka', 'femina', 'rondo_onz', 'dw_centralny', 'pole_mokotowskie', 'kielecka', 'woronicza', 'sluzewiec'),
   },
   {
     line: '18',

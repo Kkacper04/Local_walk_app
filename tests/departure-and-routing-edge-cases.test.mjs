@@ -353,3 +353,104 @@ test('snapAndGlideAlongPolyline and smoothBearingDeg handle boundary progress an
   assert.equal(stationary[0].coordinate.latitude, 52.23000);
   assert.equal(stationary[0].coordinate.longitude, 21.01000);
 });
+
+test('Heroldów -> Centrum proposes Bus/Tram feeder + Metro M1 (<10 min walk) instead of 22 min walk', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => new Response('', { status: 404 });
+    // Northern ul. Heroldów (Bielany/Młociny, ~1.6 km from Metro Młociny)
+    const heroldow = { latitude: 52.3010, longitude: 20.9225 };
+    const centrum = { latitude: 52.2304, longitude: 21.0106 };
+
+    const routes = await planRoutes(heroldow, centrum, 'transit', {
+      maxTransfers: 5,
+      includeAlerts: false,
+      includeNearbyStops: false,
+    });
+
+    const transitRoutes = routes.filter((r) => r.hasTransitLeg);
+    assert.ok(transitRoutes.length >= 1, 'Expected at least one transit route');
+    const top = transitRoutes[0];
+    assert.ok(
+      top.walkingMinutes <= 10,
+      `Expected <= 10 min walk from Heroldów, got ${top.walkingMinutes} min (${top.badges.join(' -> ')})`
+    );
+    assert.ok(
+      top.legs.some((l) => l.mode === 'metro' && l.line === 'M1'),
+      `Expected Metro M1 leg, got ${top.badges.join(' -> ')}`
+    );
+    assert.ok(
+      top.legs.some((l) => (l.mode === 'bus' || l.mode === 'tram') && Boolean(l.line)),
+      `Expected numbered bus/tram feeder leg, got ${top.badges.join(' -> ')}`
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('planRoutes never emits unlabeled generic BUS or TRAM badges and Any transfers never inflates 50m trips to 3h', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => new Response('', { status: 404 });
+    const heroldow = { latitude: 52.3010, longitude: 20.9225 };
+    const centrum = { latitude: 52.2304, longitude: 21.0106 };
+
+    const routes = await planRoutes(heroldow, centrum, 'transit', {
+      maxTransfers: 5,
+      includeAlerts: false,
+      includeNearbyStops: false,
+    });
+
+    const transitRoutes = routes.filter((r) => r.hasTransitLeg);
+    assert.ok(transitRoutes.length >= 1);
+    const fastestMin = transitRoutes[0].totalDurationMinutes;
+
+    for (const r of transitRoutes) {
+      for (const leg of r.legs) {
+        if (leg.mode === 'bus' || leg.mode === 'tram') {
+          assert.ok(
+            leg.line && leg.line !== 'BUS' && leg.line !== 'TRAM',
+            `Expected real numbered line, got "${leg.line}"`
+          );
+        }
+      }
+      assert.ok(
+        r.totalDurationMinutes <= Math.max(fastestMin * 1.65, fastestMin + 25),
+        `Route ${r.badges.join('->')} took ${r.totalDurationMinutes}m vs fastest ${fastestMin}m`
+      );
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('fetchSurfaceRouteGeometry for tram never calls OSRM routed-car when Overpass fails', async () => {
+  const { fetchSurfaceRouteGeometry, clearZtmTransitCaches } = await import(
+    '../src/services/ztmTransit.ts'
+  );
+  const originalFetch = globalThis.fetch;
+  clearZtmTransitCaches();
+  let calledCarOsrm = false;
+  try {
+    globalThis.fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('routed-car')) {
+        calledCarOsrm = true;
+      }
+      return new Response('err', { status: 503 });
+    };
+    const a = { latitude: 52.2907, longitude: 20.9293 };
+    const mid = { latitude: 52.2962, longitude: 20.9315 };
+    const b = { latitude: 52.3095, longitude: 20.9495 };
+    const res = await fetchSurfaceRouteGeometry('tram', a, b, {
+      line: '2',
+      intermediateStops: [mid],
+    });
+    assert.equal(calledCarOsrm, false, 'Tram geometry must never route via car OSRM');
+    assert.equal(res.isRealGeometry, false);
+    assert.equal(res.coordinates.length, 3);
+  } finally {
+    globalThis.fetch = originalFetch;
+    clearZtmTransitCaches();
+  }
+});
