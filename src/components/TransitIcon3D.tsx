@@ -9,8 +9,8 @@ const TRANSIT_ICON_SOURCES: Record<TransitIcon3DKind, number> = {
   tram: require('../../assets/icons/transit-tram.png'),
 };
 
-/** Tight 512x320 Blender icon framing ratio (1.6:1) */
-const ICON_ASPECT_RATIO = 1.6;
+/** Tight 576x320 Blender icon framing ratio (1.8:1) */
+const ICON_ASPECT_RATIO = 1.8;
 
 export interface TransitIcon3DProps {
   kind: TransitIcon3DKind;
