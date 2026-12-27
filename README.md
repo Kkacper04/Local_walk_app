@@ -22,14 +22,17 @@ Aplikacja ma dwie zakładki: **Nawigacja** (ekran startowy) i **Spacery**.
 
 ### Nawigacja
 
-U góry jest pasek `Dokąd jedziesz?` i przycisk komunikatów WTP z licznikiem aktywnych utrudnień. Po wybraniu celu możesz przełączać się między komunikacją miejską, pieszo, rowerem i autem oraz filtrować środki transportu (`Metro`, `Tramwaj`, `Autobus`, `SKM / WKD`).
+U góry jest pasek `Dokąd jedziesz?`, przycisk komunikatów WTP z licznikiem aktywnych utrudnień oraz pasek pojazdów na żywo (`Wszystkie`, `Tramwaj`, `Autobus`, `Metro`). Po wybraniu celu możesz przełączać się między komunikacją miejską, pieszo, rowerem i autem, ustawić limit przesiadek (`Bez`, `Maks. 1`, `Maks. 2`, `Dowolnie`) oraz wybrać godzinę odjazdu (`Teraz`, presety `+15/+30/+60 min` albo dowolna godzina dziś lub jutro).
 
-Na mapie widać bieżące pozycje GPS autobusów i tramwajów w Warszawie pobierane z `mkuran.pl/gtfs/warsaw/vehicles.pb` (można je wyłączyć przyciskiem nad centrowaniem mapy). Kliknięcie pojazdu pokazuje numer linii, numer taborowy i czas ostatniego odświeżenia. Komunikaty WTP (metro, tramwaje, autobusy, SKM, WKD) są pobierane z REST API WTP z podziałem na aktywne i ostatnio zakończone.
+Na mapie widać bieżące pozycje GPS autobusów i tramwajów w całej Warszawie wraz ze strzałkami kierunku jazdy. Ruch między odczytami z GPS (co 10 s) jest płynnie interpolowany na podstawie zmierzonej prędkości, a przy kolejnym odczycie korygowany do rzeczywistej pozycji z serwera (przy rozbieżności powyżej 45 m pojazd wraca od razu na faktyczny punkt GPS). W trybie `Metro` zamiast pojazdów naziemnych wyświetlana jest siatka linii M1/M2 z interaktywnymi stacjami i typową częstotliwością kursowania.
 
-W aplikacji nie ma wpisanych na sztywno godzin odjazdów ani szacowanych interwałów:
+Kliknięcie dowolnego tramwaju lub autobusu rysuje na mapie jego trasę z przystankami, pokazuje kierunek jazdy, numer taborowy, brygadę i najbliższy przystanek z szacowanym czasem dojazdu. Przycisk `Szczegóły` otwiera pełną listę przystanków z ETA (`za X min` i godzina `HH:MM`) oraz możliwością odwrócenia kierunku dla linii dwukierunkowych.
 
-- **Bez proxy (`EXPO_PUBLIC_ZTM_PROXY_URL`):** aplikacja pokazuje pozycje pojazdów z `vehicles.pb`, zbliżające się pojazdy GPS w pobliżu przystanków (bez udawanych godzin rozkładowych) oraz trasy po statycznej sieci (`warsawMetro.ts`, `warsawTramNetwork.ts`, `WARSAW_RAIL_CORRIDORS`) z obsługą do 5 przesiadek.
-- **Z lokalnym proxy (`proxy/`):** endpointy `/v1/departures` i `/v1/plan` zwracają odjazdy i trasy z pełnego rozkładu GTFS (router RAPTOR, 0–5 przesiadek) wraz z opóźnieniami wyliczonymi na podstawie pozycji GPS.
+Trzy tryby danych rozkładowych i GPS:
+
+- **Bez konfiguracji (domyślnie):** pozycje GPS z publicznego kanału `mkuran.pl/gtfs/warsaw/vehicles.pb`, trasy po statycznej sieci (`warsawMetro.ts`, `warsawTramNetwork.ts`, `WARSAW_RAIL_CORRIDORS`) oraz szacunkowe godziny odcinków oznaczone tyldą (`~HH:MM`).
+- **Własny klucz `dane.um.warszawa.pl` i/lub lokalny GTFS offline (w ustawieniach aplikacji):** w oknie `Dane na żywo i rozkład` można wkleić darmowy token JWT z `dane.um.warszawa.pl` (albo cały link `?key=...` — zapisywany wyłącznie lokalnie w `AsyncStorage`) oraz pobrać oficjalną bazę GTFS bezpośrednio z `https://gtfs.ztm.waw.pl/last` (~50 MB) do lokalnego SQLite. Zapewnia to bezpośredni GPS z serwerów miasta oraz pełne rozkłady i trasowanie RAPTOR (0–5 przesiadek) bez żadnego serwera proxy.
+- **Opcjonalne proxy (`proxy/` lub `EXPO_PUBLIC_ZTM_PROXY_URL`):** jeśli wolisz trzymać rozkład po stronie serwera, dołączone proxy wystawia `/v1/departures` i `/v1/plan` z opóźnieniami wyliczanymi z GPS.
 
 ### Spacery
 
@@ -47,7 +50,9 @@ Trasy można zapisywać lokalnie w `AsyncStorage` (do 50 tras, eksport tekstu i 
 | [Open-Meteo](https://open-meteo.com/en/docs/elevation-api) | Profil wysokości trasy |
 | [Nominatim](https://nominatim.openstreetmap.org) | Wyszukiwanie adresów i miejsc |
 | [WTP Warszawa](https://www.wtp.waw.pl) | Komunikaty o utrudnieniach (WP REST) |
-| [mkuran.pl](https://mkuran.pl/gtfs/warsaw/) | Pozycje GPS pojazdów (`vehicles.pb`) i archiwum GTFS (`warsaw.zip`, używane przez proxy) |
+| [dane.um.warszawa.pl](https://dane.um.warszawa.pl) | Bezpośredni GPS autobusów i tramwajów (`POST /api/action/get_ztm_lokalizacja_pojazdow`, opcjonalny własny klucz JWT) |
+| [ZTM Warszawa GTFS](https://gtfs.ztm.waw.pl/last) | Oficjalny rozkład jazdy GTFS (~50 MB) pobierany do lokalnej bazy SQLite |
+| [mkuran.pl](https://mkuran.pl/gtfs/warsaw/) | Domyślny bezkluczowy feed GPS (`vehicles.pb`) i zapasowy mirror GTFS |
 | `EXPO_PUBLIC_ZTM_PROXY_URL` | Opcjonalny serwer HTTPS z `proxy/` dla rozkładu GTFS, trasowania RAPTOR i opóźnień |
 
 Wszystkie zapytania idą po HTTPS.
@@ -58,7 +63,7 @@ Wymagania: Node.js 18+ (testy używają `node:test`, a `proxy/` wymaga Node 22+)
 
 ```bash
 npm install
-npm test              # 108 testów jednostkowych
+npm test              # 161 testów jednostkowych i bezpieczeństwa
 npx tsc --noEmit      # sprawdzenie typów TypeScript
 ```
 
@@ -99,17 +104,18 @@ Więcej szczegółów (w tym opcjonalny klucz `WARSAW_UM_API_KEY`) znajdziesz w 
 ```text
 ├── App.tsx                  # przełączanie zakładek Nawigacja / Spacery
 ├── app.json                 # konfiguracja Expo i uprawnień
+├── assets/icons/            # autorskie ikony 3D (tramwaj, autobus, metro) i ikony pór dnia
 ├── plugins/                 # pluginy Android (ikony pór dnia, konfiguracja manifestu)
 ├── proxy/                   # opcjonalny serwer GTFS + obliczanie opóźnień z GPS
 ├── docs/screenshots/        # zrzuty ekranu z emulatora Android
 ├── src/
-│   ├── components/          # pasek zakładek, karty tras, HUD, wyszukiwarka, modale
+│   ├── components/          # karty tras, wyszukiwarka, HUD, modale (trasa pojazdu, odjazd, GTFS/API)
 │   ├── data/                # statyczne grafy M1/M2 i głównych linii tramwajowych
 │   ├── hooks/               # śledzenie GPS i postępu na trasie
 │   ├── screens/             # NavigationScreen i WalkMapScreen
-│   ├── services/            # OSRM, Overpass, Nominatim, WTP, GTFS-RT, routing
-│   ├── utils/               # geo, GPX, storage, śledzenie, helpery nawigacji
+│   ├── services/            # OSRM, Overpass, Nominatim, WTP, GTFS SQLite, trasy pojazdów, routing
+│   ├── utils/               # geo, GPX, storage, śledzenie, konfiguracja API, helpery nawigacji
 │   ├── i18n.tsx             # tłumaczenia PL/EN
 │   └── theme.ts             # kolory i typografia
-└── tests/                   # testy jednostkowe (node:test)
+└── tests/                   # testy jednostkowe, brzegowe i bezpieczeństwa (node:test)
 ```
