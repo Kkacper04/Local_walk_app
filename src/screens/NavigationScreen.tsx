@@ -79,6 +79,7 @@ import {
 } from '../components/NavigationStepsSheet';
 import { PlaceSearchModal } from '../components/PlaceSearchModal';
 import { OfflineGtfsModal } from '../components/OfflineGtfsModal';
+import { loadSavedTransitApiConfig } from '../utils/transitApiConfig';
 
 type MapTheme = 'dark' | 'light';
 
@@ -232,6 +233,11 @@ export function NavigationScreen({
 
   useEffect(() => {
     isMountedRef.current = true;
+    void loadSavedTransitApiConfig().then((cfg) => {
+      if (isMountedRef.current && (cfg.warsawApiKey || cfg.proxyUrl)) {
+        setVehiclesRefreshSeq((n) => n + 1);
+      }
+    });
     const appSub = AppState.addEventListener('change', (nextState) => {
       setAppActive(nextState === 'active');
     });
@@ -1322,6 +1328,10 @@ export function NavigationScreen({
         visible={gtfsModalOpen}
         onClose={() => setGtfsModalOpen(false)}
         onDbChanged={handleGtfsDbChanged}
+        onApiConfigChanged={() => {
+          setVehiclesRefreshSeq((n) => n + 1);
+          setRetrySeq((n) => n + 1);
+        }}
       />
 
       <Modal

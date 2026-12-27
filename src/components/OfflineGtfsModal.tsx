@@ -10,8 +10,11 @@ import {
   Modal,
   View,
   Text,
+  TextInput,
   TouchableOpacity,
   ActivityIndicator,
+  ScrollView,
+  Linking,
   StyleSheet,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -27,13 +30,26 @@ import {
   importWarsawGtfs,
   type GtfsImportProgress,
 } from '../services/gtfsImporter';
-import { clearZtmTransitCaches } from '../services/ztmTransit';
+import {
+  clearZtmTransitCaches,
+  isSafeProxyUrl,
+  isSafeWarsawApiKey,
+  testWarsawApiKey,
+  WARSAW_TRANSIT_DATA_SOURCES,
+} from '../services/ztmTransit';
+import {
+  loadSavedTransitApiConfig,
+  saveWarsawApiKey,
+  saveZtmProxyUrl,
+} from '../utils/transitApiConfig';
+import { isSafeHttpsUrl } from '../services/metroAlerts';
 import { AppDialog } from './AppDialog';
 
 export interface OfflineGtfsModalProps {
   visible: boolean;
   onClose: () => void;
   onDbChanged: (status: GtfsDbStatus) => void;
+  onApiConfigChanged?: () => void;
 }
 
 function formatBytesMb(bytes: number): string {
@@ -55,6 +71,7 @@ export function OfflineGtfsModal({
   visible,
   onClose,
   onDbChanged,
+  onApiConfigChanged,
 }: OfflineGtfsModalProps) {
   const { t } = useI18n();
   const insets = useSafeAreaInsets();
@@ -65,6 +82,17 @@ export function OfflineGtfsModal({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [confirmDownload, setConfirmDownload] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+
+  // User-supplied Live Warsaw API key + optional HTTPS proxy URL
+  const [apiKeyInput, setApiKeyInput] = useState('');
+  const [proxyUrlInput, setProxyUrlInput] = useState('');
+  const [savedApiKey, setSavedApiKey] = useState<string | null>(null);
+  const [showApiKey, setShowApiKey] = useState(false);
+  const [testingKey, setTestingKey] = useState(false);
+  const [apiFeedback, setApiFeedback] = useState<{
+    kind: 'ok' | 'err';
+    text: string;
+  } | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
@@ -93,9 +121,86 @@ export function OfflineGtfsModal({
   useEffect(() => {
     if (visible) {
       setErrorMsg(null);
+      setApiFeedback(null);
       void refreshStatus();
+      void loadSavedTransitApiConfig().then((cfg) => {
+        if (!mountedRef.current) return;
+        setSavedApiKey(cfg.warsawApiKey);
+        setApiKeyInput(cfg.warsawApiKey ?? '');
+        setProxyUrlInput(cfg.proxyUrl ?? '');
+      });
     }
   }, [visible, refreshStatus]);
+
+  const handleTestApiKey = useCallback(async () => {
+    const trimmed = apiKeyInput.trim();
+    if (!isSafeWarsawApiKey(trimmed)) {
+      setApiFeedback({ kind: 'err', text: t.liveApiTestInvalidFormat });
+      return;
+    }
+    setTestingKey(true);
+    setApiFeedback(null);
+    try {
+      const res = await testWarsawApiKey(trimmed);
+      if (!mountedRef.current) return;
+      if (res.ok) {
+        setApiFeedback({ kind: 'ok', text: t.liveApiTestOk(res.vehicleCount) });
+      } else if (res.error === 'invalid_key') {
+        setApiFeedback({ kind: 'err', text: t.liveApiTestInvalidKey });
+      } else if (res.error === 'invalid_format') {
+        setApiFeedback({ kind: 'err', text: t.liveApiTestInvalidFormat });
+      } else {
+        setApiFeedback({ kind: 'err', text: t.liveApiTestNetworkErr });
+      }
+    } finally {
+      if (mountedRef.current) setTestingKey(false);
+    }
+  }, [apiKeyInput, t]);
+
+  const handleSaveApiConfig = useCallback(async () => {
+    const trimmedKey = apiKeyInput.trim();
+    const trimmedProxy = proxyUrlInput.trim();
+
+    if (trimmedKey && !isSafeWarsawApiKey(trimmedKey)) {
+      setApiFeedback({ kind: 'err', text: t.liveApiTestInvalidFormat });
+      return;
+    }
+    if (trimmedProxy && !isSafeProxyUrl(trimmedProxy)) {
+      setApiFeedback({ kind: 'err', text: t.liveApiInvalidProxyMsg });
+      return;
+    }
+
+    const persistedKey = await saveWarsawApiKey(trimmedKey || null);
+    await saveZtmProxyUrl(trimmedProxy || null);
+    clearZtmTransitCaches();
+    if (!mountedRef.current) return;
+    setSavedApiKey(persistedKey);
+    setApiFeedback({ kind: 'ok', text: t.liveApiSavedMsg });
+    onApiConfigChanged?.();
+  }, [apiKeyInput, proxyUrlInput, t, onApiConfigChanged]);
+
+  const handleClearApiKey = useCallback(async () => {
+    await saveWarsawApiKey(null);
+    await saveZtmProxyUrl(null);
+    clearZtmTransitCaches();
+    if (!mountedRef.current) return;
+    setSavedApiKey(null);
+    setApiKeyInput('');
+    setProxyUrlInput('');
+    setApiFeedback({ kind: 'ok', text: t.liveApiClearedMsg });
+    onApiConfigChanged?.();
+  }, [t, onApiConfigChanged]);
+
+  const handleOpenUmPortal = useCallback(async () => {
+    const url = WARSAW_TRANSIT_DATA_SOURCES.cityHallOpenDataUrl;
+    if (!isSafeHttpsUrl(url)) return;
+    try {
+      const ok = await Linking.canOpenURL(url);
+      if (ok) await Linking.openURL(url);
+    } catch {
+      // Ignore link open error
+    }
+  }, []);
 
   const handleStartImport = useCallback(async () => {
     if (importing) return;
@@ -232,6 +337,12 @@ export function OfflineGtfsModal({
           </TouchableOpacity>
         </View>
 
+        <ScrollView
+          style={styles.bodyScroll}
+          contentContainerStyle={styles.bodyScrollContent}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+        >
         <Text style={styles.subtitle}>{t.gtfsModalSub}</Text>
 
         <View style={styles.card}>
@@ -351,7 +462,140 @@ export function OfflineGtfsModal({
           )}
         </View>
 
+        {/* Manual Live Warsaw API key & optional HTTPS proxy section */}
+        <View style={styles.apiCard}>
+          <View style={styles.apiHeaderRow}>
+            <Feather name="key" size={16} color={COLORS.accentLight} />
+            <Text style={styles.apiTitle}>{t.liveApiSectionTitle}</Text>
+          </View>
+          <Text style={styles.apiSub}>{t.liveApiSectionSub}</Text>
+
+          <View style={styles.apiStatusRow}>
+            <View
+              style={[
+                styles.apiStatusDot,
+                { backgroundColor: savedApiKey ? COLORS.success : COLORS.textMuted },
+              ]}
+            />
+            <Text style={styles.apiStatusText} numberOfLines={1}>
+              {savedApiKey ? t.liveApiStatusCustom : t.liveApiStatusDefault}
+            </Text>
+          </View>
+
+          <View style={styles.inputRow}>
+            <TextInput
+              style={styles.apiInput}
+              value={apiKeyInput}
+              onChangeText={setApiKeyInput}
+              placeholder={t.liveApiKeyPlaceholder}
+              placeholderTextColor={COLORS.textMuted}
+              secureTextEntry={!showApiKey}
+              autoCapitalize="none"
+              autoCorrect={false}
+              spellCheck={false}
+              accessibilityLabel={t.liveApiSectionTitle}
+            />
+            <TouchableOpacity
+              style={styles.eyeBtn}
+              onPress={() => setShowApiKey((v) => !v)}
+              activeOpacity={0.75}
+              accessibilityRole="button"
+            >
+              <Feather
+                name={showApiKey ? 'eye-off' : 'eye'}
+                size={16}
+                color={COLORS.textSecondary}
+              />
+            </TouchableOpacity>
+          </View>
+
+          <TextInput
+            style={styles.proxyInput}
+            value={proxyUrlInput}
+            onChangeText={setProxyUrlInput}
+            placeholder={t.liveApiProxyPlaceholder}
+            placeholderTextColor={COLORS.textMuted}
+            autoCapitalize="none"
+            autoCorrect={false}
+            keyboardType="url"
+            spellCheck={false}
+          />
+
+          {apiFeedback && (
+            <View
+              style={[
+                styles.feedbackBox,
+                apiFeedback.kind === 'ok' ? styles.feedbackOk : styles.feedbackErr,
+              ]}
+            >
+              <Feather
+                name={apiFeedback.kind === 'ok' ? 'check-circle' : 'alert-circle'}
+                size={14}
+                color={apiFeedback.kind === 'ok' ? COLORS.accentLight : COLORS.error}
+              />
+              <Text
+                style={[
+                  styles.feedbackText,
+                  { color: apiFeedback.kind === 'ok' ? COLORS.accentLight : COLORS.error },
+                ]}
+              >
+                {apiFeedback.text}
+              </Text>
+            </View>
+          )}
+
+          <View style={styles.apiButtonsRow}>
+            <TouchableOpacity
+              style={styles.apiSecondaryBtn}
+              onPress={() => void handleTestApiKey()}
+              disabled={testingKey}
+              activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityLabel={t.liveApiTestBtn}
+            >
+              {testingKey ? (
+                <ActivityIndicator size="small" color={COLORS.textPrimary} />
+              ) : (
+                <Text style={styles.apiSecondaryBtnText}>{t.liveApiTestBtn}</Text>
+              )}
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.apiPrimaryBtn}
+              onPress={() => void handleSaveApiConfig()}
+              activeOpacity={0.85}
+              accessibilityRole="button"
+              accessibilityLabel={t.liveApiSaveBtn}
+            >
+              <Text style={styles.apiPrimaryBtnText}>{t.liveApiSaveBtn}</Text>
+            </TouchableOpacity>
+
+            {(savedApiKey || proxyUrlInput.trim().length > 0) && (
+              <TouchableOpacity
+                style={styles.apiClearBtn}
+                onPress={() => void handleClearApiKey()}
+                activeOpacity={0.8}
+                accessibilityRole="button"
+                accessibilityLabel={t.liveApiClearBtn}
+              >
+                <Feather name="trash-2" size={14} color={COLORS.error} />
+              </TouchableOpacity>
+            )}
+          </View>
+
+          <TouchableOpacity
+            style={styles.portalLinkRow}
+            onPress={() => void handleOpenUmPortal()}
+            activeOpacity={0.75}
+            accessibilityRole="link"
+          >
+            <Feather name="external-link" size={12} color={COLORS.accentLight} />
+            <Text style={styles.portalLinkText}>{t.liveApiGetKeyLink}</Text>
+          </TouchableOpacity>
+        </View>
+
         <Text style={styles.sourceNote}>{t.gtfsSourceAttribution}</Text>
+        </ScrollView>
       </View>
 
       <AppDialog
@@ -609,6 +853,153 @@ const styles = StyleSheet.create({
     color: COLORS.textMuted,
     fontSize: 11,
     textAlign: 'center',
-    marginTop: 'auto',
+    marginTop: SPACING.sm,
+  },
+  bodyScroll: {
+    flex: 1,
+  },
+  bodyScrollContent: {
+    gap: SPACING.md,
+    paddingBottom: SPACING.lg,
+  },
+  apiCard: {
+    backgroundColor: COLORS.bgSecondary,
+    borderRadius: 16,
+    padding: SPACING.lg,
+    gap: SPACING.sm + 2,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  apiHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  apiTitle: {
+    color: COLORS.textPrimary,
+    fontSize: 15,
+    ...FONTS.semibold,
+  },
+  apiSub: {
+    color: COLORS.textSecondary,
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  apiStatusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  apiStatusDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  apiStatusText: {
+    color: COLORS.textSecondary,
+    fontSize: 12,
+    ...FONTS.medium,
+  },
+  inputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: COLORS.bgPrimary,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: COLORS.borderStrong,
+    paddingLeft: 12,
+    paddingRight: 4,
+  },
+  apiInput: {
+    flex: 1,
+    height: 44,
+    color: COLORS.textPrimary,
+    fontSize: 13.5,
+  },
+  eyeBtn: {
+    width: 36,
+    height: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  proxyInput: {
+    height: 40,
+    backgroundColor: COLORS.bgPrimary,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    paddingHorizontal: 12,
+    color: COLORS.textPrimary,
+    fontSize: 12.5,
+  },
+  feedbackBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 10,
+  },
+  feedbackOk: {
+    backgroundColor: COLORS.accentSoft,
+  },
+  feedbackErr: {
+    backgroundColor: COLORS.errorBg,
+  },
+  feedbackText: {
+    flex: 1,
+    fontSize: 12,
+    ...FONTS.medium,
+  },
+  apiButtonsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+  },
+  apiSecondaryBtn: {
+    flex: 1,
+    height: 40,
+    borderRadius: RADIUS.pill,
+    backgroundColor: COLORS.bgSegmentTrack,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  apiSecondaryBtnText: {
+    color: COLORS.textPrimary,
+    fontSize: 13.5,
+    ...FONTS.semibold,
+  },
+  apiPrimaryBtn: {
+    flex: 1.2,
+    height: 40,
+    borderRadius: RADIUS.pill,
+    backgroundColor: COLORS.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  apiPrimaryBtnText: {
+    color: '#FFFFFF',
+    fontSize: 13.5,
+    ...FONTS.semibold,
+  },
+  apiClearBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: COLORS.errorBg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  portalLinkRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    alignSelf: 'flex-start',
+    paddingTop: 2,
+  },
+  portalLinkText: {
+    color: COLORS.accentLight,
+    fontSize: 12,
+    ...FONTS.medium,
   },
 });

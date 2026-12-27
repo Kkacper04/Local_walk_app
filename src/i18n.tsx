@@ -259,6 +259,23 @@ export interface Translations {
   gtfsConfirmDeleteTitle: string;
   gtfsConfirmDeleteMessage: string;
   gtfsSourceAttribution: string;
+  liveApiSectionTitle: string;
+  liveApiSectionSub: string;
+  liveApiKeyPlaceholder: string;
+  liveApiProxyPlaceholder: string;
+  liveApiStatusCustom: string;
+  liveApiStatusDefault: string;
+  liveApiTestBtn: string;
+  liveApiSaveBtn: string;
+  liveApiClearBtn: string;
+  liveApiTestOk: (count: number) => string;
+  liveApiTestInvalidFormat: string;
+  liveApiTestInvalidKey: string;
+  liveApiTestNetworkErr: string;
+  liveApiSavedMsg: string;
+  liveApiClearedMsg: string;
+  liveApiInvalidProxyMsg: string;
+  liveApiGetKeyLink: string;
 }
 
 const translations: Record<Language, Translations> = {
@@ -519,6 +536,24 @@ const translations: Record<Language, Translations> = {
     gtfsConfirmDeleteTitle: 'Usunąć bazę GTFS?',
     gtfsConfirmDeleteMessage: 'Lokalny rozkład i dopasowania opóźnień GPS zostaną usunięte z urządzenia.',
     gtfsSourceAttribution: 'Źródło: mkuran.pl / ZTM Warszawa (api.um.warszawa.pl)',
+    liveApiSectionTitle: 'Własny klucz API (na żywo)',
+    liveApiSectionSub:
+      'Opcjonalnie wklej własny klucz z api.um.warszawa.pl, aby pobierać pozycje autobusów i tramwajów bezpośrednio z serwerów UM Warszawa (zapisywany wyłącznie lokalnie na telefonie).',
+    liveApiKeyPlaceholder: 'Wklej klucz API UM Warszawa…',
+    liveApiProxyPlaceholder: 'Opcjonalny adres HTTPS proxy (np. https://...)',
+    liveApiStatusCustom: 'Aktywny własny klucz UM Warszawa',
+    liveApiStatusDefault: 'Domyślny kanał bez klucza (mkuran.pl)',
+    liveApiTestBtn: 'Testuj',
+    liveApiSaveBtn: 'Zapisz',
+    liveApiClearBtn: 'Usuń klucz',
+    liveApiTestOk: (count: number) => `Klucz działa — aktywnych autobusów: ${count}`,
+    liveApiTestInvalidFormat: 'Nieprawidłowy format klucza (min. 8 znaków, bez spacji).',
+    liveApiTestInvalidKey: 'Serwer UM Warszawa odrzucił ten klucz API.',
+    liveApiTestNetworkErr: 'Nie udało się połączyć z api.um.warszawa.pl.',
+    liveApiSavedMsg: 'Zapisano ustawienia API na urządzeniu.',
+    liveApiClearedMsg: 'Usunięto własny klucz — przywrócono domyślny kanał.',
+    liveApiInvalidProxyMsg: 'Adres proxy musi zaczynać się od https:// bez parametrów.',
+    liveApiGetKeyLink: 'Pobierz darmowy klucz na api.um.warszawa.pl',
   },
   en: {
     activity: 'Activity',
@@ -769,6 +804,24 @@ const translations: Record<Language, Translations> = {
     gtfsConfirmDeleteTitle: 'Delete GTFS database?',
     gtfsConfirmDeleteMessage: 'The local timetable and GPS delay matching will be removed from this device.',
     gtfsSourceAttribution: 'Source: mkuran.pl / ZTM Warszawa (api.um.warszawa.pl)',
+    liveApiSectionTitle: 'Custom Live API Key',
+    liveApiSectionSub:
+      'Optionally paste your own api.um.warszawa.pl key to fetch live Warsaw buses and trams directly from City Hall servers (stored strictly on your device).',
+    liveApiKeyPlaceholder: 'Paste Warsaw UM API key…',
+    liveApiProxyPlaceholder: 'Optional HTTPS proxy URL (e.g. https://...)',
+    liveApiStatusCustom: 'Custom Warsaw UM API key active',
+    liveApiStatusDefault: 'Default keyless feed (mkuran.pl)',
+    liveApiTestBtn: 'Test',
+    liveApiSaveBtn: 'Save',
+    liveApiClearBtn: 'Remove key',
+    liveApiTestOk: (count: number) => `Key valid — ${count} live buses detected`,
+    liveApiTestInvalidFormat: 'Invalid key format (at least 8 chars, no spaces).',
+    liveApiTestInvalidKey: 'Warsaw UM API rejected this key.',
+    liveApiTestNetworkErr: 'Could not reach api.um.warszawa.pl.',
+    liveApiSavedMsg: 'API settings saved locally on device.',
+    liveApiClearedMsg: 'Custom key removed — using default feed.',
+    liveApiInvalidProxyMsg: 'Proxy URL must start with https:// without query params.',
+    liveApiGetKeyLink: 'Get a free key at api.um.warszawa.pl',
   },
 };
 
