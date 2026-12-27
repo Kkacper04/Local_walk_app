@@ -29,6 +29,7 @@ const {
   getConfiguredWarsawApiKey,
   getConfiguredZtmProxyUrl,
   isSafeWarsawApiKey,
+  normalizeWarsawApiKey,
   parseWarsawUmVehicles,
   setRuntimeWarsawApiKey,
   setRuntimeZtmProxyUrl,
@@ -42,6 +43,42 @@ test('isSafeWarsawApiKey rejects short, whitespace, or URL-injection keys and ac
   assert.equal(isSafeWarsawApiKey(''), false);
   assert.equal(isSafeWarsawApiKey('123e4567-e89b-12d3-a456-426614174000'), true);
   assert.equal(isSafeWarsawApiKey('  my_valid-API_Key_99  '), true);
+  assert.equal(isSafeWarsawApiKey('abc12345.def67890=='), true);
+});
+
+test('normalizeWarsawApiKey handles dane.um.warszawa.pl success URLs, invisible chars, line breaks, and hyphen spaces', () => {
+  assert.equal(
+    normalizeWarsawApiKey('https://dane.um.warszawa.pl/pl/key-api/success?key=123e4567-e89b-12d3-a456-426614174000'),
+    '123e4567-e89b-12d3-a456-426614174000'
+  );
+  assert.equal(
+    normalizeWarsawApiKey('dane.um.warszawa.pl/pl/key-api/success?key=123e4567-e89b-12d3-a456-426614174000&foo=bar'),
+    '123e4567-e89b-12d3-a456-426614174000'
+  );
+  assert.equal(
+    normalizeWarsawApiKey('Twój klucz API: 123e4567-e89b-12d3-a456-426614174000'),
+    '123e4567-e89b-12d3-a456-426614174000'
+  );
+  assert.equal(
+    normalizeWarsawApiKey('\uFEFF\u200B123e4567 - e89b - 12d3 - a456 - 426614174000\u00A0\n'),
+    '123e4567-e89b-12d3-a456-426614174000'
+  );
+  assert.equal(
+    normalizeWarsawApiKey('key=123e4567-e89b-12d3-a456-426614174000'),
+    '123e4567-e89b-12d3-a456-426614174000'
+  );
+  const fakeJwt =
+    'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.' +
+    'eyJqdGkiOiJGYWtlVGVzdFRva2VuXzEyMzQ1Njc4OTBfYWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXoiLCJpYXQiOjE3OTAwMDAwMDB9.' +
+    'FakeSignatureSegment_1234567890abcdef_ABCDEF0123456789';
+  assert.ok(fakeJwt.length > 128);
+  assert.equal(isSafeWarsawApiKey(fakeJwt), true);
+  assert.equal(
+    normalizeWarsawApiKey(`https://dane.um.warszawa.pl/pl/key-api/success?key=${fakeJwt}`),
+    fakeJwt
+  );
+  assert.equal(normalizeWarsawApiKey('https://evil.example.com/?key=123e4567-e89b-12d3-a456-426614174000'), null);
+  assert.equal(normalizeWarsawApiKey('abc12345&type=2'), null);
 });
 
 test('parseWarsawUmVehicles parses valid UM Warszawa JSON and rejects error strings', () => {
@@ -142,6 +179,66 @@ test('fetchLiveVehicles uses user runtime UM Warszawa API key when configured an
     // Runtime proxy override check
     setRuntimeZtmProxyUrl('https://my-ztm.example.com/');
     assert.equal(getConfiguredZtmProxyUrl(), 'https://my-ztm.example.com');
+  } finally {
+    setRuntimeWarsawApiKey(null);
+    setRuntimeZtmProxyUrl(null);
+    clearZtmTransitCaches();
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('dane.um.warszawa.pl JWT keys use POST get_ztm_lokalizacja_pojazdow with raw Authorization header and top-level array', async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  const fakeJwt =
+    'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.' +
+    'eyJqdGkiOiJGYWtlVGVzdFRva2VuXzEyMzQ1Njc4OTBfYWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXoiLCJpYXQiOjE3OTAwMDAwMDB9.' +
+    'FakeSignatureSegment_1234567890abcdef_ABCDEF0123456789';
+  try {
+    clearZtmTransitCaches();
+    setRuntimeZtmProxyUrl(null);
+    setRuntimeWarsawApiKey(`https://dane.um.warszawa.pl/pl/key-api/success?key=${fakeJwt}`);
+    assert.equal(getConfiguredWarsawApiKey(), fakeJwt);
+
+    const nowIso = new Date().toISOString().replace('T', ' ').slice(0, 19);
+    globalThis.fetch = async (url, init) => {
+      calls.push({ url: String(url), method: init?.method, headers: init?.headers, body: init?.body });
+      const parsedBody = init?.body ? JSON.parse(String(init.body)) : {};
+      if (parsedBody.type === 1) {
+        return new Response(
+          JSON.stringify([
+            { Lines: '115', Lat: 52.2305, Lon: 21.0110, VehicleNumber: '1001', Brigade: '1', Time: nowIso },
+            { Lines: '518', Lat: 52.3250, Lon: 20.9600, VehicleNumber: '1002', Brigade: '3', Time: nowIso }, // Białołęka (~11 km)
+            { Lines: '179', Lat: 52.1400, Lon: 21.0550, VehicleNumber: '1003', Brigade: '4', Time: nowIso }, // Ursynów (~10.5 km)
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify([
+          { Lines: '17', Lat: 52.2315, Lon: 21.0120, VehicleNumber: '3101', Brigade: '2', Time: nowIso },
+          { Lines: '2', Lat: 52.3180, Lon: 20.9550, VehicleNumber: '3102', Brigade: '5', Time: nowIso }, // Tarchomin (~10.5 km)
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+
+    const testRes = await testWarsawApiKey(`https://dane.um.warszawa.pl/pl/key-api/success?key=${fakeJwt}`);
+    assert.equal(testRes.ok, true);
+    assert.equal(testRes.vehicleCount, 3);
+
+    const live = await fetchLiveVehicles({
+      near: { latitude: 52.2304, longitude: 21.0106 },
+      radiusKm: 35,
+      maxCount: 2000,
+      forceRefresh: true,
+    });
+    assert.equal(live.isLive, true);
+    assert.equal(live.dataSource, 'warsaw_um_api_live');
+    assert.equal(live.vehicles.length, 5);
+    assert.ok(calls.every((c) => c.url === 'https://dane.um.warszawa.pl/api/action/get_ztm_lokalizacja_pojazdow'));
+    assert.ok(calls.every((c) => c.method === 'POST'));
+    assert.ok(calls.every((c) => c.headers?.Authorization === fakeJwt));
   } finally {
     setRuntimeWarsawApiKey(null);
     setRuntimeZtmProxyUrl(null);

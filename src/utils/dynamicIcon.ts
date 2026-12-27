@@ -143,10 +143,11 @@ export async function syncDynamicIconsNative(
     return null;
   }
   try {
-    pendingDynamicIconsEnabled = null;
     const result = await mod.setDynamicIconsEnabled(enabled);
+    pendingDynamicIconsEnabled = null;
     return isIconVariant(result) ? result : null;
   } catch {
+    pendingDynamicIconsEnabled = enabled;
     return null;
   }
 }

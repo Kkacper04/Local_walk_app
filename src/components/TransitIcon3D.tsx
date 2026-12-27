@@ -19,8 +19,8 @@ export interface TransitIcon3DProps {
 }
 
 /**
- * Renders a Blender-rendered 3D transparent RGBA icon for Warsaw public transit
- * (`bus` Solaris Urbino 18, `metro` Škoda Varsovia, `tram` PESA Swing 120Na).
+ * Renders a 3D transparent RGBA icon for urban public transit
+ * (`bus` articulated city bus, `metro` metro train, `tram` low-floor tram).
  */
 export function TransitIcon3D({ kind, size = 18, style }: TransitIcon3DProps) {
   return (

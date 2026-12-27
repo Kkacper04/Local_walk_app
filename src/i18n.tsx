@@ -226,13 +226,46 @@ export interface Translations {
   navTransfersMax1: string;
   navTransfersMax2: string;
   navTransfersAny: string;
+  navDepartureLabel: string;
+  navDeparturePickerTitle: string;
+  navDepartureNow: string;
+  navDepartureToday: string;
+  navDepartureTomorrow: string;
+  navDepartureApply: string;
   navLiveVehiclesToggle: string;
   navLiveVehiclesGpsOnly: string;
   navLiveVehiclesAttribution: string;
   navLiveVehiclesNextStop: string;
   navLiveVehiclesCount: (n: number) => string;
+  navLiveBarLabel: string;
+  navLiveApiMissingTitle: string;
+  navLiveApiMissingSub: string;
+  navLiveApiConfigureBtn: string;
+  navLiveNoVehiclesForFilter: string;
+  navLiveMetroNotice: string;
+  navLiveMetroAlertsBtn: string;
+  navLiveBrigade: string;
+  navLiveMetroStation: string;
+  navLiveMetroTransfer: string;
+  navLiveMetroFrequency: (min: number) => string;
+  navVehicleDetailsBtn: string;
+  navVehicleDirectionLabel: string;
+  navVehicleRouteLoading: string;
+  navVehicleRouteUnavailable: string;
+  navVehicleSwitchDirection: string;
+  navVehicleNextStopTag: string;
+  navVehicleTerminusTag: string;
+  navVehicleStopsRemaining: (remaining: number, total: number) => string;
+  navVehicleEtaNow: string;
+  navVehicleEtaInMin: (min: number) => string;
+  navVehicleEtaToTerminus: (min: number) => string;
+  navVehicleSourceGtfs: string;
+  navVehicleSourceOsm: string;
+  navVehicleSourceCurated: string;
   gtfsChipMissing: string;
   gtfsChipReady: string;
+  liveApiOnlineChip: string;
+  liveApiOnlineWithOfflineChip: string;
   gtfsModalTitle: string;
   gtfsModalSub: string;
   gtfsStatusReady: string;
@@ -479,7 +512,7 @@ const translations: Record<Language, Translations> = {
     navStepsTitle: 'Plan krok po kroku',
     navWalkTotal: (min: number) => `${min} min pieszo`,
     navArriveBy: (clock: string) => `Przyjazd ${clock}`,
-    navScheduleDisclaimer: 'Brak rozkładu na żywo — podłącz proxy GTFS, aby zobaczyć godziny odjazdów i opóźnienia.',
+    navScheduleDisclaimer: 'Brak rozkładu na żywo — pobierz rozkład offline GTFS, aby zobaczyć godziny odjazdów i opóźnienia.',
     navActiveTitle: 'Nawigacja',
     navLegProgress: (current: number, total: number) => `Etap ${current} / ${total}`,
     navPrevLeg: 'Poprzedni',
@@ -503,24 +536,58 @@ const translations: Record<Language, Translations> = {
     navTransfersMax1: 'Maks. 1',
     navTransfersMax2: 'Maks. 2',
     navTransfersAny: 'Dowolnie',
+    navDepartureLabel: 'Odjazd',
+    navDeparturePickerTitle: 'Godzina odjazdu',
+    navDepartureNow: 'Teraz',
+    navDepartureToday: 'Dziś',
+    navDepartureTomorrow: 'Jutro',
+    navDepartureApply: 'Ustaw godzinę',
     navLiveVehiclesToggle: 'Pojazdy na żywo (GPS)',
     navLiveVehiclesGpsOnly: 'GPS na żywo',
-    navLiveVehiclesAttribution: 'GPS: Miasto Stołeczne Warszawa (api.um.warszawa.pl)',
+    navLiveVehiclesAttribution: 'GPS: Miasto Stołeczne Warszawa (dane.um.warszawa.pl)',
     navLiveVehiclesNextStop: 'Następny przystanek',
     navLiveVehiclesCount: (n: number) => `${n} na żywo`,
-    gtfsChipMissing: 'Rozkład offline · ~90 MB',
+    navLiveBarLabel: 'Na żywo',
+    navLiveApiMissingTitle: 'GPS na żywo (UM Warszawa)',
+    navLiveApiMissingSub: 'Dodaj darmowy klucz API UM Warszawa, aby pobierać pojazdy bezpośrednio.',
+    navLiveApiConfigureBtn: 'Dodaj klucz',
+    navLiveNoVehiclesForFilter: 'Brak aktywnych pojazdów w pobliżu',
+    navLiveMetroNotice: 'Metro M1 i M2 · API UM nie udostępnia GPS pociągów',
+    navLiveMetroAlertsBtn: 'Status metra',
+    navLiveBrigade: 'Brygada',
+    navLiveMetroStation: 'Stacja metra',
+    navLiveMetroTransfer: 'Przesiadka M1 · M2',
+    navLiveMetroFrequency: (min: number) => `co ~${min} min · brak GPS w tunelu`,
+    navVehicleDetailsBtn: 'Szczegóły',
+    navVehicleDirectionLabel: 'Kierunek',
+    navVehicleRouteLoading: 'Pobieranie trasy i przystanków…',
+    navVehicleRouteUnavailable: 'Brak zapisanej sekwencji przystanków dla tej linii.',
+    navVehicleSwitchDirection: 'Odwróć',
+    navVehicleNextStopTag: 'Następny',
+    navVehicleTerminusTag: 'Pętla',
+    navVehicleStopsRemaining: (remaining: number, total: number) =>
+      `Pozostało ${remaining} z ${total} przystanków`,
+    navVehicleEtaNow: '< 1 min',
+    navVehicleEtaInMin: (min: number) => `za ${min} min`,
+    navVehicleEtaToTerminus: (min: number) => `~${min} min do pętli`,
+    navVehicleSourceGtfs: 'Trasa: lokalny rozkład GTFS · WTP Warszawa',
+    navVehicleSourceOsm: 'Trasa: OpenStreetMap · WTP Warszawa',
+    navVehicleSourceCurated: 'Trasa: sieć tramwajowa Warszawy · WTP',
+    gtfsChipMissing: 'Rozkład offline · ~50 MB',
     gtfsChipReady: 'Rozkład offline',
-    gtfsModalTitle: 'Rozkład GTFS offline',
-    gtfsModalSub: 'Pobierz rozkład Warszawy na telefon, aby wyznaczać trasy z godzinami odjazdów i opóźnieniami z GPS bez serwera proxy.',
+    liveApiOnlineChip: 'Tryb Online (API)',
+    liveApiOnlineWithOfflineChip: 'Online API · Rozkład offline',
+    gtfsModalTitle: 'Dane na żywo i rozkład',
+    gtfsModalSub: 'Pobierz oficjalny rozkład ZTM Warszawa na telefon, aby wyznaczać trasy z godzinami odjazdów i opóźnieniami z GPS bez serwera proxy.',
     gtfsStatusReady: 'Baza gotowa',
     gtfsStatusMissing: 'Brak lokalnego rozkładu',
-    gtfsDownloadHint: 'Paczka zajmuje ok. 90 MB. Najlepiej pobrać ją przez Wi-Fi.',
+    gtfsDownloadHint: 'Paczka zajmuje ok. 50 MB. Najlepiej pobrać ją przez Wi-Fi.',
     gtfsUpdatedAt: 'Zaktualizowano',
     gtfsStopsLabel: 'Przystanki',
     gtfsRoutesLabel: 'Linie',
     gtfsTripsLabel: 'Kursy',
     gtfsRowsUnit: 'wierszy',
-    gtfsDownloadBtn: 'Pobierz rozkład (~90 MB)',
+    gtfsDownloadBtn: 'Pobierz rozkład (~50 MB)',
     gtfsUpdateBtn: 'Sprawdź aktualizację',
     gtfsDeleteBtn: 'Usuń bazę',
     gtfsPhaseChecking: 'Sprawdzanie...',
@@ -532,16 +599,16 @@ const translations: Record<Language, Translations> = {
     gtfsImportError: 'Nie udało się pobrać rozkładu GTFS.',
     gtfsDeleteError: 'Nie udało się usunąć lokalnej bazy.',
     gtfsConfirmDownloadTitle: 'Pobrać rozkład Warszawy?',
-    gtfsConfirmDownloadMessage: 'Plik warsaw.zip ma ok. 90 MB. Po pobraniu aplikacja zaindeksuje dzisiejsze i jutrzejsze kursy w bazie SQLite na urządzeniu.',
+    gtfsConfirmDownloadMessage: 'Oficjalny plik GTFS ZTM ma ok. 50 MB. Po pobraniu aplikacja zaindeksuje dzisiejsze i jutrzejsze kursy w bazie SQLite na urządzeniu.',
     gtfsConfirmDeleteTitle: 'Usunąć bazę GTFS?',
     gtfsConfirmDeleteMessage: 'Lokalny rozkład i dopasowania opóźnień GPS zostaną usunięte z urządzenia.',
-    gtfsSourceAttribution: 'Źródło: mkuran.pl / ZTM Warszawa (api.um.warszawa.pl)',
+    gtfsSourceAttribution: 'Źródło: ZTM Warszawa (gtfs.ztm.waw.pl) · dane.um.warszawa.pl',
     liveApiSectionTitle: 'Własny klucz API (na żywo)',
     liveApiSectionSub:
-      'Opcjonalnie wklej własny klucz z api.um.warszawa.pl, aby pobierać pozycje autobusów i tramwajów bezpośrednio z serwerów UM Warszawa (zapisywany wyłącznie lokalnie na telefonie).',
-    liveApiKeyPlaceholder: 'Wklej klucz API UM Warszawa…',
+      'Opcjonalnie wklej własny klucz z dane.um.warszawa.pl (UUID, token JWT lub pełny link ?key=...), aby pobierać pozycje autobusów i tramwajów bezpośrednio z serwerów UM Warszawa (zapisywany wyłącznie lokalnie na telefonie).',
+    liveApiKeyPlaceholder: 'Wklej klucz API z dane.um.warszawa.pl…',
     liveApiProxyPlaceholder: 'Opcjonalny adres HTTPS proxy (np. https://...)',
-    liveApiStatusCustom: 'Aktywny własny klucz UM Warszawa',
+    liveApiStatusCustom: 'Tryb Online aktywny (dane.um.warszawa.pl)',
     liveApiStatusDefault: 'Domyślny kanał bez klucza (mkuran.pl)',
     liveApiTestBtn: 'Testuj',
     liveApiSaveBtn: 'Zapisz',
@@ -549,11 +616,11 @@ const translations: Record<Language, Translations> = {
     liveApiTestOk: (count: number) => `Klucz działa — aktywnych autobusów: ${count}`,
     liveApiTestInvalidFormat: 'Nieprawidłowy format klucza (min. 8 znaków, bez spacji).',
     liveApiTestInvalidKey: 'Serwer UM Warszawa odrzucił ten klucz API.',
-    liveApiTestNetworkErr: 'Nie udało się połączyć z api.um.warszawa.pl.',
+    liveApiTestNetworkErr: 'Nie udało się połączyć z serwerem UM Warszawa.',
     liveApiSavedMsg: 'Zapisano ustawienia API na urządzeniu.',
     liveApiClearedMsg: 'Usunięto własny klucz — przywrócono domyślny kanał.',
     liveApiInvalidProxyMsg: 'Adres proxy musi zaczynać się od https:// bez parametrów.',
-    liveApiGetKeyLink: 'Pobierz darmowy klucz na api.um.warszawa.pl',
+    liveApiGetKeyLink: 'Pobierz darmowy klucz na dane.um.warszawa.pl',
   },
   en: {
     activity: 'Activity',
@@ -747,7 +814,7 @@ const translations: Record<Language, Translations> = {
     navStepsTitle: 'Step-by-step plan',
     navWalkTotal: (min: number) => `${min} min walk`,
     navArriveBy: (clock: string) => `Arrive ${clock}`,
-    navScheduleDisclaimer: 'No live timetable — connect the GTFS proxy for departure times and delays.',
+    navScheduleDisclaimer: 'No live timetable — download the offline GTFS timetable for departure times and live GPS delays.',
     navActiveTitle: 'Navigation',
     navLegProgress: (current: number, total: number) => `Leg ${current} / ${total}`,
     navPrevLeg: 'Previous',
@@ -771,24 +838,58 @@ const translations: Record<Language, Translations> = {
     navTransfersMax1: 'Max 1',
     navTransfersMax2: 'Max 2',
     navTransfersAny: 'Any',
+    navDepartureLabel: 'Depart',
+    navDeparturePickerTitle: 'Departure time',
+    navDepartureNow: 'Now',
+    navDepartureToday: 'Today',
+    navDepartureTomorrow: 'Tomorrow',
+    navDepartureApply: 'Set time',
     navLiveVehiclesToggle: 'Live vehicles (GPS)',
     navLiveVehiclesGpsOnly: 'Live GPS',
-    navLiveVehiclesAttribution: 'GPS: City of Warsaw (api.um.warszawa.pl)',
+    navLiveVehiclesAttribution: 'GPS: City of Warsaw (dane.um.warszawa.pl)',
     navLiveVehiclesNextStop: 'Next stop',
     navLiveVehiclesCount: (n: number) => `${n} live`,
-    gtfsChipMissing: 'Offline timetable · ~90 MB',
+    navLiveBarLabel: 'Live',
+    navLiveApiMissingTitle: 'Live GPS (Warsaw UM API)',
+    navLiveApiMissingSub: 'Add a free Warsaw UM API key for direct real-time vehicle GPS.',
+    navLiveApiConfigureBtn: 'Add key',
+    navLiveNoVehiclesForFilter: 'No live vehicles nearby',
+    navLiveMetroNotice: 'Metro M1 & M2 · UM API does not broadcast train GPS',
+    navLiveMetroAlertsBtn: 'Metro status',
+    navLiveBrigade: 'Brigade',
+    navLiveMetroStation: 'Metro station',
+    navLiveMetroTransfer: 'Transfer M1 · M2',
+    navLiveMetroFrequency: (min: number) => `every ~${min} min · no tunnel GPS`,
+    navVehicleDetailsBtn: 'Details',
+    navVehicleDirectionLabel: 'Direction',
+    navVehicleRouteLoading: 'Loading route & stops…',
+    navVehicleRouteUnavailable: 'No stop sequence available for this line.',
+    navVehicleSwitchDirection: 'Reverse',
+    navVehicleNextStopTag: 'Next',
+    navVehicleTerminusTag: 'Terminus',
+    navVehicleStopsRemaining: (remaining: number, total: number) =>
+      `${remaining} of ${total} stops remaining`,
+    navVehicleEtaNow: '< 1 min',
+    navVehicleEtaInMin: (min: number) => `in ${min} min`,
+    navVehicleEtaToTerminus: (min: number) => `~${min} min to terminus`,
+    navVehicleSourceGtfs: 'Route: Offline GTFS · WTP Warsaw',
+    navVehicleSourceOsm: 'Route: OpenStreetMap · WTP Warsaw',
+    navVehicleSourceCurated: 'Route: Warsaw tram network · WTP',
+    gtfsChipMissing: 'Offline timetable · ~50 MB',
     gtfsChipReady: 'Offline timetable',
-    gtfsModalTitle: 'Offline GTFS Timetable',
-    gtfsModalSub: 'Download Warsaw timetable onto your device for departure times and live GPS delays without a proxy server.',
+    liveApiOnlineChip: 'Online API mode',
+    liveApiOnlineWithOfflineChip: 'Online API · Offline DB',
+    gtfsModalTitle: 'Live API & Timetable',
+    gtfsModalSub: 'Download the official ZTM Warsaw timetable onto your device for departure times and live GPS delays without a proxy server.',
     gtfsStatusReady: 'Database ready',
     gtfsStatusMissing: 'No local timetable',
-    gtfsDownloadHint: 'Archive is about 90 MB. Wi-Fi is recommended.',
+    gtfsDownloadHint: 'Archive is about 50 MB. Wi-Fi is recommended.',
     gtfsUpdatedAt: 'Updated',
     gtfsStopsLabel: 'Stops',
     gtfsRoutesLabel: 'Lines',
     gtfsTripsLabel: 'Trips',
     gtfsRowsUnit: 'rows',
-    gtfsDownloadBtn: 'Download (~90 MB)',
+    gtfsDownloadBtn: 'Download (~50 MB)',
     gtfsUpdateBtn: 'Check for update',
     gtfsDeleteBtn: 'Delete database',
     gtfsPhaseChecking: 'Checking...',
@@ -800,16 +901,16 @@ const translations: Record<Language, Translations> = {
     gtfsImportError: 'Failed to download GTFS timetable.',
     gtfsDeleteError: 'Failed to delete local database.',
     gtfsConfirmDownloadTitle: 'Download Warsaw timetable?',
-    gtfsConfirmDownloadMessage: 'The warsaw.zip feed is ~90 MB. Today and tomorrow trips will be indexed into an on-device SQLite database.',
+    gtfsConfirmDownloadMessage: 'The official ZTM Warsaw GTFS feed is ~50 MB. Today and tomorrow trips will be indexed into an on-device SQLite database.',
     gtfsConfirmDeleteTitle: 'Delete GTFS database?',
     gtfsConfirmDeleteMessage: 'The local timetable and GPS delay matching will be removed from this device.',
-    gtfsSourceAttribution: 'Source: mkuran.pl / ZTM Warszawa (api.um.warszawa.pl)',
+    gtfsSourceAttribution: 'Source: ZTM Warszawa (gtfs.ztm.waw.pl) · dane.um.warszawa.pl',
     liveApiSectionTitle: 'Custom Live API Key',
     liveApiSectionSub:
-      'Optionally paste your own api.um.warszawa.pl key to fetch live Warsaw buses and trams directly from City Hall servers (stored strictly on your device).',
-    liveApiKeyPlaceholder: 'Paste Warsaw UM API key…',
+      'Optionally paste your own dane.um.warszawa.pl key (UUID, JWT token, or full ?key=... URL) to fetch live Warsaw buses and trams directly from City Hall servers (stored strictly on your device).',
+    liveApiKeyPlaceholder: 'Paste dane.um.warszawa.pl API key…',
     liveApiProxyPlaceholder: 'Optional HTTPS proxy URL (e.g. https://...)',
-    liveApiStatusCustom: 'Custom Warsaw UM API key active',
+    liveApiStatusCustom: 'Online mode active (dane.um.warszawa.pl)',
     liveApiStatusDefault: 'Default keyless feed (mkuran.pl)',
     liveApiTestBtn: 'Test',
     liveApiSaveBtn: 'Save',
@@ -817,11 +918,11 @@ const translations: Record<Language, Translations> = {
     liveApiTestOk: (count: number) => `Key valid — ${count} live buses detected`,
     liveApiTestInvalidFormat: 'Invalid key format (at least 8 chars, no spaces).',
     liveApiTestInvalidKey: 'Warsaw UM API rejected this key.',
-    liveApiTestNetworkErr: 'Could not reach api.um.warszawa.pl.',
+    liveApiTestNetworkErr: 'Could not reach Warsaw UM API server.',
     liveApiSavedMsg: 'API settings saved locally on device.',
     liveApiClearedMsg: 'Custom key removed — using default feed.',
     liveApiInvalidProxyMsg: 'Proxy URL must start with https:// without query params.',
-    liveApiGetKeyLink: 'Get a free key at api.um.warszawa.pl',
+    liveApiGetKeyLink: 'Get a free key at dane.um.warszawa.pl',
   },
 };
 

@@ -65,6 +65,7 @@ export function RouteDetailsView({ route, onBack, onStart }: RouteDetailsViewPro
           style={styles.backBtn}
           onPress={onBack}
           activeOpacity={0.75}
+          hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
           accessibilityRole="button"
           accessibilityLabel={t.navHideDetails}
         >
@@ -73,9 +74,12 @@ export function RouteDetailsView({ route, onBack, onStart }: RouteDetailsViewPro
         <View style={styles.detailsHeaderText}>
           <Text style={styles.detailsTitle} numberOfLines={1}>
             {formatEtaMinutes(route.totalDurationMinutes, language)}
-            {(!hasPublicTransitLeg(route) || route.hasLiveSchedule) && (
+            {route.departureTime && route.arrivalTime && (
               <Text style={styles.detailsSubInline}>
                 {'  '}
+                {hasPublicTransitLeg(route) && !route.hasLiveSchedule ? '~' : ''}
+                {formatArrivalClock(route.departureTime)} →{' '}
+                {hasPublicTransitLeg(route) && !route.hasLiveSchedule ? '~' : ''}
                 {formatArrivalClock(route.arrivalTime)}
               </Text>
             )}
@@ -180,7 +184,9 @@ export function RouteDetailsView({ route, onBack, onStart }: RouteDetailsViewPro
                   <View style={styles.legStatusRow}>
                     {leg.departureTime && leg.arrivalTime && (
                       <Text style={styles.legClock}>
+                        {leg.isLive || route.hasLiveSchedule ? '' : '~'}
                         {formatArrivalClock(leg.departureTime)} →{' '}
+                        {leg.isLive || route.hasLiveSchedule ? '' : '~'}
                         {formatArrivalClock(leg.arrivalTime)}
                       </Text>
                     )}

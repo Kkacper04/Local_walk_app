@@ -26,6 +26,7 @@ import * as Location from 'expo-location';
 import {
   Map,
   Camera,
+  Images,
   UserLocation,
   GeoJSONSource,
   Layer,
@@ -36,13 +37,15 @@ import { Feather, Ionicons } from '@expo/vector-icons';
 
 import { COLORS, SPACING, RADIUS, FONTS } from '../theme';
 import { useI18n } from '../i18n';
-import type { LatLng } from '../utils/geo';
+import { getDistanceKm, type LatLng } from '../utils/geo';
 import { isSafeHttpsUrl } from '../services/metroAlerts';
 import type { PlaceSearchResult } from '../services/nominatim';
 import {
   fetchWtpServiceAlerts,
   fetchLiveVehicles,
   clearZtmTransitCaches,
+  hasConfiguredLiveApi,
+  getMetroTypicalHeadwayMinutes,
   type TransitAlertsSnapshot,
   type LiveVehiclePosition,
 } from '../services/ztmTransit';
@@ -58,20 +61,26 @@ import {
 import {
   QUICK_WARSAW_DESTINATIONS,
   buildLiveVehiclesGeoJson,
+  buildMetroNetworkGeoJson,
   buildRoutesGeoJSON,
   computeRouteBounds,
+  filterLiveVehiclesByMode,
   flattenRouteCoordinates,
   formatVehicleAge,
   getLiveVehicleColor,
   getVehicleTypeColor,
   getVehicleTypeDisplayName,
   hasPublicTransitLeg,
+  interpolateLiveVehicles,
   mapFilterToVehicleTypes,
   resolveDepartureBadge,
+  smoothBearingDeg,
+  snapAndGlideAlongPolyline,
   type TransitVehicleFilter,
 } from '../utils/navigationHelpers';
 import { useRouteTracking } from '../hooks/useRouteTracking';
 import { DestinationSearchBar } from '../components/DestinationSearchBar';
+import { TransitIcon3D } from '../components/TransitIcon3D';
 import { TransitRouteCard } from '../components/TransitRouteCard';
 import {
   RouteDetailsView,
@@ -79,6 +88,16 @@ import {
 } from '../components/NavigationStepsSheet';
 import { PlaceSearchModal } from '../components/PlaceSearchModal';
 import { OfflineGtfsModal } from '../components/OfflineGtfsModal';
+import { VehicleRouteModal } from '../components/VehicleRouteModal';
+import { DepartureTimeModal } from '../components/DepartureTimeModal';
+import {
+  buildResolvedVehicleRoute,
+  computeBearingDeg,
+  fetchVehicleLineRoute,
+  selectBestDirectionIndex,
+  type ResolvedVehicleRoute,
+  type VehicleRouteStop,
+} from '../services/vehicleRouteService';
 import { loadSavedTransitApiConfig } from '../utils/transitApiConfig';
 
 type MapTheme = 'dark' | 'light';
@@ -88,12 +107,29 @@ const MAP_STYLES: Record<MapTheme, string> = {
   light: 'https://tiles.openfreemap.org/styles/liberty',
 };
 
+const MAP_TRANSIT_IMAGES = {
+  'transit-bus': require('../../assets/icons/transit-bus.png'),
+  'transit-tram': require('../../assets/icons/transit-tram.png'),
+  'transit-metro': require('../../assets/icons/transit-metro.png'),
+};
+
+interface SelectedMetroStation {
+  id: string;
+  name: string;
+  line: string;
+  isTransfer: boolean;
+  color: string;
+}
+
 const MAP_THEME_STORAGE_KEY = '@WalkLoop_mapTheme';
 const DEFAULT_WARSAW_CENTER: LatLng = { latitude: 52.2297, longitude: 21.0122 };
 const GPS_TIMEOUT_MS = 9000;
-const LIVE_VEHICLES_POLL_MS = 25000;
-const LIVE_VEHICLES_RADIUS_KM = 4;
-const LIVE_VEHICLES_MAX_COUNT = 80;
+const LIVE_VEHICLES_POLL_MS = 5000;
+const LIVE_VEHICLES_ANIM_DURATION_MS = 1200;
+const LIVE_VEHICLES_ANIM_STEP_MS = 50;
+const LIVE_VEHICLES_MOTION_BEARING_MIN_KM = 0.015;
+const LIVE_VEHICLES_RADIUS_KM = 35;
+const LIVE_VEHICLES_MAX_COUNT = 2000;
 
 export interface SavedPlaceRef {
   label: string;
@@ -198,6 +234,8 @@ export function NavigationScreen({
   const [maxTransfers, setMaxTransfers] = useState<number>(
     draftState?.maxTransfers ?? 5
   );
+  const [departureTimeMs, setDepartureTimeMs] = useState<number | null>(null);
+  const [departureModalOpen, setDepartureModalOpen] = useState(false);
   const [routes, setRoutes] = useState<PlannedRoute[]>(draftState?.routes ?? []);
   const [selectedRouteId, setSelectedRouteId] = useState<string | null>(
     draftState?.selectedRouteId ?? null
@@ -215,7 +253,27 @@ export function NavigationScreen({
   const [retrySeq, setRetrySeq] = useState(0);
   const [liveVehiclesEnabled, setLiveVehiclesEnabled] = useState(true);
   const [liveVehicles, setLiveVehicles] = useState<LiveVehiclePosition[]>([]);
+  const [renderedLiveVehicles, setRenderedLiveVehicles] = useState<LiveVehiclePosition[]>([]);
+  const vehicleAnimTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const renderedCoordsRef = useRef<Record<string, LatLng>>({});
   const [selectedVehicle, setSelectedVehicle] = useState<LiveVehiclePosition | null>(null);
+  const [selectedVehicleRoute, setSelectedVehicleRoute] =
+    useState<ResolvedVehicleRoute | null>(null);
+  const [vehicleRouteLoading, setVehicleRouteLoading] = useState(false);
+  const [vehicleRouteModalOpen, setVehicleRouteModalOpen] = useState(false);
+  const prevVehicleCoordsRef = useRef<Record<string, LatLng>>({});
+  const vehicleMotionBearingRef = useRef<Record<string, number>>({});
+  const userManuallyFlippedDirRef = useRef(false);
+  const selectedVehicleIdRef = useRef<string | null>(null);
+  selectedVehicleIdRef.current = selectedVehicle?.id ?? null;
+  const selectedVehicleGeometryRef = useRef<readonly LatLng[] | null>(null);
+  selectedVehicleGeometryRef.current = selectedVehicleRoute?.geometry ?? null;
+  const [selectedMetroStation, setSelectedMetroStation] =
+    useState<SelectedMetroStation | null>(null);
+  const [hasLiveApiConfig, setHasLiveApiConfig] = useState<boolean>(() =>
+    hasConfiguredLiveApi()
+  );
+  const [liveBannerDismissed, setLiveBannerDismissed] = useState(false);
   const [appActive, setAppActive] = useState(AppState.currentState === 'active');
   const [gtfsModalOpen, setGtfsModalOpen] = useState(false);
   const [gtfsStatus, setGtfsStatus] = useState<GtfsDbStatus | null>(null);
@@ -234,7 +292,11 @@ export function NavigationScreen({
   useEffect(() => {
     isMountedRef.current = true;
     void loadSavedTransitApiConfig().then((cfg) => {
-      if (isMountedRef.current && (cfg.warsawApiKey || cfg.proxyUrl)) {
+      if (!isMountedRef.current) return;
+      const configured = Boolean(cfg.warsawApiKey || cfg.proxyUrl || hasConfiguredLiveApi());
+      setHasLiveApiConfig(configured);
+      if (configured) {
+        clearZtmTransitCaches();
         setVehiclesRefreshSeq((n) => n + 1);
       }
     });
@@ -478,6 +540,7 @@ export function NavigationScreen({
       includeAlerts: true,
       includeNearbyStops: true,
       maxOptions: 6,
+      departureTimeMs: departureTimeMs ?? Date.now(),
       maxTransfers: mode === 'transit' ? maxTransfers : undefined,
       preferredVehicleTypes,
       signal: controller.signal,
@@ -508,7 +571,7 @@ export function NavigationScreen({
     return () => {
       controller.abort();
     };
-  }, [origin, destination, mode, vehicleFilter, maxTransfers, retrySeq]);
+  }, [origin, destination, mode, vehicleFilter, maxTransfers, departureTimeMs, retrySeq]);
 
   const selectedRoute = useMemo(
     () => routes.find((r) => r.id === selectedRouteId) ?? routes[0] ?? null,
@@ -520,6 +583,8 @@ export function NavigationScreen({
     mode === 'transit' &&
     !(trackingActive && selectedRoute && !hasPublicTransitLeg(selectedRoute));
 
+  const showMetroOverlay = shouldShowLiveVehicles && vehicleFilter === 'metro';
+
   const vehiclePollCenter = useMemo<LatLng>(() => {
     if (destination) {
       return {
@@ -530,16 +595,33 @@ export function NavigationScreen({
     return gpsCoord ?? DEFAULT_WARSAW_CENTER;
   }, [destination, effectiveOriginCoord, gpsCoord]);
 
+  // Clear incompatible selection when vehicleFilter changes
+  useEffect(() => {
+    if (vehicleFilter !== 'metro') {
+      setSelectedMetroStation(null);
+    }
+    setSelectedVehicle((prev) => {
+      if (!prev) return null;
+      return filterLiveVehiclesByMode([prev], vehicleFilter).length > 0 ? prev : null;
+    });
+  }, [vehicleFilter]);
+
   // Poll real live Warsaw GPS vehicles every 25s when enabled + foregrounded + transit mode
   useEffect(() => {
-    if (!shouldShowLiveVehicles || !appActive) {
+    if (!shouldShowLiveVehicles || !appActive || vehicleFilter === 'metro') {
       vehiclesAbortRef.current?.abort();
-      if (!shouldShowLiveVehicles) {
+      if (!shouldShowLiveVehicles || vehicleFilter === 'metro') {
         setLiveVehicles([]);
         setSelectedVehicle(null);
       }
       return;
     }
+
+    const filterVehicleTypes = mapFilterToVehicleTypes(vehicleFilter);
+    const singleVehicleType =
+      filterVehicleTypes && filterVehicleTypes.length === 1
+        ? filterVehicleTypes[0]
+        : undefined;
 
     let cancelled = false;
     const poll = () => {
@@ -548,19 +630,43 @@ export function NavigationScreen({
       vehiclesAbortRef.current = controller;
 
       fetchLiveVehicles({
+        vehicleType: singleVehicleType,
+        vehicleTypes: filterVehicleTypes,
         near: vehiclePollCenter,
         radiusKm: LIVE_VEHICLES_RADIUS_KM,
         maxCount: LIVE_VEHICLES_MAX_COUNT,
+        forceRefresh: vehiclesRefreshSeq > 0,
         signal: controller.signal,
       })
         .then((res) => {
           if (cancelled || controller.signal.aborted || !isMountedRef.current) return;
           if (res.isLive) {
+            // Track movement bearing between polls (>=15m) with shortest-arc smoothing
+            const prevCoords = prevVehicleCoordsRef.current;
+            const nextCoords: Record<string, LatLng> = {};
+            for (const v of res.vehicles) {
+              const prev = prevCoords[v.id];
+              if (prev) {
+                const movedKm = getDistanceKm(prev, v.coordinate);
+                if (movedKm >= LIVE_VEHICLES_MOTION_BEARING_MIN_KM) {
+                  const rawBearing = computeBearingDeg(prev, v.coordinate);
+                  vehicleMotionBearingRef.current[v.id] = smoothBearingDeg(
+                    vehicleMotionBearingRef.current[v.id],
+                    rawBearing
+                  );
+                }
+              }
+              nextCoords[v.id] = v.coordinate;
+            }
+            prevVehicleCoordsRef.current = nextCoords;
+
             setLiveVehicles(res.vehicles);
             setSelectedVehicle((prev) => {
               if (!prev) return null;
               return res.vehicles.find((v) => v.id === prev.id) ?? prev;
             });
+          } else {
+            setLiveVehicles([]);
           }
         })
         .catch(() => {
@@ -576,11 +682,248 @@ export function NavigationScreen({
       clearInterval(timer);
       vehiclesAbortRef.current?.abort();
     };
-  }, [shouldShowLiveVehicles, appActive, vehiclePollCenter, vehiclesRefreshSeq]);
+  }, [shouldShowLiveVehicles, appActive, vehiclePollCenter, vehicleFilter, vehiclesRefreshSeq]);
+
+  // Resolve direction (headsign) & full stop sequence whenever a live vehicle is tapped
+  useEffect(() => {
+    userManuallyFlippedDirRef.current = false;
+    if (!selectedVehicle) {
+      setSelectedVehicleRoute(null);
+      setVehicleRouteLoading(false);
+      setVehicleRouteModalOpen(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    let cancelled = false;
+    const motionBearing = vehicleMotionBearingRef.current[selectedVehicle.id];
+
+    setVehicleRouteLoading(true);
+    fetchVehicleLineRoute(selectedVehicle, {
+      headingOverrideDeg: motionBearing,
+      signal: controller.signal,
+    })
+      .then((resolved) => {
+        if (cancelled || controller.signal.aborted || !isMountedRef.current) return;
+        setSelectedVehicleRoute(resolved);
+      })
+      .catch(() => {
+        if (!cancelled && isMountedRef.current) {
+          setSelectedVehicleRoute(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled && isMountedRef.current) {
+          setVehicleRouteLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [selectedVehicle?.id, selectedVehicle?.line]);
+
+  // Keep stop progress synced as selectedVehicle moves on subsequent GPS polls,
+  // auto-correcting direction once first real motion bearing arrives (unless manually flipped)
+  useEffect(() => {
+    if (!selectedVehicle || !selectedVehicleRoute) return;
+    const motionBearing = vehicleMotionBearingRef.current[selectedVehicle.id];
+    const resolvedDirIndex =
+      !userManuallyFlippedDirRef.current &&
+      motionBearing !== undefined &&
+      selectedVehicleRoute.directionCount > 1
+        ? selectBestDirectionIndex(
+            selectedVehicle.coordinate,
+            selectedVehicleRoute.allDirections,
+            motionBearing
+          )
+        : selectedVehicleRoute.directionIndex;
+    const updated = buildResolvedVehicleRoute(
+      selectedVehicleRoute.line,
+      selectedVehicleRoute.vehicleType,
+      selectedVehicle.coordinate,
+      selectedVehicleRoute.allDirections,
+      selectedVehicleRoute.source,
+      resolvedDirIndex,
+      motionBearing ?? selectedVehicle.heading
+    );
+    if (updated) {
+      setSelectedVehicleRoute(updated);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedVehicle?.coordinate.latitude, selectedVehicle?.coordinate.longitude]);
+
+  const handleSwitchVehicleDirection = useCallback(() => {
+    if (!selectedVehicle || !selectedVehicleRoute || selectedVehicleRoute.directionCount < 2) {
+      return;
+    }
+    userManuallyFlippedDirRef.current = true;
+    const nextIdx =
+      (selectedVehicleRoute.directionIndex + 1) % selectedVehicleRoute.directionCount;
+    const updated = buildResolvedVehicleRoute(
+      selectedVehicleRoute.line,
+      selectedVehicleRoute.vehicleType,
+      selectedVehicle.coordinate,
+      selectedVehicleRoute.allDirections,
+      selectedVehicleRoute.source,
+      nextIdx,
+      selectedVehicle.heading
+    );
+    if (updated) {
+      setSelectedVehicleRoute(updated);
+    }
+  }, [selectedVehicle, selectedVehicleRoute]);
+
+  const handleSelectVehicleRouteStop = useCallback((stop: VehicleRouteStop) => {
+    setVehicleRouteModalOpen(false);
+    cameraRef.current?.flyTo({
+      center: [stop.coordinate.longitude, stop.coordinate.latitude],
+      zoom: 15.2,
+      duration: 450,
+    });
+  }, []);
+
+  const selectedVehicleRouteGeoJSON = useMemo<GeoJSON.FeatureCollection>(() => {
+    if (!selectedVehicleRoute || selectedVehicleRoute.geometry.length < 2) {
+      return { type: 'FeatureCollection', features: [] };
+    }
+    const color = getLiveVehicleColor(selectedVehicleRoute.vehicleType);
+    const features: GeoJSON.Feature[] = [
+      {
+        type: 'Feature',
+        properties: { kind: 'line', color },
+        geometry: {
+          type: 'LineString',
+          coordinates: selectedVehicleRoute.geometry.map((p) => [
+            p.longitude,
+            p.latitude,
+          ]),
+        },
+      },
+      ...selectedVehicleRoute.stops.map<GeoJSON.Feature>((stop) => ({
+        type: 'Feature',
+        properties: {
+          kind: 'stop',
+          name: stop.name,
+          passed: stop.passed,
+          isNext: stop.isNext,
+          color,
+        },
+        geometry: {
+          type: 'Point',
+          coordinates: [stop.coordinate.longitude, stop.coordinate.latitude],
+        },
+      })),
+    ];
+    return { type: 'FeatureCollection', features };
+  }, [selectedVehicleRoute]);
+
+  // Smoothly glide vehicles from their previous displayed coordinates to the latest GPS poll
+  useEffect(() => {
+    if (vehicleAnimTimerRef.current) {
+      clearInterval(vehicleAnimTimerRef.current);
+      vehicleAnimTimerRef.current = null;
+    }
+
+    if (liveVehicles.length === 0) {
+      renderedCoordsRef.current = {};
+      setRenderedLiveVehicles([]);
+      return;
+    }
+
+    const fromCoords = renderedCoordsRef.current;
+    const hasPrev = Object.keys(fromCoords).length > 0;
+    if (!hasPrev) {
+      const nextMap: Record<string, LatLng> = {};
+      for (const v of liveVehicles) {
+        nextMap[v.id] = v.coordinate;
+      }
+      renderedCoordsRef.current = nextMap;
+      setRenderedLiveVehicles(liveVehicles);
+      return;
+    }
+
+    const startMs = Date.now();
+    const tick = () => {
+      const elapsed = Date.now() - startMs;
+      const progress = Math.min(1, elapsed / LIVE_VEHICLES_ANIM_DURATION_MS);
+      const baseFrame = interpolateLiveVehicles(
+        fromCoords,
+        liveVehicles,
+        progress,
+        1.5,
+        vehicleMotionBearingRef.current
+      );
+      const selId = selectedVehicleIdRef.current;
+      const selGeom = selectedVehicleGeometryRef.current;
+      const frame =
+        selId && selGeom && selGeom.length >= 2
+          ? baseFrame.map((v) => {
+              if (v.id !== selId) return v;
+              const prev = fromCoords[selId];
+              const target = liveVehicles.find((lv) => lv.id === selId);
+              if (!prev || !target) return v;
+              return {
+                ...v,
+                coordinate: snapAndGlideAlongPolyline(
+                  prev,
+                  target.coordinate,
+                  selGeom,
+                  progress,
+                  60
+                ),
+              };
+            })
+          : baseFrame;
+      const curMap: Record<string, LatLng> = {};
+      for (const v of frame) {
+        curMap[v.id] = v.coordinate;
+      }
+      renderedCoordsRef.current = curMap;
+      setRenderedLiveVehicles(frame);
+
+      if (progress >= 1 && vehicleAnimTimerRef.current) {
+        clearInterval(vehicleAnimTimerRef.current);
+        vehicleAnimTimerRef.current = null;
+      }
+    };
+
+    tick();
+    vehicleAnimTimerRef.current = setInterval(tick, LIVE_VEHICLES_ANIM_STEP_MS);
+
+    return () => {
+      if (vehicleAnimTimerRef.current) {
+        clearInterval(vehicleAnimTimerRef.current);
+        vehicleAnimTimerRef.current = null;
+      }
+    };
+  }, [liveVehicles]);
+
+  const filteredLiveVehicles = useMemo(
+    () =>
+      shouldShowLiveVehicles && !showMetroOverlay
+        ? filterLiveVehiclesByMode(renderedLiveVehicles, vehicleFilter)
+        : [],
+    [shouldShowLiveVehicles, showMetroOverlay, renderedLiveVehicles, vehicleFilter]
+  );
 
   const liveVehiclesGeoJSON = useMemo(
-    () => buildLiveVehiclesGeoJson(shouldShowLiveVehicles ? liveVehicles : []),
-    [shouldShowLiveVehicles, liveVehicles]
+    () =>
+      buildLiveVehiclesGeoJson(filteredLiveVehicles, {
+        filter: vehicleFilter,
+        selectedVehicleId: selectedVehicle?.id ?? null,
+        motionBearings: vehicleMotionBearingRef.current,
+      }),
+    [filteredLiveVehicles, vehicleFilter, selectedVehicle?.id]
+  );
+
+  const metroNetworkGeoJSON = useMemo(
+    () =>
+      showMetroOverlay
+        ? buildMetroNetworkGeoJson(selectedMetroStation?.id ?? null)
+        : null,
+    [showMetroOverlay, selectedMetroStation?.id]
   );
 
   const handlePressLiveVehicle = useCallback((event: any) => {
@@ -589,8 +932,36 @@ export function NavigationScreen({
     if (!id) return;
     const match = liveVehiclesRef.current.find((v) => v.id === String(id));
     if (match) {
+      setSelectedMetroStation(null);
       setSelectedVehicle(match);
     }
+  }, []);
+
+  const handlePressMetroStation = useCallback((event: any) => {
+    const feat = event?.nativeEvent?.features?.[0];
+    const props = feat?.properties;
+    if (!props?.id || !props?.name) return;
+    setSelectedVehicle(null);
+    setSelectedMetroStation({
+      id: String(props.id),
+      name: String(props.name),
+      line: String(props.line ?? 'M1'),
+      isTransfer: Number(props.isTransfer) === 1,
+      color: typeof props.color === 'string' ? props.color : '#0052A5',
+    });
+  }, []);
+
+  const handleToggleLiveVehicles = useCallback(() => {
+    setLiveVehiclesEnabled((prev) => {
+      const next = !prev;
+      if (!next) {
+        setSelectedVehicle(null);
+        setSelectedMetroStation(null);
+      } else {
+        setLiveBannerDismissed(false);
+      }
+      return next;
+    });
   }, []);
 
   const routesGeoJSON = useMemo(
@@ -777,6 +1148,8 @@ export function NavigationScreen({
           }}
         />
 
+        <Images images={MAP_TRANSIT_IMAGES} />
+
         {locationGranted && <UserLocation />}
 
         {/* Alternative (dimmed) route polylines */}
@@ -860,7 +1233,17 @@ export function NavigationScreen({
             id="nav-stops-circle"
             type="circle"
             paint={{
-              'circle-radius': ['case', ['==', ['get', 'isEnd'], 1], 6.5, 4],
+              'circle-radius': [
+                'interpolate',
+                ['linear'],
+                ['zoom'],
+                11,
+                ['case', ['==', ['get', 'isEnd'], 1], 5, 3],
+                14,
+                ['case', ['==', ['get', 'isEnd'], 1], 7, 4.5],
+                17,
+                ['case', ['==', ['get', 'isEnd'], 1], 8.5, 5.5],
+              ],
               'circle-color': '#FFFFFF',
               'circle-stroke-width': 2.5,
               'circle-stroke-color': ['get', 'color'],
@@ -875,46 +1258,340 @@ export function NavigationScreen({
               'text-font': ['Noto Sans Regular'],
               'text-size': 11,
               'text-offset': [0, 1.4],
+              'text-anchor': 'top',
               'text-allow-overlap': false,
             }}
             paint={{
               'text-color': isLightMap ? '#141615' : '#F4F5F3',
               'text-halo-color': isLightMap ? '#FFFFFF' : '#111312',
-              'text-halo-width': 1.5,
+              'text-halo-width': 1.6,
             }}
           />
         </GeoJSONSource>
 
-        {/* Live Warsaw GPS vehicles (buses & trams) */}
-        {shouldShowLiveVehicles && liveVehiclesGeoJSON.features.length > 0 && (
+        {/* Warsaw Metro M1 & M2 network overlay (shown when Metro filter is active) */}
+        {showMetroOverlay && metroNetworkGeoJSON && (
+          <>
+            <GeoJSONSource id="nav-metro-lines" data={metroNetworkGeoJSON.lines}>
+              <Layer
+                id="nav-metro-lines-casing"
+                type="line"
+                paint={{
+                  'line-color': casingColor,
+                  'line-width': 7.5,
+                  'line-opacity': 0.85,
+                }}
+                layout={{ 'line-cap': 'round', 'line-join': 'round' }}
+              />
+              <Layer
+                id="nav-metro-lines-line"
+                type="line"
+                paint={{
+                  'line-color': ['get', 'color'],
+                  'line-width': 4.5,
+                  'line-opacity': 0.92,
+                }}
+                layout={{ 'line-cap': 'round', 'line-join': 'round' }}
+              />
+            </GeoJSONSource>
+
+            <GeoJSONSource
+              id="nav-metro-stations"
+              data={metroNetworkGeoJSON.stations}
+              onPress={handlePressMetroStation}
+              hitbox={{ top: 14, right: 14, bottom: 14, left: 14 }}
+            >
+              <Layer
+                id="nav-metro-station-selected-halo"
+                type="circle"
+                filter={['==', ['get', 'selected'], 1]}
+                paint={{
+                  'circle-radius': 18,
+                  'circle-color': ['get', 'color'],
+                  'circle-opacity': 0.28,
+                }}
+              />
+              <Layer
+                id="nav-metro-station-circle"
+                type="circle"
+                paint={{
+                  'circle-radius': [
+                    'interpolate',
+                    ['linear'],
+                    ['zoom'],
+                    10.5,
+                    ['case', ['==', ['get', 'isTransfer'], 1], 6.5, 4.5],
+                    13.5,
+                    ['case', ['==', ['get', 'isTransfer'], 1], 9, 6.5],
+                    16,
+                    ['case', ['==', ['get', 'isTransfer'], 1], 11, 8.5],
+                  ],
+                  'circle-color': '#FFFFFF',
+                  'circle-stroke-width': [
+                    'case',
+                    ['==', ['get', 'selected'], 1],
+                    3.5,
+                    2.5,
+                  ],
+                  'circle-stroke-color': ['get', 'color'],
+                }}
+              />
+              <Layer
+                id="nav-metro-station-icon"
+                type="symbol"
+                minzoom={13}
+                layout={{
+                  'icon-image': ['get', 'iconName'],
+                  'icon-size': [
+                    'interpolate',
+                    ['linear'],
+                    ['zoom'],
+                    13,
+                    0.042,
+                    16,
+                    0.064,
+                  ],
+                  'icon-anchor': 'bottom',
+                  'icon-offset': [0, -160],
+                  'icon-allow-overlap': false,
+                }}
+              />
+              <Layer
+                id="nav-metro-station-label"
+                type="symbol"
+                minzoom={11.8}
+                layout={{
+                  'text-field': ['get', 'name'],
+                  'text-font': ['Noto Sans Regular'],
+                  'text-size': 10.5,
+                  'text-offset': [0, 1.2],
+                  'text-anchor': 'top',
+                  'text-allow-overlap': false,
+                }}
+                paint={{
+                  'text-color': isLightMap ? '#141615' : '#F4F5F3',
+                  'text-halo-color': isLightMap ? '#FFFFFF' : '#111312',
+                  'text-halo-width': 1.5,
+                }}
+              />
+            </GeoJSONSource>
+          </>
+        )}
+
+        {/* Live Warsaw GPS vehicles (buses & trams) with zoom-progressive decluttering */}
+        {shouldShowLiveVehicles && !showMetroOverlay && liveVehiclesGeoJSON.features.length > 0 && (
           <GeoJSONSource
             id="nav-live-vehicles"
             data={liveVehiclesGeoJSON}
             onPress={handlePressLiveVehicle}
-            hitbox={{ top: 14, right: 14, bottom: 14, left: 14 }}
+            hitbox={{ top: 16, right: 16, bottom: 16, left: 16 }}
           >
             <Layer
               id="nav-live-vehicles-circle"
               type="circle"
+              filter={['!=', ['get', 'selected'], 1]}
               paint={{
-                'circle-radius': 9.5,
+                'circle-radius': [
+                  'interpolate',
+                  ['linear'],
+                  ['zoom'],
+                  10,
+                  3.5,
+                  12.1,
+                  5,
+                  12.2,
+                  9.5,
+                  14,
+                  11.5,
+                  16,
+                  14,
+                ],
                 'circle-color': ['get', 'color'],
-                'circle-stroke-width': 1.8,
+                'circle-stroke-width': [
+                  'interpolate',
+                  ['linear'],
+                  ['zoom'],
+                  10,
+                  1,
+                  12.2,
+                  2,
+                ],
                 'circle-stroke-color': isLightMap ? '#FFFFFF' : '#121412',
+              }}
+            />
+            <Layer
+              id="nav-live-vehicles-heading"
+              type="symbol"
+              minzoom={12.8}
+              filter={['==', ['get', 'hasHeading'], 1]}
+              layout={{
+                'text-field': '▲',
+                'text-font': ['Noto Sans Regular'],
+                'text-size': 8,
+                'text-rotate': ['get', 'heading'],
+                'text-rotation-alignment': 'map',
+                'text-offset': [0, -1.55],
+                'text-allow-overlap': true,
+                'text-ignore-placement': true,
+              }}
+              paint={{
+                'text-color': ['get', 'color'],
+                'text-halo-color': isLightMap ? '#FFFFFF' : '#121412',
+                'text-halo-width': 1.2,
+              }}
+            />
+            <Layer
+              id="nav-live-vehicles-icon"
+              type="symbol"
+              minzoom={13.5}
+              layout={{
+                'icon-image': ['get', 'iconName'],
+                'icon-size': [
+                  'interpolate',
+                  ['linear'],
+                  ['zoom'],
+                  13.5,
+                  0.044,
+                  15,
+                  0.056,
+                  16.5,
+                  0.068,
+                ],
+                'icon-anchor': 'bottom',
+                'icon-offset': [0, -340],
+                'icon-allow-overlap': false,
+                'icon-ignore-placement': false,
               }}
             />
             <Layer
               id="nav-live-vehicles-label"
               type="symbol"
+              minzoom={12.2}
+              filter={['!=', ['get', 'selected'], 1]}
               layout={{
                 'text-field': ['get', 'line'],
                 'text-font': ['Noto Sans Regular'],
-                'text-size': 8.5,
+                'text-size': [
+                  'interpolate',
+                  ['linear'],
+                  ['zoom'],
+                  12.2,
+                  8.5,
+                  14,
+                  10,
+                  16,
+                  11,
+                ],
                 'text-allow-overlap': false,
                 'text-ignore-placement': false,
               }}
               paint={{
                 'text-color': '#FFFFFF',
+                'text-halo-color': 'rgba(0, 0, 0, 0.28)',
+                'text-halo-width': 0.75,
+              }}
+            />
+            {/* Always-visible dedicated selected-vehicle layers (never decluttered) */}
+            <Layer
+              id="nav-live-vehicles-selected-halo"
+              type="circle"
+              filter={['==', ['get', 'selected'], 1]}
+              paint={{
+                'circle-radius': 21,
+                'circle-color': ['get', 'color'],
+                'circle-opacity': 0.3,
+              }}
+            />
+            <Layer
+              id="nav-live-vehicles-selected-circle"
+              type="circle"
+              filter={['==', ['get', 'selected'], 1]}
+              paint={{
+                'circle-radius': [
+                  'interpolate',
+                  ['linear'],
+                  ['zoom'],
+                  10,
+                  11,
+                  13,
+                  13,
+                  16,
+                  15.5,
+                ],
+                'circle-color': ['get', 'color'],
+                'circle-stroke-width': 3,
+                'circle-stroke-color': '#FFFFFF',
+              }}
+            />
+            <Layer
+              id="nav-live-vehicles-selected-label"
+              type="symbol"
+              filter={['==', ['get', 'selected'], 1]}
+              layout={{
+                'text-field': ['get', 'line'],
+                'text-font': ['Noto Sans Regular'],
+                'text-size': 10.5,
+                'text-allow-overlap': true,
+                'text-ignore-placement': true,
+              }}
+              paint={{
+                'text-color': '#FFFFFF',
+                'text-halo-color': 'rgba(0, 0, 0, 0.35)',
+                'text-halo-width': 0.8,
+              }}
+            />
+          </GeoJSONSource>
+        )}
+
+        {/* Selected live vehicle route polyline & stops */}
+        {selectedVehicle && selectedVehicleRouteGeoJSON.features.length > 0 && (
+          <GeoJSONSource
+            id="nav-selected-vehicle-route"
+            data={selectedVehicleRouteGeoJSON}
+          >
+            <Layer
+              id="nav-selected-vehicle-route-casing"
+              type="line"
+              filter={['==', ['get', 'kind'], 'line']}
+              paint={{
+                'line-color': isLightMap ? '#FFFFFF' : '#0E1210',
+                'line-width': 6.5,
+                'line-opacity': 0.85,
+              }}
+              layout={{ 'line-cap': 'round', 'line-join': 'round' }}
+            />
+            <Layer
+              id="nav-selected-vehicle-route-line"
+              type="line"
+              filter={['==', ['get', 'kind'], 'line']}
+              paint={{
+                'line-color': ['get', 'color'],
+                'line-width': 3.8,
+                'line-opacity': 0.95,
+              }}
+              layout={{ 'line-cap': 'round', 'line-join': 'round' }}
+            />
+            <Layer
+              id="nav-selected-vehicle-route-stops"
+              type="circle"
+              filter={['==', ['get', 'kind'], 'stop']}
+              paint={{
+                'circle-radius': ['case', ['==', ['get', 'isNext'], true], 6.5, 4.2],
+                'circle-color': [
+                  'case',
+                  ['==', ['get', 'isNext'], true],
+                  ['get', 'color'],
+                  ['==', ['get', 'passed'], true],
+                  '#6E7670',
+                  '#FFFFFF',
+                ],
+                'circle-stroke-width': 2,
+                'circle-stroke-color': [
+                  'case',
+                  ['==', ['get', 'isNext'], true],
+                  '#FFFFFF',
+                  ['get', 'color'],
+                ],
               }}
             />
           </GeoJSONSource>
@@ -968,6 +1645,7 @@ export function NavigationScreen({
           mode={mode}
           vehicleFilter={vehicleFilter}
           maxTransfers={maxTransfers}
+          departureTimeMs={departureTimeMs}
           isLightMap={isLightMap}
           activeAlertsCount={activeAlertsCount}
           alertsOffline={alertsOffline}
@@ -980,10 +1658,103 @@ export function NavigationScreen({
           onModeChange={setMode}
           onVehicleFilterChange={setVehicleFilter}
           onMaxTransfersChange={setMaxTransfers}
+          onPressDepartureTime={() => setDepartureModalOpen(true)}
           onOpenAlerts={() => setAlertsModalOpen(true)}
           onHeightChange={setSearchBarHeight}
+          liveVehiclesEnabled={liveVehiclesEnabled}
+          onToggleLiveVehicles={handleToggleLiveVehicles}
+          liveVehiclesCount={filteredLiveVehicles.length}
         />
       )}
+
+      {/* Subtle, honest floating map banner for Metro mode or unconfigured UM API key */}
+      {!trackingActive && shouldShowLiveVehicles && showMetroOverlay && (
+        <View
+          style={[
+            styles.liveInfoBanner,
+            isLightMap ? styles.floatingLight : styles.floatingDark,
+            { top: topOffset + searchBarHeight + 8 },
+          ]}
+        >
+          <TransitIcon3D kind="metro" size={16} />
+          <Text
+            style={[
+              styles.liveInfoBannerText,
+              { color: isLightMap ? '#141615' : COLORS.textPrimary },
+            ]}
+            numberOfLines={2}
+          >
+            {t.navLiveMetroNotice}
+          </Text>
+          <TouchableOpacity
+            style={styles.liveInfoBannerAction}
+            onPress={() => setAlertsModalOpen(true)}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel={t.navLiveMetroAlertsBtn}
+          >
+            <Text style={styles.liveInfoBannerActionText} numberOfLines={1}>
+              {t.navLiveMetroAlertsBtn}
+              {(alertsSnapshot?.byVehicleType.metro.length ?? 0) > 0
+                ? ` (${alertsSnapshot!.byVehicleType.metro.length})`
+                : ''}
+            </Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {!trackingActive &&
+        shouldShowLiveVehicles &&
+        !showMetroOverlay &&
+        !hasLiveApiConfig &&
+        !liveBannerDismissed && (
+          <View
+            style={[
+              styles.liveInfoBanner,
+              isLightMap ? styles.floatingLight : styles.floatingDark,
+              { top: topOffset + searchBarHeight + 8 },
+            ]}
+          >
+            <Feather
+              name="key"
+              size={14}
+              color={isLightMap ? COLORS.accent : COLORS.accentLight}
+            />
+            <Text
+              style={[
+                styles.liveInfoBannerText,
+                { color: isLightMap ? '#141615' : COLORS.textPrimary },
+              ]}
+              numberOfLines={2}
+            >
+              {t.navLiveApiMissingSub}
+            </Text>
+            <TouchableOpacity
+              style={styles.liveInfoBannerAction}
+              onPress={() => setGtfsModalOpen(true)}
+              activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityLabel={t.navLiveApiConfigureBtn}
+            >
+              <Text style={styles.liveInfoBannerActionText} numberOfLines={1}>
+                {t.navLiveApiConfigureBtn}
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.liveInfoDismissBtn}
+              onPress={() => setLiveBannerDismissed(true)}
+              hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+              accessibilityRole="button"
+              accessibilityLabel={t.dismiss}
+            >
+              <Feather
+                name="x"
+                size={14}
+                color={isLightMap ? '#5A615B' : COLORS.textMuted}
+              />
+            </TouchableOpacity>
+          </View>
+        )}
 
       {!trackingActive && (
         <View
@@ -1003,13 +1774,7 @@ export function NavigationScreen({
                     ? styles.floatingLight
                     : styles.floatingDark,
               ]}
-              onPress={() => {
-                setLiveVehiclesEnabled((prev) => {
-                  const next = !prev;
-                  if (!next) setSelectedVehicle(null);
-                  return next;
-                });
-              }}
+              onPress={handleToggleLiveVehicles}
               activeOpacity={0.8}
               accessibilityRole="button"
               accessibilityLabel={t.navLiveVehiclesToggle}
@@ -1048,8 +1813,14 @@ export function NavigationScreen({
         </View>
       )}
 
-      {selectedVehicle && shouldShowLiveVehicles && !trackingActive && (() => {
+      {selectedVehicle && shouldShowLiveVehicles && !showMetroOverlay && !trackingActive && (() => {
         const vColor = getLiveVehicleColor(selectedVehicle.vehicleType);
+        const iconKind =
+          selectedVehicle.vehicleType === 'tram'
+            ? 'tram'
+            : selectedVehicle.vehicleType === 'metro'
+              ? 'metro'
+              : 'bus';
         const hasDelay =
           typeof selectedVehicle.delayMinutes === 'number' &&
           Number.isFinite(selectedVehicle.delayMinutes);
@@ -1062,6 +1833,29 @@ export function NavigationScreen({
             )
           : null;
         const ageText = formatVehicleAge(selectedVehicle.updatedAt, Date.now(), language);
+        const nextStopObj =
+          selectedVehicleRoute?.stops[selectedVehicleRoute.nextStopIndex];
+        const resolvedNextStop = selectedVehicle.nextStopName || nextStopObj?.name;
+        const nextStopEtaLabel =
+          nextStopObj?.etaMinutes !== undefined
+            ? nextStopObj.etaMinutes === 0
+              ? t.navVehicleEtaNow
+              : t.navVehicleEtaInMin(nextStopObj.etaMinutes)
+            : null;
+        const metaParts: string[] = [];
+        if (selectedVehicle.brigade) {
+          metaParts.push(`${t.navLiveBrigade} ${selectedVehicle.brigade}`);
+        }
+        if (resolvedNextStop) {
+          metaParts.push(
+            nextStopEtaLabel
+              ? `${resolvedNextStop} (${nextStopEtaLabel})`
+              : `${t.navLiveVehiclesNextStop}: ${resolvedNextStop}`
+          );
+        }
+        if (ageText) {
+          metaParts.push(ageText);
+        }
         return (
           <View
             style={[
@@ -1069,51 +1863,114 @@ export function NavigationScreen({
               { bottom: tabBarHeight + sheetHeight + 14 },
             ]}
           >
-            <View style={[styles.vehicleLineBadge, { backgroundColor: vColor }]}>
-              <Text style={styles.vehicleLineText}>{selectedVehicle.line || '?'}</Text>
-            </View>
-            <View style={styles.vehicleTextCol}>
-              <View style={styles.vehicleTitleRow}>
-                <Text style={styles.vehicleTitle} numberOfLines={1}>
-                  {getVehicleTypeDisplayName(selectedVehicle.vehicleType, language)}
-                  {selectedVehicle.label ? ` #${selectedVehicle.label}` : ''}
-                </Text>
-                <View style={styles.vehicleLivePill}>
-                  <View
-                    style={[
-                      styles.vehicleLiveDot,
-                      {
-                        backgroundColor:
-                          delayBadge?.kind === 'live_delayed'
-                            ? COLORS.error
-                            : delayBadge?.kind === 'live_early'
-                              ? COLORS.water
-                              : COLORS.success,
-                      },
-                    ]}
-                  />
-                  <Text style={styles.vehicleLiveText} numberOfLines={1}>
-                    {delayBadge ? delayBadge.label : t.navLiveVehiclesGpsOnly}
-                  </Text>
-                </View>
+            {/* Row 1: Line badge + full-width headsign + close */}
+            <View style={styles.vehicleCardTopRow}>
+              <View style={[styles.vehicleLineBadge, { backgroundColor: vColor }]}>
+                <TransitIcon3D kind={iconKind} size={14} />
+                <Text style={styles.vehicleLineText}>{selectedVehicle.line || '?'}</Text>
               </View>
-              <Text style={styles.vehicleSub} numberOfLines={1}>
-                {selectedVehicle.nextStopName
-                  ? `${t.navLiveVehiclesNextStop}: ${selectedVehicle.nextStopName}`
-                  : ''}
-                {selectedVehicle.nextStopName && ageText ? ' · ' : ''}
-                {ageText}
+              <Text style={[styles.vehicleTitle, styles.vehicleFlexText]} numberOfLines={1}>
+                {selectedVehicleRoute
+                  ? `→ ${selectedVehicleRoute.headsign}`
+                  : `${getVehicleTypeDisplayName(selectedVehicle.vehicleType, language)}${
+                      selectedVehicle.label ? ` #${selectedVehicle.label}` : ''
+                    }`}
               </Text>
+              <TouchableOpacity
+                style={styles.vehicleCloseBtn}
+                onPress={() => setSelectedVehicle(null)}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                accessibilityRole="button"
+                accessibilityLabel={t.close}
+              >
+                <Feather name="x" size={16} color={COLORS.textSecondary} />
+              </TouchableOpacity>
             </View>
-            <TouchableOpacity
-              style={styles.vehicleCloseBtn}
-              onPress={() => setSelectedVehicle(null)}
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-              accessibilityRole="button"
-              accessibilityLabel={t.close}
-            >
-              <Feather name="x" size={16} color={COLORS.textSecondary} />
-            </TouchableOpacity>
+
+            {/* Row 2: Live status pill + brigade/next-stop ETA + Details button */}
+            <View style={styles.vehicleCardBottomRow}>
+              <View style={styles.vehicleLivePill}>
+                <View
+                  style={[
+                    styles.vehicleLiveDot,
+                    {
+                      backgroundColor:
+                        delayBadge?.kind === 'live_delayed'
+                          ? COLORS.error
+                          : delayBadge?.kind === 'live_early'
+                            ? COLORS.water
+                            : COLORS.success,
+                    },
+                  ]}
+                />
+                <Text style={styles.vehicleLiveText} numberOfLines={1}>
+                  {delayBadge ? delayBadge.label : t.navLiveVehiclesGpsOnly}
+                </Text>
+              </View>
+              <Text style={[styles.vehicleSub, styles.vehicleFlexText]} numberOfLines={1}>
+                {metaParts.join(' · ')}
+              </Text>
+              <TouchableOpacity
+                style={styles.vehicleDetailsBtn}
+                onPress={() => setVehicleRouteModalOpen(true)}
+                activeOpacity={0.8}
+                hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                accessibilityRole="button"
+                accessibilityLabel={t.navVehicleDetailsBtn}
+              >
+                {vehicleRouteLoading && !selectedVehicleRoute ? (
+                  <ActivityIndicator size="small" color={COLORS.accentLight} />
+                ) : (
+                  <Text style={styles.vehicleDetailsBtnText}>
+                    {t.navVehicleDetailsBtn}
+                  </Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        );
+      })()}
+
+      {selectedMetroStation && showMetroOverlay && !trackingActive && (() => {
+        const metroHeadwayMin = getMetroTypicalHeadwayMinutes();
+        const metroStationType = selectedMetroStation.isTransfer
+          ? t.navLiveMetroTransfer
+          : t.navLiveMetroStation;
+        return (
+          <View
+            style={[
+              styles.vehicleCard,
+              { bottom: tabBarHeight + sheetHeight + 14 },
+            ]}
+          >
+            <View style={styles.vehicleCardTopRow}>
+              <View
+                style={[
+                  styles.vehicleLineBadge,
+                  { backgroundColor: selectedMetroStation.color },
+                ]}
+              >
+                <TransitIcon3D kind="metro" size={14} />
+                <Text style={styles.vehicleLineText}>{selectedMetroStation.line}</Text>
+              </View>
+              <View style={styles.vehicleTextCol}>
+                <Text style={styles.vehicleTitle} numberOfLines={1}>
+                  {selectedMetroStation.name}
+                </Text>
+                <Text style={styles.vehicleSub} numberOfLines={1}>
+                  {`${metroStationType} · ${t.navLiveMetroFrequency(metroHeadwayMin)}`}
+                </Text>
+              </View>
+              <TouchableOpacity
+                style={styles.vehicleCloseBtn}
+                onPress={() => setSelectedMetroStation(null)}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                accessibilityRole="button"
+                accessibilityLabel={t.close}
+              >
+                <Feather name="x" size={16} color={COLORS.textSecondary} />
+              </TouchableOpacity>
+            </View>
           </View>
         );
       })()}
@@ -1162,6 +2019,7 @@ export function NavigationScreen({
                   style={styles.gtfsChip}
                   onPress={() => setGtfsModalOpen(true)}
                   activeOpacity={0.78}
+                  hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
                   accessibilityRole="button"
                   accessibilityLabel={t.gtfsModalTitle}
                 >
@@ -1169,14 +2027,27 @@ export function NavigationScreen({
                     style={[
                       styles.gtfsChipDot,
                       {
-                        backgroundColor: gtfsStatus?.ready
-                          ? COLORS.success
-                          : COLORS.textMuted,
+                        backgroundColor:
+                          hasLiveApiConfig || gtfsStatus?.ready
+                            ? COLORS.success
+                            : COLORS.textMuted,
                       },
                     ]}
                   />
-                  <Text style={styles.gtfsChipText} numberOfLines={1}>
-                    {gtfsStatus?.ready ? t.gtfsChipReady : t.gtfsChipMissing}
+                  <Text
+                    style={[
+                      styles.gtfsChipText,
+                      hasLiveApiConfig && styles.gtfsChipTextOnline,
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {hasLiveApiConfig
+                      ? gtfsStatus?.ready
+                        ? t.liveApiOnlineWithOfflineChip
+                        : t.liveApiOnlineChip
+                      : gtfsStatus?.ready
+                        ? t.gtfsChipReady
+                        : t.gtfsChipMissing}
                   </Text>
                 </TouchableOpacity>
               </View>
@@ -1324,11 +2195,36 @@ export function NavigationScreen({
         onClose={() => setSearchTarget(null)}
       />
 
+      <DepartureTimeModal
+        visible={departureModalOpen}
+        valueMs={departureTimeMs}
+        onClose={() => setDepartureModalOpen(false)}
+        onConfirm={(nextMs) => {
+          setDepartureTimeMs(nextMs);
+          setDepartureModalOpen(false);
+        }}
+      />
+
+      <VehicleRouteModal
+        visible={vehicleRouteModalOpen}
+        vehicle={selectedVehicle}
+        route={selectedVehicleRoute}
+        loading={vehicleRouteLoading}
+        onClose={() => setVehicleRouteModalOpen(false)}
+        onSwitchDirection={handleSwitchVehicleDirection}
+        onSelectStop={handleSelectVehicleRouteStop}
+      />
+
       <OfflineGtfsModal
         visible={gtfsModalOpen}
-        onClose={() => setGtfsModalOpen(false)}
+        onClose={() => {
+          setGtfsModalOpen(false);
+          setHasLiveApiConfig(hasConfiguredLiveApi());
+        }}
         onDbChanged={handleGtfsDbChanged}
         onApiConfigChanged={() => {
+          setHasLiveApiConfig(hasConfiguredLiveApi());
+          setLiveBannerDismissed(false);
           setVehiclesRefreshSeq((n) => n + 1);
           setRetrySeq((n) => n + 1);
         }}
@@ -1503,9 +2399,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: 14,
     right: 70,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
+    gap: 8,
     backgroundColor: 'rgba(22, 26, 23, 0.96)',
     borderRadius: 16,
     paddingVertical: 10,
@@ -1517,11 +2411,58 @@ const styles = StyleSheet.create({
     elevation: 12,
     zIndex: 14,
   },
+  vehicleCardTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+  },
+  vehicleCardBottomRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
   vehicleLineBadge: {
-    minWidth: 34,
-    height: 28,
-    paddingHorizontal: 7,
-    borderRadius: 8,
+    flexDirection: 'row',
+    minWidth: 42,
+    height: 30,
+    paddingHorizontal: 8,
+    gap: 5,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  liveInfoBanner: {
+    position: 'absolute',
+    left: SPACING.md,
+    right: SPACING.md,
+    zIndex: 11,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 7,
+    paddingHorizontal: 11,
+    borderRadius: 14,
+  },
+  liveInfoBannerText: {
+    flex: 1,
+    fontSize: 11.5,
+    lineHeight: 15,
+    ...FONTS.medium,
+  },
+  liveInfoBannerAction: {
+    backgroundColor: COLORS.accent,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: RADIUS.pill,
+  },
+  liveInfoBannerActionText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    ...FONTS.semibold,
+  },
+  liveInfoDismissBtn: {
+    width: 24,
+    height: 24,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1543,8 +2484,12 @@ const styles = StyleSheet.create({
   },
   vehicleTitle: {
     color: COLORS.textPrimary,
-    fontSize: 13,
+    fontSize: 13.5,
     ...FONTS.semibold,
+  },
+  vehicleFlexText: {
+    flex: 1,
+    minWidth: 0,
   },
   vehicleLivePill: {
     flexDirection: 'row',
@@ -1905,6 +2850,10 @@ const styles = StyleSheet.create({
     fontSize: 10.5,
     ...FONTS.medium,
   },
+  gtfsChipTextOnline: {
+    color: COLORS.accentLight,
+    ...FONTS.semibold,
+  },
   disclaimerRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',
@@ -1913,6 +2862,19 @@ const styles = StyleSheet.create({
   },
   disclaimerIcon: {
     marginTop: 2,
+  },
+  vehicleDetailsBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: RADIUS.pill,
+    backgroundColor: COLORS.accentSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  vehicleDetailsBtnText: {
+    color: COLORS.accentLight,
+    fontSize: 11.5,
+    ...FONTS.semibold,
   },
   disclaimerFlex: {
     flex: 1,

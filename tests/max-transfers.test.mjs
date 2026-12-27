@@ -101,3 +101,66 @@ test('planRoutes allows 1-transfer M1->M2 route when maxTransfers=1', async () =
     globalThis.fetch = originalFetch;
   }
 });
+
+test('Centrum -> Natolin selects direct 0-transfer M1 and NEVER emits M1 -> M1 self-transfer', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes('routed-foot')) {
+        // Long full-trip walk (~11 km -> 130 min) vs short station access (~300m -> 4 min)
+        const isFullWalk = u.includes('21.0106,52.2304;21.0575,52.1404');
+        return new Response(
+          JSON.stringify({
+            code: 'Ok',
+            routes: [
+              {
+                distance: isFullWalk ? 11200 : 350,
+                duration: isFullWalk ? 7800 : 240,
+                geometry: {
+                  type: 'LineString',
+                  coordinates: [
+                    [21.0106, 52.2304],
+                    [21.0575, 52.1404],
+                  ],
+                },
+                legs: [{ steps: [] }],
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('', { status: 404 });
+    };
+
+    const routes = await planRoutes(
+      { latitude: 52.2304, longitude: 21.0106 }, // Centrum
+      { latitude: 52.1404, longitude: 21.0575 }, // Natolin
+      'transit',
+      {
+        maxTransfers: 5,
+        maxOptions: 6,
+        includeAlerts: false,
+        includeNearbyStops: false,
+      }
+    );
+
+    const transitRoutes = routes.filter((r) => r.hasTransitLeg);
+    assert.ok(transitRoutes.length >= 1);
+    assert.equal(transitRoutes[0].transfers, 0);
+    assert.equal(transitRoutes[0].label, 'fastest');
+
+    for (const r of transitRoutes) {
+      const seen = new Set();
+      for (const leg of r.legs) {
+        if (leg.mode === 'walk' || !leg.line) continue;
+        const k = `${leg.mode}:${leg.line.toUpperCase()}`;
+        assert.equal(seen.has(k), false, `Repeated line ${k} in route ${r.id}`);
+        seen.add(k);
+      }
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

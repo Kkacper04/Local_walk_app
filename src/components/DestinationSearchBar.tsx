@@ -20,10 +20,12 @@ import { COLORS, SPACING, RADIUS, FONTS } from '../theme';
 import { useI18n } from '../i18n';
 import type { TravelMode } from '../services/transitRouting';
 import {
+  LIVE_MAP_FILTERS,
   TRANSIT_VEHICLE_FILTERS,
   type TransitVehicleFilter,
 } from '../utils/navigationHelpers';
 import { TransitIcon3D, type TransitIcon3DKind } from './TransitIcon3D';
+import { formatDepartureChipLabel } from './DepartureTimeModal';
 
 const TRANSFER_OPTIONS: { value: number; key: 'direct' | 'max1' | 'max2' | 'any' }[] = [
   { value: 0, key: 'direct' },
@@ -45,6 +47,7 @@ export interface DestinationSearchBarProps {
   mode: TravelMode;
   vehicleFilter: TransitVehicleFilter;
   maxTransfers?: number;
+  departureTimeMs?: number | null;
   isLightMap: boolean;
   activeAlertsCount: number;
   alertsOffline: boolean;
@@ -57,8 +60,12 @@ export interface DestinationSearchBarProps {
   onModeChange: (mode: TravelMode) => void;
   onVehicleFilterChange: (filter: TransitVehicleFilter) => void;
   onMaxTransfersChange?: (value: number) => void;
+  onPressDepartureTime?: () => void;
   onOpenAlerts: () => void;
   onHeightChange?: (height: number) => void;
+  liveVehiclesEnabled?: boolean;
+  onToggleLiveVehicles?: () => void;
+  liveVehiclesCount?: number;
 }
 
 export function DestinationSearchBar({
@@ -68,6 +75,7 @@ export function DestinationSearchBar({
   mode,
   vehicleFilter,
   maxTransfers = 5,
+  departureTimeMs = null,
   isLightMap,
   activeAlertsCount,
   alertsOffline,
@@ -80,10 +88,14 @@ export function DestinationSearchBar({
   onModeChange,
   onVehicleFilterChange,
   onMaxTransfersChange,
+  onPressDepartureTime,
   onOpenAlerts,
   onHeightChange,
+  liveVehiclesEnabled = false,
+  onToggleLiveVehicles,
+  liveVehiclesCount = 0,
 }: DestinationSearchBarProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
 
   const modes: {
     key: TravelMode;
@@ -161,6 +173,7 @@ export function DestinationSearchBar({
   );
 
   // Home state: sleek single floating Google Maps–style pill + circular alerts button
+  // + compact Live Vehicles mode filter strip directly beneath
   if (!destinationLabel) {
     return (
       <View
@@ -186,6 +199,92 @@ export function DestinationSearchBar({
           </TouchableOpacity>
           {renderAlertsFab(48)}
         </View>
+
+        {mode === 'transit' && onToggleLiveVehicles && (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.filterRow}
+            keyboardShouldPersistTaps="handled"
+          >
+            <TouchableOpacity
+              style={[
+                styles.liveToggleChip,
+                liveVehiclesEnabled
+                  ? styles.liveToggleChipActive
+                  : {
+                      backgroundColor: isLightMap
+                        ? 'rgba(255, 255, 255, 0.92)'
+                        : 'rgba(28, 31, 29, 0.90)',
+                    },
+              ]}
+              onPress={onToggleLiveVehicles}
+              activeOpacity={0.8}
+              hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
+              accessibilityRole="button"
+              accessibilityLabel={t.navLiveVehiclesToggle}
+              accessibilityState={{ selected: liveVehiclesEnabled }}
+            >
+              <View
+                style={[
+                  styles.liveStatusDot,
+                  {
+                    backgroundColor: liveVehiclesEnabled ? COLORS.accentLight : textSub,
+                  },
+                ]}
+              />
+              <Text
+                style={[
+                  styles.filterChipText,
+                  { color: liveVehiclesEnabled ? '#FFFFFF' : textMain },
+                ]}
+                numberOfLines={1}
+              >
+                {liveVehiclesEnabled && liveVehiclesCount > 0 && vehicleFilter !== 'metro'
+                  ? `${t.navLiveBarLabel} · ${liveVehiclesCount}`
+                  : t.navLiveBarLabel}
+              </Text>
+            </TouchableOpacity>
+
+            {liveVehiclesEnabled &&
+              LIVE_MAP_FILTERS.map((filterKey) => {
+                const selected = vehicleFilter === filterKey;
+                const iconKind = FILTER_3D_ICON[filterKey];
+                return (
+                  <TouchableOpacity
+                    key={filterKey}
+                    style={[
+                      styles.filterChip,
+                      selected
+                        ? styles.filterChipActive
+                        : {
+                            backgroundColor: isLightMap
+                              ? 'rgba(255, 255, 255, 0.92)'
+                              : 'rgba(28, 31, 29, 0.90)',
+                          },
+                    ]}
+                    onPress={() => onVehicleFilterChange(filterKey)}
+                    activeOpacity={0.78}
+                    hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
+                    accessibilityRole="button"
+                    accessibilityLabel={filterLabels[filterKey]}
+                    accessibilityState={{ selected }}
+                  >
+                    {iconKind && <TransitIcon3D kind={iconKind} size={15} />}
+                    <Text
+                      style={[
+                        styles.filterChipText,
+                        { color: selected ? '#FFFFFF' : textMain },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {filterLabels[filterKey]}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+          </ScrollView>
+        )}
       </View>
     );
   }
@@ -295,6 +394,7 @@ export function DestinationSearchBar({
               style={[styles.modeChip, active && styles.modeChipActive]}
               onPress={() => onModeChange(m.key)}
               activeOpacity={0.8}
+              hitSlop={{ top: 7, bottom: 7, left: 2, right: 2 }}
               accessibilityRole="button"
               accessibilityLabel={m.label}
               accessibilityState={{ selected: active }}
@@ -329,6 +429,41 @@ export function DestinationSearchBar({
             contentContainerStyle={styles.filterRow}
             keyboardShouldPersistTaps="handled"
           >
+            {onPressDepartureTime && (
+              <TouchableOpacity
+                style={[
+                  styles.filterChip,
+                  departureTimeMs !== null
+                    ? styles.filterChipActive
+                    : {
+                        backgroundColor: isLightMap
+                          ? 'rgba(255, 255, 255, 0.90)'
+                          : 'rgba(28, 31, 29, 0.88)',
+                      },
+                ]}
+                onPress={onPressDepartureTime}
+                activeOpacity={0.78}
+                hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
+                accessibilityRole="button"
+                accessibilityLabel={t.navDeparturePickerTitle}
+              >
+                <Feather
+                  name="clock"
+                  size={13}
+                  color={departureTimeMs !== null ? '#FFFFFF' : COLORS.accentLight}
+                />
+                <Text
+                  style={[
+                    styles.filterChipText,
+                    { color: departureTimeMs !== null ? '#FFFFFF' : textMain },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {t.navDepartureLabel}:{' '}
+                  {formatDepartureChipLabel(departureTimeMs, language)}
+                </Text>
+              </TouchableOpacity>
+            )}
             {TRANSIT_VEHICLE_FILTERS.map((filterKey) => {
               const selected = vehicleFilter === filterKey;
               const iconKind = FILTER_3D_ICON[filterKey];
@@ -404,7 +539,7 @@ export function DestinationSearchBar({
                       ]}
                       onPress={() => onMaxTransfersChange(opt.value)}
                       activeOpacity={0.78}
-                      hitSlop={{ top: 5, bottom: 5, left: 1, right: 1 }}
+                      hitSlop={{ top: 9, bottom: 9, left: 1, right: 1 }}
                       accessibilityRole="button"
                       accessibilityLabel={`${t.navTransfersLabel}: ${label}`}
                       accessibilityState={{ selected: active }}
@@ -626,6 +761,30 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingRight: SPACING.md,
   },
+  liveToggleChip: {
+    flexDirection: 'row',
+    height: 30,
+    paddingHorizontal: 10,
+    gap: 6,
+    borderRadius: RADIUS.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.2,
+    shadowRadius: 5,
+    elevation: 4,
+  },
+  liveToggleChipActive: {
+    backgroundColor: '#1E3A2F',
+    borderWidth: 1,
+    borderColor: 'rgba(99, 166, 118, 0.45)',
+  },
+  liveStatusDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+  },
   filterChip: {
     flexDirection: 'row',
     height: 30,
@@ -634,6 +793,11 @@ const styles = StyleSheet.create({
     borderRadius: RADIUS.pill,
     alignItems: 'center',
     justifyContent: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.16,
+    shadowRadius: 4,
+    elevation: 3,
   },
   filterChipActive: {
     backgroundColor: COLORS.accent,

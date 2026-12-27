@@ -95,9 +95,16 @@ export function TransitRouteCard({
 
   const hasTransit = hasPublicTransitLeg(route);
   const hasLiveSched = hasTransit && route.hasLiveSchedule === true;
-  const showArrivalClock = !hasTransit || hasLiveSched;
   const etaStr = formatEtaMinutes(route.totalDurationMinutes, language);
-  const arriveClock = showArrivalClock ? formatArrivalClock(route.arrivalTime) : '';
+  const depClock = formatArrivalClock(route.departureTime);
+  const arrClock = formatArrivalClock(route.arrivalTime);
+  const clockPrefix = hasTransit && !hasLiveSched ? '~' : '';
+  const arriveClock =
+    depClock && arrClock
+      ? `${clockPrefix}${depClock} → ${clockPrefix}${arrClock}`
+      : arrClock
+        ? `${clockPrefix}${arrClock}`
+        : '';
   const countdown =
     hasLiveSched && route.nextDepartureInMinutes !== null
       ? formatDepartureCountdown(route.nextDepartureInMinutes, language)

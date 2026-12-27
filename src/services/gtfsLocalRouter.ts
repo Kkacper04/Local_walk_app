@@ -12,6 +12,7 @@ import {
   GTFS_DB_NAME,
   openExpoGtfsDatabase,
   readGtfsMetadata,
+  registerGtfsDbInvalidationListener,
   type GtfsDbAdapter,
   type GtfsVehicleType,
   type SqlParam,
@@ -34,6 +35,8 @@ import type {
 const EARTH_RADIUS_METERS = 6371000;
 const METERS_PER_DEG_LAT = 111320;
 const DAY_SECONDS = 86400;
+const OVERNIGHT_WINDOW_CUTOFF_SEC = 4 * 3600; // 00:00–04:00 Warsaw time
+const MAX_SQL_SERVICE_IDS = 200;
 const WALK_SPEED_MPS = 1.33; // ~4.8 km/h
 const MAX_OFF_ROUTE_METERS = 400;
 const MAX_ABS_DELAY_SECONDS = 7200; // ±120 min
@@ -48,7 +51,7 @@ const LEG_COLORS: Record<string, string> = {
   metro_M1: '#0052A5',
   metro_M2: '#D52B1E',
   tram: '#E07A2F',
-  bus: '#6B4C9A',
+  bus: '#2B7A9E',
   skm: '#2E7D32',
   wkd: '#00838F',
   walk: '#8F9890',
@@ -191,6 +194,8 @@ export function clearLocalGtfsRouterCaches(): void {
   tripStopTimesCache.clear();
 }
 
+registerGtfsDbInvalidationListener(clearLocalGtfsRouterCaches);
+
 export function setLocalGtfsDbAdapterForTesting(adapter: GtfsDbAdapter | null): void {
   testAdapterOverride = adapter;
   tripStopTimesCache.clear();
@@ -296,7 +301,21 @@ export async function getActiveServicesFromDb(
       else if (Number(r.exception_type) === 2) active.delete(r.service_id);
     }
   }
-  return active;
+  return active.size > 0 ? active : null;
+}
+
+function buildServiceFilterSql(
+  services: Set<string> | null,
+  paramsOut: SqlParam[]
+): string {
+  if (!services || services.size === 0 || services.size > MAX_SQL_SERVICE_IDS) {
+    return '';
+  }
+  const list = Array.from(services);
+  for (const id of list) {
+    paramsOut.push(id);
+  }
+  return ` AND t.service_id IN (${list.map(() => '?').join(',')})`;
 }
 
 async function fetchTripStopTimes(
@@ -528,15 +547,40 @@ export async function getLocalStopDepartures(
 
   const stopIds = targetStops.map((s) => s.stop_id);
   const placeholders = stopIds.map(() => '?').join(',');
+  const isEarlyMorning = secOfDay < OVERNIGHT_WINDOW_CUTOFF_SEC;
+  const prevActiveServices = isEarlyMorning
+    ? await getActiveServicesFromDb(db, nowMs - DAY_SECONDS * 1000)
+    : null;
   const winStart = Math.max(0, secOfDay - 300);
   const winEnd = secOfDay + 3 * 3600;
 
-  const params: SqlParam[] = [...stopIds, winStart, winEnd];
+  const params: SqlParam[] = [...stopIds];
+  let timeAndServiceClause: string;
+  if (isEarlyMorning) {
+    const todaySvcParams: SqlParam[] = [];
+    const todaySvcSql = buildServiceFilterSql(activeServices, todaySvcParams);
+    const prevSvcParams: SqlParam[] = [];
+    const prevSvcSql = buildServiceFilterSql(prevActiveServices, prevSvcParams);
+    const ovStart = secOfDay + DAY_SECONDS - 300;
+    const ovEnd = secOfDay + DAY_SECONDS + 3 * 3600;
+    timeAndServiceClause = `((st.departure_sec BETWEEN ? AND ?${todaySvcSql}) OR (st.departure_sec BETWEEN ? AND ?${prevSvcSql}))`;
+    params.push(winStart, winEnd, ...todaySvcParams, ovStart, ovEnd, ...prevSvcParams);
+  } else {
+    const todaySvcParams: SqlParam[] = [];
+    const todaySvcSql = buildServiceFilterSql(activeServices, todaySvcParams);
+    timeAndServiceClause = `st.departure_sec BETWEEN ? AND ?${todaySvcSql}`;
+    params.push(winStart, winEnd, ...todaySvcParams);
+  }
+
   let lineClause = '';
   if (stop.lines.length > 0 && stop.lines.length <= 20) {
     lineClause = ` AND UPPER(r.short_name) IN (${stop.lines.map(() => '?').join(',')})`;
     for (const l of stop.lines) params.push(l.trim().toUpperCase());
   }
+
+  const orderByClause = isEarlyMorning
+    ? 'CASE WHEN st.departure_sec >= 86400 THEN st.departure_sec - 86400 ELSE st.departure_sec END ASC'
+    : 'st.departure_sec ASC';
 
   const rows = await db.getAll<{
     trip_id: string;
@@ -555,8 +599,8 @@ export async function getLocalStopDepartures(
      JOIN routes r ON r.route_id = t.route_id
      JOIN stops s ON s.stop_id = st.stop_id
      WHERE st.stop_id IN (${placeholders})
-       AND st.departure_sec BETWEEN ? AND ?${lineClause}
-     ORDER BY st.departure_sec ASC
+       AND ${timeAndServiceClause}${lineClause}
+     ORDER BY ${orderByClause}
      LIMIT 120`,
     params
   );
@@ -567,7 +611,9 @@ export async function getLocalStopDepartures(
   const delayMap = options?.tripDelayMap;
 
   for (const r of rows) {
-    if (activeServices && r.service_id && !activeServices.has(r.service_id)) {
+    const isOvernightRow = isEarlyMorning && Number(r.departure_sec) >= DAY_SECONDS;
+    const relevantServices = isOvernightRow ? prevActiveServices : activeServices;
+    if (relevantServices && r.service_id && !relevantServices.has(r.service_id)) {
       continue;
     }
     const match = delayMap?.get(r.trip_id);
@@ -610,7 +656,7 @@ export async function getLocalStopDepartures(
     isLive: anyLive,
     dataSource: anyLive ? 'gtfs_sqlite_live_gps' : 'gtfs_sqlite_local',
     proxyConfigured: false,
-    attribution: 'ZTM Warszawa / mkuran.pl (offline GTFS)',
+    attribution: 'ZTM Warszawa (gtfs.ztm.waw.pl — offline GTFS)',
   };
 }
 
@@ -665,7 +711,11 @@ export async function planLocalGtfsRoutes(
       : null;
 
   const { secOfDay: depSecOfDay } = epochMsToWarsawDateInfo(departureMs);
+  const isEarlyMorning = depSecOfDay < OVERNIGHT_WINDOW_CUTOFF_SEC;
   const activeServices = await getActiveServicesFromDb(db, departureMs);
+  const prevActiveServices = isEarlyMorning
+    ? await getActiveServicesFromDb(db, departureMs - DAY_SECONDS * 1000)
+    : null;
   const delayMap = options?.tripDelayMap;
 
   const [originStops, destStops] = await Promise.all([
@@ -712,16 +762,40 @@ export async function planLocalGtfsRoutes(
     const minTime = frontier[0].timeSec + (k > 1 ? TRANSFER_BUFFER_SEC : 0);
     const maxTime = frontier[frontier.length - 1].timeSec + 3600;
     const stopPlaceholders = frontier.map(() => '?').join(',');
-    const params: SqlParam[] = [
-      ...frontier.map((f) => f.stopId),
-      Math.max(0, minTime - 1200),
-      maxTime,
-    ];
+    const includeOvernight = isEarlyMorning && minTime < OVERNIGHT_WINDOW_CUTOFF_SEC;
+    const params: SqlParam[] = [...frontier.map((f) => f.stopId)];
+
+    let timeAndServiceClause: string;
+    if (includeOvernight) {
+      const todaySvcParams: SqlParam[] = [];
+      const todaySvcSql = buildServiceFilterSql(activeServices, todaySvcParams);
+      const prevSvcParams: SqlParam[] = [];
+      const prevSvcSql = buildServiceFilterSql(prevActiveServices, prevSvcParams);
+      timeAndServiceClause = `((st.departure_sec BETWEEN ? AND ?${todaySvcSql}) OR (st.departure_sec BETWEEN ? AND ?${prevSvcSql}))`;
+      params.push(
+        Math.max(0, minTime - 1200),
+        maxTime,
+        ...todaySvcParams,
+        minTime + DAY_SECONDS - 1200,
+        maxTime + DAY_SECONDS,
+        ...prevSvcParams
+      );
+    } else {
+      const todaySvcParams: SqlParam[] = [];
+      const todaySvcSql = buildServiceFilterSql(activeServices, todaySvcParams);
+      timeAndServiceClause = `st.departure_sec BETWEEN ? AND ?${todaySvcSql}`;
+      params.push(Math.max(0, minTime - 1200), maxTime, ...todaySvcParams);
+    }
+
     let typeClause = '';
     if (typeSet) {
       typeClause = ` AND r.vehicle_type IN (${Array.from(typeSet).map(() => '?').join(',')})`;
       for (const vt of typeSet) params.push(vt);
     }
+
+    const orderByClause = includeOvernight
+      ? 'CASE WHEN st.departure_sec >= 86400 THEN st.departure_sec - 86400 ELSE st.departure_sec END ASC'
+      : 'st.departure_sec ASC';
 
     const boardings = await db.getAll<{
       trip_id: string;
@@ -740,8 +814,8 @@ export async function planLocalGtfsRoutes(
        JOIN trips t ON t.trip_id = st.trip_id
        JOIN routes r ON r.route_id = t.route_id
        WHERE st.stop_id IN (${stopPlaceholders})
-         AND st.departure_sec BETWEEN ? AND ?${typeClause}
-       ORDER BY st.departure_sec ASC
+         AND ${timeAndServiceClause}${typeClause}
+       ORDER BY ${orderByClause}
        LIMIT 220`,
       params
     );
@@ -759,16 +833,21 @@ export async function planLocalGtfsRoutes(
         headsign: string;
         delaySec: number;
         isLive: boolean;
+        isOvernight: boolean;
       }
     >();
 
     for (const b of boardings) {
-      if (activeServices && b.service_id && !activeServices.has(b.service_id)) continue;
+      const rawDepSec = Number(b.departure_sec);
+      const isOvernightBoarding = includeOvernight && rawDepSec >= DAY_SECONDS;
+      const relevantServices = isOvernightBoarding ? prevActiveServices : activeServices;
+      if (relevantServices && b.service_id && !relevantServices.has(b.service_id)) continue;
       const entry = prevRound.get(b.stop_id);
       if (!entry) continue;
       const liveMatch = delayMap?.get(b.trip_id);
       const delaySec = liveMatch?.matched ? liveMatch.delaySeconds : 0;
-      const depSec = Number(b.departure_sec) + delaySec;
+      const normalizedDepSec = isOvernightBoarding ? rawDepSec - DAY_SECONDS : rawDepSec;
+      const depSec = normalizedDepSec + delaySec;
       const needBy = entry.timeSec + (k > 1 ? TRANSFER_BUFFER_SEC : 0);
       if (depSec < needBy) continue;
 
@@ -785,6 +864,7 @@ export async function planLocalGtfsRoutes(
           headsign: String(b.headsign || ''),
           delaySec,
           isLive: Boolean(liveMatch?.matched),
+          isOvernight: isOvernightBoarding,
         });
       }
       if (chosenTrips.size >= MAX_TRIPS_PER_ROUND) break;
@@ -800,7 +880,11 @@ export async function planLocalGtfsRoutes(
           lat: st.lat,
           lon: st.lon,
         });
-        const arrSec = st.arrivalSec + chosen.delaySec;
+        const normalizedArrSec =
+          chosen.isOvernight && st.arrivalSec >= DAY_SECONDS
+            ? st.arrivalSec - DAY_SECONDS
+            : st.arrivalSec;
+        const arrSec = normalizedArrSec + chosen.delaySec;
         if (arrSec < (bestAtStop.get(st.stopId) ?? Infinity)) {
           bestAtStop.set(st.stopId, arrSec);
           currRound.set(st.stopId, {

@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   isSafeProxyUrl,
-  isSafeWarsawApiKey,
+  normalizeWarsawApiKey,
   setRuntimeWarsawApiKey,
   setRuntimeZtmProxyUrl,
 } from '../services/ztmTransit';
@@ -27,8 +27,9 @@ export async function loadSavedTransitApiConfig(): Promise<SavedTransitApiConfig
       AsyncStorage.getItem(WARSAW_UM_API_KEY_STORAGE),
       AsyncStorage.getItem(ZTM_PROXY_URL_STORAGE),
     ]);
-    if (isSafeWarsawApiKey(rawKey)) {
-      warsawApiKey = rawKey.trim();
+    const normalizedKey = normalizeWarsawApiKey(rawKey);
+    if (normalizedKey) {
+      warsawApiKey = normalizedKey;
     }
     if (isSafeProxyUrl(rawProxy)) {
       proxyUrl = rawProxy.trim().replace(/\/+$/, '');
@@ -46,7 +47,7 @@ export async function loadSavedTransitApiConfig(): Promise<SavedTransitApiConfig
  * Persists or clears the user's own `api.um.warszawa.pl` API key locally on device.
  */
 export async function saveWarsawApiKey(key: string | null): Promise<string | null> {
-  const clean = key && isSafeWarsawApiKey(key) ? key.trim() : null;
+  const clean = normalizeWarsawApiKey(key);
   if (clean) {
     await AsyncStorage.setItem(WARSAW_UM_API_KEY_STORAGE, clean);
   } else {

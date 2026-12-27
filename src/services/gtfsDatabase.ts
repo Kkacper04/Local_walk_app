@@ -455,6 +455,35 @@ export interface GtfsSwapFileOps {
 }
 
 const SIDECAR_SUFFIXES = ['-wal', '-shm', '-journal'] as const;
+const dbInvalidationListeners = new Set<() => void>();
+
+/**
+ * Registers a callback invoked whenever the on-device GTFS SQLite database
+ * is swapped or deleted (e.g. to clear in-memory `stop_times` caches without
+ * creating circular imports).
+ */
+export function registerGtfsDbInvalidationListener(
+  listener: () => void
+): () => void {
+  dbInvalidationListeners.add(listener);
+  return () => {
+    dbInvalidationListeners.delete(listener);
+  };
+}
+
+/**
+ * Notifies registered listeners that the on-device GTFS SQLite database
+ * has been replaced or removed.
+ */
+export function notifyGtfsDbInvalidated(): void {
+  for (const listener of dbInvalidationListeners) {
+    try {
+      listener();
+    } catch {
+      // Best-effort listener notification
+    }
+  }
+}
 
 /**
  * Atomically swaps `tmpName` into `finalName`, removing stale SQLite sidecar files
@@ -474,6 +503,7 @@ export function swapTempDatabaseFiles(
   }
   ops.removeIfExists(finalName);
   ops.move(tmpName, finalName);
+  notifyGtfsDbInvalidated();
 }
 
 /**
@@ -601,4 +631,5 @@ export async function deleteGtfsDb(): Promise<void> {
   const ops = createExpoSwapFileOps();
   cleanupTempDatabaseFiles(ops, GTFS_DB_NAME);
   cleanupTempDatabaseFiles(ops, GTFS_TMP_DB_NAME);
+  notifyGtfsDbInvalidated();
 }

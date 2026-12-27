@@ -33,7 +33,7 @@ import {
 import {
   clearZtmTransitCaches,
   isSafeProxyUrl,
-  isSafeWarsawApiKey,
+  normalizeWarsawApiKey,
   testWarsawApiKey,
   WARSAW_TRANSIT_DATA_SOURCES,
 } from '../services/ztmTransit';
@@ -133,15 +133,18 @@ export function OfflineGtfsModal({
   }, [visible, refreshStatus]);
 
   const handleTestApiKey = useCallback(async () => {
-    const trimmed = apiKeyInput.trim();
-    if (!isSafeWarsawApiKey(trimmed)) {
+    const normalized = normalizeWarsawApiKey(apiKeyInput);
+    if (!normalized) {
       setApiFeedback({ kind: 'err', text: t.liveApiTestInvalidFormat });
       return;
+    }
+    if (normalized !== apiKeyInput) {
+      setApiKeyInput(normalized);
     }
     setTestingKey(true);
     setApiFeedback(null);
     try {
-      const res = await testWarsawApiKey(trimmed);
+      const res = await testWarsawApiKey(normalized);
       if (!mountedRef.current) return;
       if (res.ok) {
         setApiFeedback({ kind: 'ok', text: t.liveApiTestOk(res.vehicleCount) });
@@ -158,10 +161,11 @@ export function OfflineGtfsModal({
   }, [apiKeyInput, t]);
 
   const handleSaveApiConfig = useCallback(async () => {
-    const trimmedKey = apiKeyInput.trim();
+    const rawKey = apiKeyInput.trim();
+    const normalizedKey = rawKey ? normalizeWarsawApiKey(rawKey) : null;
     const trimmedProxy = proxyUrlInput.trim();
 
-    if (trimmedKey && !isSafeWarsawApiKey(trimmedKey)) {
+    if (rawKey && !normalizedKey) {
       setApiFeedback({ kind: 'err', text: t.liveApiTestInvalidFormat });
       return;
     }
@@ -170,11 +174,14 @@ export function OfflineGtfsModal({
       return;
     }
 
-    const persistedKey = await saveWarsawApiKey(trimmedKey || null);
+    const persistedKey = await saveWarsawApiKey(normalizedKey);
     await saveZtmProxyUrl(trimmedProxy || null);
     clearZtmTransitCaches();
     if (!mountedRef.current) return;
     setSavedApiKey(persistedKey);
+    if (persistedKey) {
+      setApiKeyInput(persistedKey);
+    }
     setApiFeedback({ kind: 'ok', text: t.liveApiSavedMsg });
     onApiConfigChanged?.();
   }, [apiKeyInput, proxyUrlInput, t, onApiConfigChanged]);

@@ -205,13 +205,13 @@ export function getTransitLegColor(mode: TransitLegMode, line?: string): string 
   }
   switch (mode) {
     case 'tram':
-      return '#E07A2F';
+      return '#D97724';
     case 'bus':
-      return '#6B4C9A';
+      return '#2B7A9E';
     case 'skm':
       return '#2E7D32';
     case 'wkd':
-      return '#00838F';
+      return '#3B6E8C';
     case 'bicycle':
       return '#5E8C61';
     case 'driving':
@@ -923,13 +923,9 @@ async function buildMetroPlannedRoute(
       })),
       distanceKm: seg.distanceKm,
       durationMinutes: seg.estimatedMinutes,
-      ...(hasLiveDep
-        ? {
-            departureTime: new Date(boardMs).toISOString(),
-            arrivalTime: new Date(alightMs).toISOString(),
-            etaMinutes: waitMin,
-          }
-        : {}),
+      departureTime: new Date(boardMs).toISOString(),
+      arrivalTime: new Date(alightMs).toISOString(),
+      ...(hasLiveDep ? { etaMinutes: waitMin } : {}),
       delayMinutes: legDelay,
       status: legStatus,
       isLive: hasLiveDep,
@@ -1700,13 +1696,26 @@ export function findMultiTransferItineraries(
     chain.reverse();
     if (chain.length < 2) continue;
 
-    // Group consecutive nodes on the same line into ride legs
+    // Group consecutive nodes on the same line into ride legs.
+    // Reject any path with a 1-node phantom transfer hop (boarding a line for 0 stops
+    // just to transfer back) or any repeated line (e.g. M1 -> M1 self-transfer).
     const legs: GraphRideLeg[] = [];
+    const usedLineKeys = new Set<string>();
+    let invalidPath = false;
     let group: Occ[] = [occs[chain[0]]];
     const flushGroup = () => {
-      if (group.length < 2) return;
+      if (group.length < 2) {
+        invalidPath = true;
+        return;
+      }
       const first = group[0];
       const last = group[group.length - 1];
+      const lineKey = `${first.line.vehicleType}:${first.line.line.toUpperCase()}`;
+      if (usedLineKeys.has(lineKey)) {
+        invalidPath = true;
+        return;
+      }
+      usedLineKeys.add(lineKey);
       const lineStops = first.line.stops;
       const forward = last.stopIdx >= first.stopIdx;
       const headsign = forward
@@ -1740,15 +1749,21 @@ export function findMultiTransferItineraries(
         group.push(nextOcc);
       } else {
         flushGroup();
+        if (invalidPath) break;
         group = [nextOcc];
       }
     }
-    flushGroup();
+    if (!invalidPath) {
+      flushGroup();
+    }
 
-    if (legs.length === 0) continue;
-    const signature = legs.map((l) => `${l.line}:${l.fromStop.id}->${l.toStop.id}`).join('|');
-    if (seenSignatures.has(signature)) continue;
+    if (invalidPath || legs.length === 0) continue;
+    // Deduplicate by line sequence so we don't emit near-identical stop variants of the same line chain
+    const lineChainSig = legs.map((l) => `${l.vehicleType}:${l.line}`).join('->');
+    const signature = `${lineChainSig}|${legs[0].fromStop.id}->${legs[legs.length - 1].toStop.id}`;
+    if (seenSignatures.has(signature) || seenSignatures.has(lineChainSig)) continue;
     seenSignatures.add(signature);
+    seenSignatures.add(lineChainSig);
 
     itineraries.push({
       id: `graph-${legs.map((l) => l.line).join('-')}-${legs[0].fromStop.id}-${legs[legs.length - 1].toStop.id}`,
@@ -1922,13 +1937,9 @@ async function buildGraphPlannedRoute(
       })),
       distanceKm: ride.distanceKm,
       durationMinutes: ride.durationMinutes,
-      ...(hasLiveDep
-        ? {
-            departureTime: new Date(boardMs).toISOString(),
-            arrivalTime: new Date(alightMs).toISOString(),
-            etaMinutes: waitMin,
-          }
-        : {}),
+      departureTime: new Date(boardMs).toISOString(),
+      arrivalTime: new Date(alightMs).toISOString(),
+      ...(hasLiveDep ? { etaMinutes: waitMin } : {}),
       delayMinutes: hasLiveDep ? reachableDep?.delayMinutes ?? null : null,
       status: hasLiveDep ? reachableDep?.status ?? 'live_gps' : 'unavailable',
       isLive: hasLiveDep,
@@ -2403,9 +2414,23 @@ export async function planRoutes(
     planned.push(walkAlt);
   }
 
-  // Deduplicate by exact leg signature (line:from->to) so graph & dedicated builders never duplicate
+  // Defensive sanity filter: reject any route that repeats the same transit line
+  // (e.g. nonsensical M1 -> M1 self-transfer) and deduplicate by exact leg signature.
+  const hasRepeatedTransitLine = (r: PlannedRoute): boolean => {
+    const seen = new Set<string>();
+    for (const l of r.legs) {
+      if (l.mode === 'walk' || l.mode === 'bicycle' || l.mode === 'driving') continue;
+      if (!l.line) continue;
+      const k = `${l.mode}:${l.line.trim().toUpperCase()}`;
+      if (seen.has(k)) return true;
+      seen.add(k);
+    }
+    return false;
+  };
+
   const uniqueMap = new Map<string, PlannedRoute>();
   for (const r of planned) {
+    if (r.hasTransitLeg && hasRepeatedTransitLine(r)) continue;
     const legSig = r.legs
       .filter((l) => l.mode !== 'walk')
       .map((l) => `${l.mode}:${l.line ?? ''}:${l.fromName}->${l.toName}`)
@@ -2416,7 +2441,34 @@ export async function planRoutes(
       uniqueMap.set(key, r);
     }
   }
-  const unique = Array.from(uniqueMap.values());
+  const uniqueRaw = Array.from(uniqueMap.values());
+
+  uniqueRaw.sort(
+    (a, b) =>
+      a.totalDurationMinutes - b.totalDurationMinutes ||
+      a.transfers - b.transfers ||
+      a.walkingMinutes - b.walkingMinutes
+  );
+
+  // Drop strictly dominated transfer routes that share the same primary mode/line
+  // while being slower AND having more transfers (unless they save >= 5 min of walking).
+  const unique: PlannedRoute[] = [];
+  const fastestDirect = uniqueRaw.find((r) => r.hasTransitLeg && r.transfers === 0) ?? null;
+  for (const r of uniqueRaw) {
+    if (
+      fastestDirect &&
+      r.hasTransitLeg &&
+      r.transfers > 0 &&
+      r.totalDurationMinutes >= fastestDirect.totalDurationMinutes + 4 &&
+      r.walkingMinutes >= fastestDirect.walkingMinutes - 4
+    ) {
+      const sameModesOnly = r.legs
+        .filter((l) => l.mode !== 'walk')
+        .every((l) => fastestDirect.legs.some((fl) => fl.mode === l.mode));
+      if (sameModesOnly) continue;
+    }
+    unique.push(r);
+  }
 
   // Reset all non-walk_only transit labels before deterministic post-sort assignment
   for (const r of unique) {
@@ -2424,13 +2476,6 @@ export async function planRoutes(
       r.label = 'alternative';
     }
   }
-
-  unique.sort(
-    (a, b) =>
-      a.totalDurationMinutes - b.totalDurationMinutes ||
-      a.transfers - b.transfers ||
-      a.walkingMinutes - b.walkingMinutes
-  );
 
   // Assign 'fastest' ONLY to unique[0] (if it's a public transit route)
   // Assign 'fewest_transfers' ONLY to at most one OTHER transit route with fewer transfers

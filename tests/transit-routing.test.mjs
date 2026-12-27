@@ -236,8 +236,9 @@ test('planRoutes in transit mode builds Metro + walk legs, attaches live WTP ale
     assert.equal(metroOption.nextDepartureInMinutes, null);
     const metroLeg = metroOption.legs.find((l) => l.mode === 'metro');
     assert.equal(metroLeg?.etaMinutes, undefined);
-    assert.equal(metroLeg?.departureTime, undefined);
-    assert.equal(metroLeg?.arrivalTime, undefined);
+    assert.equal(metroLeg?.isLive, false);
+    assert.equal(typeof metroLeg?.departureTime, 'string');
+    assert.equal(typeof metroLeg?.arrivalTime, 'string');
 
     // WTP M1 alert attached, unrelated bus 517 alert NOT attached
     assert.equal(metroOption.alerts.length, 1);

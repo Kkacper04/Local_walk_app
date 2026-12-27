@@ -107,7 +107,18 @@ function extractLines(
 }
 
 export function isSafeHttpsUrl(url: unknown): url is string {
-  return typeof url === 'string' && /^https:\/\/[^\s]+$/i.test(url.trim());
+  if (typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed || /[\s\u0000-\u001f\u007f]/.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password) return false;
+    if (!parsed.hostname) return false;
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**

@@ -117,6 +117,7 @@ export interface LiveVehiclePosition {
   heading?: number;
   tripId?: string;
   label?: string;
+  brigade?: string;
   speedMps?: number;
   delayMinutes?: number | null;
   status?: DepartureStatus;
@@ -148,7 +149,9 @@ export const WARSAW_TRANSIT_DATA_SOURCES = {
   mkuranStaticGtfsUrl: 'https://mkuran.pl/gtfs/warsaw.zip',
   mkuranGtfsRtAlertsUrl: 'https://mkuran.pl/gtfs/warsaw/alerts.pb',
   mkuranGtfsRtVehiclesUrl: 'https://mkuran.pl/gtfs/warsaw/vehicles.pb',
-  cityHallOpenDataUrl: 'https://api.um.warszawa.pl',
+  cityHallOpenDataUrl: 'https://dane.um.warszawa.pl',
+  daneWarsawVehiclesUrl:
+    'https://dane.um.warszawa.pl/api/action/get_ztm_lokalizacja_pojazdow',
   cityHallBusesTramsUrl:
     'https://api.um.warszawa.pl/api/action/busestrams_get/?resource_id=f2e5503e-927d-4ad3-9500-4ab9e55deb59',
   overpassEndpoints: [
@@ -218,8 +221,8 @@ let cachedUmApiVehicles: {
 } | null = null;
 let runtimeWarsawApiKey: string | null = null;
 let runtimeZtmProxyUrl: string | null = null;
-const VEHICLES_CACHE_TTL_MS = 20000;
-const UM_API_CACHE_TTL_MS = 15000;
+const VEHICLES_CACHE_TTL_MS = 5000;
+const UM_API_CACHE_TTL_MS = 4000;
 const VEHICLES_TIMEOUT_MS = 6000;
 const TRAM_CACHE_TTL_MS = 10 * 60 * 1000;
 const TRAM_OVERPASS_TIMEOUT_MS = 5000;
@@ -267,13 +270,92 @@ export function clearZtmTransitCaches(): void {
 }
 
 /**
- * Validates a user-provided `api.um.warszawa.pl` API key (alphanumeric/UUID/hyphen/underscore,
- * 8..128 chars, no whitespace or URL control characters).
+ * Normalizes a user-pasted `api.um.warszawa.pl` / `dane.um.warszawa.pl` API key:
+ * - Strips invisible Unicode format chars (ZWSP, BOM, soft-hyphen) and line breaks/NBSP
+ * - Extracts `?key=` or `?apikey=` if the user pasted the full `dane.um.warszawa.pl`
+ *   or `api.um.warszawa.pl` success URL
+ * - Strips leading `key=` / `apikey=` prefixes and surrounding quotes
+ * - Collapses accidental spaces around UUID hyphens (`1234 - 5678` -> `1234-5678`)
+ * Returns `null` if the resulting key fails `isSafeWarsawApiKey`.
+ */
+export function normalizeWarsawApiKey(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+
+  // Strip invisible Unicode formatting/zero-width characters and HTML line-wrap artifacts
+  let cleaned = raw
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF\u00AD]/g, '')
+    .replace(/[\r\n\t\u00A0]+/g, '')
+    .trim();
+
+  if (!cleaned) return null;
+
+  // Strip surrounding quotes if copied from JSON/code/email
+  if (
+    (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+    (cleaned.startsWith("'") && cleaned.endsWith("'")) ||
+    (cleaned.startsWith('`') && cleaned.endsWith('`'))
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+
+  // Extract ?key= or ?apikey= if user pasted the full Warsaw Open Data URL.
+  // Avoid URL.searchParams (unimplemented in React Native's Hermes URL polyfill).
+  if (/^(?:https?:\/\/)?(?:[a-z0-9-]+\.)*um\.warszawa\.pl\b/i.test(cleaned)) {
+    const queryMatch = cleaned.match(/[?&](?:api)?key=([^&#\s]+)/i);
+    if (queryMatch?.[1]) {
+      try {
+        cleaned = decodeURIComponent(queryMatch[1]).trim();
+      } catch {
+        cleaned = queryMatch[1].trim();
+      }
+    }
+  } else if (/^https?:\/\//i.test(cleaned)) {
+    // Reject non-Warsaw URLs outright
+    return null;
+  }
+
+  // Strip bare `key=` or `apikey=` prefix
+  cleaned = cleaned.replace(/^(?:api)?key\s*=\s*/i, '').trim();
+
+  // Collapse spaces around UUID hyphens caused by HTML/PDF copy-paste
+  cleaned = cleaned.replace(/\s*-\s*/g, '-');
+
+  if (isSafeWarsawApiKey(cleaned)) {
+    return cleaned;
+  }
+
+  // If the user copied surrounding label text from dane.um.warszawa.pl
+  // (e.g. "Twój klucz API: ..."), extract an embedded JWT or UUID token
+  // as long as there are no URL-injection control chars (&, ?, #, /).
+  const candidate: string = cleaned;
+  if (!/[&?#\\/]/.test(candidate)) {
+    const jwtMatch = candidate.match(
+      /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/
+    );
+    if (jwtMatch?.[0] && isSafeWarsawApiKey(jwtMatch[0])) {
+      return jwtMatch[0];
+    }
+    const uuidMatch = candidate.match(
+      /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i
+    );
+    if (uuidMatch?.[0] && isSafeWarsawApiKey(uuidMatch[0])) {
+      return uuidMatch[0];
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Validates a user-provided `dane.um.warszawa.pl` / `api.um.warszawa.pl` API key
+ * (UUID, JWT, or alphanumeric token, 8..2048 chars, no whitespace or URL control chars).
  */
 export function isSafeWarsawApiKey(key: unknown): key is string {
   if (typeof key !== 'string') return false;
-  const trimmed = key.trim();
-  return trimmed.length >= 8 && trimmed.length <= 128 && /^[A-Za-z0-9_-]+$/.test(trimmed);
+  const trimmed = key
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF\u00AD]/g, '')
+    .trim();
+  return trimmed.length >= 8 && trimmed.length <= 2048 && /^[A-Za-z0-9_.~+=-]+$/.test(trimmed);
 }
 
 /**
@@ -281,12 +363,20 @@ export function isSafeWarsawApiKey(key: unknown): key is string {
  * Stored only in memory/user's local device storage; never hardcoded or logged.
  */
 export function setRuntimeWarsawApiKey(key: string | null | undefined): void {
-  runtimeWarsawApiKey = isSafeWarsawApiKey(key) ? key.trim() : null;
+  runtimeWarsawApiKey = normalizeWarsawApiKey(key);
   cachedUmApiVehicles = null;
 }
 
 export function getConfiguredWarsawApiKey(): string | null {
   return runtimeWarsawApiKey;
+}
+
+/**
+ * Returns true when the user has configured either a personal Warsaw UM API key
+ * or a custom HTTPS ZTM proxy URL.
+ */
+export function hasConfiguredLiveApi(): boolean {
+  return Boolean(getConfiguredWarsawApiKey() || getConfiguredZtmProxyUrl());
 }
 
 /**
@@ -341,8 +431,49 @@ export function getConfiguredZtmProxyUrl(): string | null {
 }
 
 /**
- * Parses official Warsaw City Hall (`api.um.warszawa.pl/api/action/busestrams_get`)
- * JSON payload into normalized `LiveVehiclePosition` records.
+ * Returns true when the key is a JWT token issued by the new `dane.um.warszawa.pl` portal.
+ */
+export function isWarsawJwtApiKey(key: string): boolean {
+  return /^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(key.trim());
+}
+
+/**
+ * Sends a live vehicle request to either the new `dane.um.warszawa.pl` POST API
+ * (for JWT keys via raw `Authorization` header) or legacy `api.um.warszawa.pl` GET API
+ * (for older UUID keys).
+ */
+async function fetchWarsawUmRawFeed(
+  cleanKey: string,
+  typeNum: 1 | 2,
+  signal: AbortSignal
+): Promise<Response> {
+  if (isWarsawJwtApiKey(cleanKey)) {
+    return fetch(WARSAW_TRANSIT_DATA_SOURCES.daneWarsawVehiclesUrl, {
+      method: 'POST',
+      signal,
+      redirect: 'error',
+      headers: {
+        Authorization: cleanKey,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'User-Agent': OVERPASS_USER_AGENT,
+      },
+      body: JSON.stringify({ type: typeNum }),
+    });
+  }
+
+  const url = `${WARSAW_TRANSIT_DATA_SOURCES.cityHallBusesTramsUrl}&apikey=${encodeURIComponent(cleanKey)}&type=${typeNum}`;
+  return fetch(url, {
+    signal,
+    redirect: 'error',
+    headers: { Accept: 'application/json', 'User-Agent': OVERPASS_USER_AGENT },
+  });
+}
+
+/**
+ * Parses official Warsaw City Hall (`dane.um.warszawa.pl` direct JSON array or
+ * legacy `api.um.warszawa.pl` `{ result: [...] }`) payload into normalized
+ * `LiveVehiclePosition` records.
  * Returns `{ ok: false }` when the API responds with an error string (e.g. invalid API key).
  */
 export function parseWarsawUmVehicles(
@@ -350,8 +481,11 @@ export function parseWarsawUmVehicles(
   vehicleType: 'bus' | 'tram',
   nowMs: number = Date.now()
 ): { ok: true; vehicles: LiveVehiclePosition[]; feedTimestampMs: number | null } | { ok: false } {
-  if (!raw || typeof raw !== 'object') return { ok: false };
-  const resultField = (raw as { result?: unknown }).result;
+  const resultField = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === 'object'
+      ? (raw as { result?: unknown }).result
+      : null;
   if (!Array.isArray(resultField)) {
     return { ok: false };
   }
@@ -406,6 +540,7 @@ export function parseWarsawUmVehicles(
       vehicleType: classifyWarsawLine(line) === 'tram' ? 'tram' : vehicleType,
       coordinate: { latitude: lat, longitude: lon },
       ...(vehicleNumber ? { label: vehicleNumber } : {}),
+      ...(brigade ? { brigade } : {}),
       delayMinutes: null,
       status: 'live_gps',
       updatedAt: updatedIso,
@@ -432,22 +567,20 @@ export async function testWarsawApiKey(
   vehicleCount: number;
   error?: 'invalid_format' | 'invalid_key' | 'network';
 }> {
-  if (!isSafeWarsawApiKey(apiKey)) {
+  const cleanKey = normalizeWarsawApiKey(apiKey);
+  if (!cleanKey) {
     return { ok: false, vehicleCount: 0, error: 'invalid_format' };
   }
-  const cleanKey = apiKey.trim();
-  const url = `${WARSAW_TRANSIT_DATA_SOURCES.cityHallBusesTramsUrl}&apikey=${encodeURIComponent(cleanKey)}&type=1`;
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), VEHICLES_TIMEOUT_MS);
   const onExternalAbort = () => controller.abort();
   signal?.addEventListener('abort', onExternalAbort, { once: true });
 
   try {
-    const res = await fetch(url, {
-      signal: controller.signal,
-      redirect: 'error',
-      headers: { Accept: 'application/json', 'User-Agent': OVERPASS_USER_AGENT },
-    });
+    const res = await fetchWarsawUmRawFeed(cleanKey, 1, controller.signal);
+    if (res.status === 401 || res.status === 403) {
+      return { ok: false, vehicleCount: 0, error: 'invalid_key' };
+    }
     if (!res.ok) {
       return { ok: false, vehicleCount: 0, error: 'network' };
     }
@@ -1025,6 +1158,15 @@ function getHeadwayMinutes(vehicleType: TransitVehicleType, hour: number): numbe
   }
 }
 
+/**
+ * Returns Warsaw Metro's honest typical scheduled headway in minutes for the
+ * current Warsaw local time (peak ~4 min, off-peak ~6 min, late night ~15 min).
+ * Used on the Metro overlay where live underground GPS is unavailable.
+ */
+export function getMetroTypicalHeadwayMinutes(nowMs: number = Date.now()): number {
+  return getHeadwayMinutes('metro', getWarsawLocalHour(nowMs));
+}
+
 function defaultHeadsignsForLine(vehicleType: TransitVehicleType, line: string): string[] {
   if (line === 'M1') return ['Młociny', 'Kabaty'];
   if (line === 'M2') return ['Bródno', 'Bemowo'];
@@ -1327,6 +1469,7 @@ function filterAndLimitVehicles(
   options?: {
     line?: string;
     vehicleType?: TransitVehicleType;
+    vehicleTypes?: readonly TransitVehicleType[];
     near?: LatLng;
     radiusKm?: number;
     maxCount?: number;
@@ -1334,9 +1477,13 @@ function filterAndLimitVehicles(
 ): LiveVehiclePosition[] {
   const lineFilter = options?.line?.trim().toUpperCase();
   const typeFilter = options?.vehicleType;
-  const maxCount = Math.round(clamp(options?.maxCount ?? 120, 1, 500));
+  const typesFilter =
+    Array.isArray(options?.vehicleTypes) && options.vehicleTypes.length > 0
+      ? new Set(options.vehicleTypes.filter((t) => VALID_VEHICLE_TYPES.has(t)))
+      : null;
+  const maxCount = Math.round(clamp(options?.maxCount ?? 120, 1, 2500));
   const near = options?.near && isValidLatLng(options.near) ? options.near : null;
-  const radiusKm = clamp(options?.radiusKm ?? 5, 0.2, 30);
+  const radiusKm = clamp(options?.radiusKm ?? 5, 0.2, 60);
 
   let out = vehicles;
   if (lineFilter) {
@@ -1344,6 +1491,8 @@ function filterAndLimitVehicles(
   }
   if (typeFilter && VALID_VEHICLE_TYPES.has(typeFilter)) {
     out = out.filter((v) => v.vehicleType === typeFilter);
+  } else if (typesFilter && typesFilter.size > 0) {
+    out = out.filter((v) => typesFilter.has(v.vehicleType));
   }
   if (near) {
     out = out
@@ -1367,6 +1516,7 @@ function filterAndLimitVehicles(
 export async function fetchLiveVehicles(options?: {
   line?: string;
   vehicleType?: TransitVehicleType;
+  vehicleTypes?: readonly TransitVehicleType[];
   near?: LatLng;
   radiusKm?: number;
   maxCount?: number;
@@ -1535,6 +1685,9 @@ export async function fetchLiveVehicles(options?: {
 
   const userUmApiKey = getConfiguredWarsawApiKey();
   if (userUmApiKey) {
+    const umAttribution = isWarsawJwtApiKey(userUmApiKey)
+      ? 'Miasto Stołeczne Warszawa (dane.um.warszawa.pl — własny klucz)'
+      : 'Miasto Stołeczne Warszawa (api.um.warszawa.pl — własny klucz)';
     const nowUm = Date.now();
     if (
       !options?.forceRefresh &&
@@ -1546,7 +1699,7 @@ export async function fetchLiveVehicles(options?: {
         filtered,
         cachedUmApiVehicles.feedTimestampMs,
         'warsaw_um_api_live',
-        'Miasto Stołeczne Warszawa (api.um.warszawa.pl — własny klucz)'
+        umAttribution
       );
     }
 
@@ -1556,20 +1709,9 @@ export async function fetchLiveVehicles(options?: {
     options?.signal?.addEventListener('abort', onUmExternalAbort, { once: true });
 
     try {
-      const encodedKey = encodeURIComponent(userUmApiKey);
-      const busUrl = `${WARSAW_TRANSIT_DATA_SOURCES.cityHallBusesTramsUrl}&apikey=${encodedKey}&type=1`;
-      const tramUrl = `${WARSAW_TRANSIT_DATA_SOURCES.cityHallBusesTramsUrl}&apikey=${encodedKey}&type=2`;
       const [busRes, tramRes] = await Promise.all([
-        fetch(busUrl, {
-          signal: umController.signal,
-          redirect: 'error',
-          headers: { Accept: 'application/json', 'User-Agent': OVERPASS_USER_AGENT },
-        }),
-        fetch(tramUrl, {
-          signal: umController.signal,
-          redirect: 'error',
-          headers: { Accept: 'application/json', 'User-Agent': OVERPASS_USER_AGENT },
-        }),
+        fetchWarsawUmRawFeed(userUmApiKey, 1, umController.signal),
+        fetchWarsawUmRawFeed(userUmApiKey, 2, umController.signal),
       ]);
 
       const combined: LiveVehiclePosition[] = [];
@@ -1611,7 +1753,7 @@ export async function fetchLiveVehicles(options?: {
           filtered,
           latestFeedMs,
           'warsaw_um_api_live',
-          'Miasto Stołeczne Warszawa (api.um.warszawa.pl — własny klucz)'
+          umAttribution
         );
       }
     } catch {
@@ -1677,7 +1819,7 @@ export async function fetchLiveVehicles(options?: {
       ...(v.label ? { label: v.label } : {}),
       ...(v.speedMps !== undefined ? { speedMps: v.speedMps } : {}),
       delayMinutes: null,
-      status: 'scheduled',
+      status: 'live_gps',
       updatedAt: v.updatedAt,
       dataSource: 'gtfs_rt_mkuran_live',
     }));

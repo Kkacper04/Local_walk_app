@@ -6,6 +6,7 @@
  */
 
 import type { LatLng } from './geo';
+import { getMetroLine } from '../data/warsawMetro';
 import type {
   DepartureStatus,
   LiveVehiclePosition,
@@ -20,6 +21,7 @@ import type {
 } from '../services/transitRouting';
 export type NavLanguage = 'pl' | 'en';
 export type TransitVehicleFilter = 'all' | 'metro' | 'tram' | 'bus' | 'rail';
+export type LiveMapVehicleFilter = 'all' | 'tram' | 'bus' | 'metro';
 
 export const TRANSIT_VEHICLE_FILTERS: readonly TransitVehicleFilter[] = [
   'all',
@@ -27,6 +29,13 @@ export const TRANSIT_VEHICLE_FILTERS: readonly TransitVehicleFilter[] = [
   'tram',
   'bus',
   'rail',
+];
+
+export const LIVE_MAP_FILTERS: readonly LiveMapVehicleFilter[] = [
+  'all',
+  'tram',
+  'bus',
+  'metro',
 ];
 
 const PUBLIC_TRANSIT_LEG_MODES = new Set<TransitLegMode>([
@@ -341,7 +350,7 @@ export function getLegDisplayColor(
     case 'tram':
       return '#D97706';
     case 'bus':
-      return '#6B21A8';
+      return '#2B7A9E';
     case 'skm':
       return '#059669';
     case 'wkd':
@@ -364,13 +373,13 @@ export function getVehicleTypeColor(type: TransitVehicleType): string {
     case 'metro':
       return '#0052A5';
     case 'tram':
-      return '#D97706';
+      return '#D97724';
     case 'bus':
-      return '#7C3AED';
+      return '#2B7A9E';
     case 'skm':
-      return '#059669';
+      return '#2E7D32';
     case 'wkd':
-      return '#2563EB';
+      return '#3B6E8C';
   }
 }
 
@@ -559,17 +568,17 @@ export interface RouteMapGeoJSON {
 export function getLiveVehicleColor(type: TransitVehicleType): string {
   switch (type) {
     case 'tram':
-      return '#E58A1F';
+      return '#D97724';
     case 'bus':
-      return '#7C3AED';
+      return '#2B7A9E';
     case 'metro':
       return '#0052A5';
     case 'skm':
-      return '#059669';
+      return '#2E7D32';
     case 'wkd':
-      return '#2563EB';
+      return '#3B6E8C';
     default:
-      return '#7C3AED';
+      return '#2B7A9E';
   }
 }
 
@@ -615,20 +624,283 @@ export function formatVehicleAge(
   return language === 'en' ? `${ageMin} min ago` : `${ageMin} min temu`;
 }
 
+export type LiveVehicleMapIconName = 'transit-tram' | 'transit-bus' | 'transit-metro';
+
+/**
+ * Returns the MapLibre `<Images>` asset key for a transit vehicle type.
+ */
+export function getLiveVehicleIconName(type: TransitVehicleType): LiveVehicleMapIconName {
+  switch (type) {
+    case 'tram':
+      return 'transit-tram';
+    case 'metro':
+      return 'transit-metro';
+    case 'bus':
+    case 'skm':
+    case 'wkd':
+    default:
+      return 'transit-bus';
+  }
+}
+
+const STATIONARY_DEADBAND_DEG = 0.00006; // ~6.7m latitude / ~4.1m longitude in Warsaw
+const STATIONARY_DEADBAND_KM = 0.007; // 7m red-light GPS drift deadband
+
+/**
+ * Shortest-arc angular smoothing for vehicle compass bearings (0..360 deg).
+ */
+export function smoothBearingDeg(
+  prevDeg: number | undefined,
+  nextDeg: number,
+  alpha: number = 0.45
+): number {
+  const normNext = ((nextDeg % 360) + 360) % 360;
+  if (typeof prevDeg !== 'number' || !Number.isFinite(prevDeg)) {
+    return Math.round(normNext) % 360;
+  }
+  const normPrev = ((prevDeg % 360) + 360) % 360;
+  const clampedAlpha = Math.max(0, Math.min(1, alpha));
+  const delta = (((normNext - normPrev + 540) % 360) - 180);
+  return Math.round((((normPrev + delta * clampedAlpha) % 360) + 360) % 360) % 360;
+}
+
+/**
+ * Projects a vehicle's previous and latest real GPS coordinates onto a known
+ * track/road polyline and glides smoothly along the polyline using cubic ease-out.
+ * Strictly zero extrapolation past `nextCoord`: if either GPS fix is further than
+ * `maxSnapMeters` (default 60m) from the polyline, falls back to direct ease-out
+ * interpolation. Suppresses <7m stationary red-light jitter.
+ */
+export function snapAndGlideAlongPolyline(
+  prevCoord: LatLng,
+  nextCoord: LatLng,
+  polyline: readonly LatLng[],
+  progress: number,
+  maxSnapMeters: number = 60
+): LatLng {
+  const clamped = Math.max(0, Math.min(1, progress));
+  const eased = 1 - Math.pow(1 - clamped, 3);
+
+  const directFallback = (): LatLng => {
+    const dLat = nextCoord.latitude - prevCoord.latitude;
+    const dLon = nextCoord.longitude - prevCoord.longitude;
+    const approxKm = Math.hypot(dLat * 111.32, dLon * 68.2);
+    if (
+      approxKm < STATIONARY_DEADBAND_KM ||
+      (Math.abs(dLat) < STATIONARY_DEADBAND_DEG && Math.abs(dLon) < STATIONARY_DEADBAND_DEG)
+    ) {
+      return prevCoord;
+    }
+    if (clamped >= 1) return nextCoord;
+    return {
+      latitude: prevCoord.latitude + dLat * eased,
+      longitude: prevCoord.longitude + dLon * eased,
+    };
+  };
+
+  if (!Array.isArray(polyline) || polyline.length < 2) {
+    return directFallback();
+  }
+
+  const refLatRad = ((prevCoord.latitude + nextCoord.latitude) * 0.5 * Math.PI) / 180;
+  const mPerDegLat = 111_320;
+  const mPerDegLon = 111_320 * Math.max(0.1, Math.cos(refLatRad));
+
+  const segLengthsM: number[] = [];
+  const cumDistM: number[] = [0];
+  let totalLenM = 0;
+  for (let i = 1; i < polyline.length; i++) {
+    const a = polyline[i - 1];
+    const b = polyline[i];
+    const dx = (b.longitude - a.longitude) * mPerDegLon;
+    const dy = (b.latitude - a.latitude) * mPerDegLat;
+    const len = Math.hypot(dx, dy);
+    segLengthsM.push(len);
+    totalLenM += len;
+    cumDistM.push(totalLenM);
+  }
+  if (totalLenM <= 0) {
+    return directFallback();
+  }
+
+  const projectPoint = (pt: LatLng): { distM: number; alongM: number; point: LatLng } => {
+    let bestDistM = Infinity;
+    let bestAlongM = 0;
+    let bestPoint: LatLng = polyline[0];
+
+    for (let i = 0; i < segLengthsM.length; i++) {
+      const a = polyline[i];
+      const b = polyline[i + 1];
+      const abx = (b.longitude - a.longitude) * mPerDegLon;
+      const aby = (b.latitude - a.latitude) * mPerDegLat;
+      const apx = (pt.longitude - a.longitude) * mPerDegLon;
+      const apy = (pt.latitude - a.latitude) * mPerDegLat;
+      const abLenSq = abx * abx + aby * aby;
+      const t =
+        abLenSq > 0 ? Math.max(0, Math.min(1, (apx * abx + apy * aby) / abLenSq)) : 0;
+      const projX = abx * t;
+      const projY = aby * t;
+      const distM = Math.hypot(apx - projX, apy - projY);
+      if (distM < bestDistM) {
+        bestDistM = distM;
+        bestAlongM = cumDistM[i] + segLengthsM[i] * t;
+        bestPoint = {
+          latitude: a.latitude + (b.latitude - a.latitude) * t,
+          longitude: a.longitude + (b.longitude - a.longitude) * t,
+        };
+      }
+    }
+    return { distM: bestDistM, alongM: bestAlongM, point: bestPoint };
+  };
+
+  const prevProj = projectPoint(prevCoord);
+  const nextProj = projectPoint(nextCoord);
+
+  if (prevProj.distM > maxSnapMeters || nextProj.distM > maxSnapMeters) {
+    return directFallback();
+  }
+
+  const alongDeltaM = nextProj.alongM - prevProj.alongM;
+  if (Math.abs(alongDeltaM) < STATIONARY_DEADBAND_KM * 1000) {
+    return prevProj.point;
+  }
+
+  const targetAlongM = Math.max(
+    0,
+    Math.min(totalLenM, prevProj.alongM + alongDeltaM * eased)
+  );
+
+  for (let i = 0; i < segLengthsM.length; i++) {
+    const segStart = cumDistM[i];
+    const segEnd = cumDistM[i + 1];
+    if (targetAlongM <= segEnd || i === segLengthsM.length - 1) {
+      const segLen = segLengthsM[i];
+      const localT =
+        segLen > 0 ? Math.max(0, Math.min(1, (targetAlongM - segStart) / segLen)) : 0;
+      const a = polyline[i];
+      const b = polyline[i + 1];
+      return {
+        latitude: a.latitude + (b.latitude - a.latitude) * localT,
+        longitude: a.longitude + (b.longitude - a.longitude) * localT,
+      };
+    }
+  }
+
+  return nextProj.point;
+}
+
+/**
+ * Smoothly interpolates live vehicle coordinates from their previous poll positions
+ * toward the latest GPS positions using a cubic ease-out curve.
+ * - Suppresses <7m (~0.00006°) stationary red-light GPS drift by holding `prev`.
+ * - Vehicles that moved more than `maxStepKm` (default 1.5 km) snap directly to avoid
+ *   teleport artifacts across the city.
+ * - Optionally merges `headingById` when the vehicle feed omits compass heading.
+ */
+export function interpolateLiveVehicles(
+  prevCoordsById: Readonly<Record<string, LatLng>>,
+  nextVehicles: readonly LiveVehiclePosition[],
+  progress: number,
+  maxStepKm: number = 1.5,
+  headingById?: Readonly<Record<string, number>>
+): LiveVehiclePosition[] {
+  const clamped = Math.max(0, Math.min(1, progress));
+  // Cubic ease-out for natural vehicle glide
+  const eased = 1 - Math.pow(1 - clamped, 3);
+
+  return nextVehicles.map((v) => {
+    const fallbackHeading =
+      typeof v.heading === 'number' && Number.isFinite(v.heading)
+        ? v.heading
+        : headingById &&
+            typeof headingById[v.id] === 'number' &&
+            Number.isFinite(headingById[v.id])
+          ? headingById[v.id]
+          : undefined;
+    const withHeading =
+      fallbackHeading !== undefined && v.heading === undefined
+        ? { ...v, heading: fallbackHeading }
+        : v;
+
+    const prev = prevCoordsById[v.id];
+    if (!prev) return withHeading;
+    const dLat = v.coordinate.latitude - prev.latitude;
+    const dLon = v.coordinate.longitude - prev.longitude;
+    const approxKm = Math.hypot(dLat * 111.32, dLon * 68.2);
+    // Hold stationary vehicles (~<7m red-light GPS jitter) at previous display coordinate
+    if (
+      approxKm < STATIONARY_DEADBAND_KM ||
+      (Math.abs(dLat) < STATIONARY_DEADBAND_DEG && Math.abs(dLon) < STATIONARY_DEADBAND_DEG)
+    ) {
+      return {
+        ...withHeading,
+        coordinate: prev,
+      };
+    }
+    if (clamped >= 1) {
+      return withHeading;
+    }
+    // Snap if GPS jumped further than maxStepKm (~0.0135 deg lat)
+    if (approxKm > maxStepKm) {
+      return withHeading;
+    }
+    return {
+      ...withHeading,
+      coordinate: {
+        latitude: prev.latitude + dLat * eased,
+        longitude: prev.longitude + dLon * eased,
+      },
+    };
+  });
+}
+
+/**
+ * Filters live GPS vehicles by the active UI vehicle filter.
+ * Note: Warsaw UM GPS API only broadcasts buses & trams, so `'metro'` honestly
+ * returns only `'metro'` vehicles (empty unless a metro feed is present).
+ */
+export function filterLiveVehiclesByMode(
+  vehicles: readonly LiveVehiclePosition[],
+  filter: TransitVehicleFilter = 'all'
+): LiveVehiclePosition[] {
+  if (!Array.isArray(vehicles) || vehicles.length === 0) return [];
+  if (filter === 'all') return [...vehicles];
+  const allowed = mapFilterToVehicleTypes(filter);
+  if (!allowed || allowed.length === 0) return [...vehicles];
+  const allowedSet = new Set<TransitVehicleType>(allowed);
+  return vehicles.filter((v) => v && allowedSet.has(v.vehicleType));
+}
+
+export interface BuildLiveVehiclesGeoJsonOptions {
+  filter?: TransitVehicleFilter;
+  selectedVehicleId?: string | null;
+  motionBearings?: Readonly<Record<string, number>>;
+}
+
 /**
  * Builds a MapLibre-ready GeoJSON FeatureCollection for live Warsaw GPS vehicles.
- * Safely drops entries with invalid coordinates and preserves honest null delays
- * whenever no GTFS-matched proxy delay is present.
+ * Safely drops entries with invalid coordinates, optionally filters by transit mode,
+ * attaches MapLibre icon keys / heading / selection state, and preserves honest null
+ * delays whenever no GTFS-matched delay is present.
  */
 export function buildLiveVehiclesGeoJson(
-  vehicles: readonly LiveVehiclePosition[]
+  vehicles: readonly LiveVehiclePosition[],
+  options?: BuildLiveVehiclesGeoJsonOptions
 ): GeoJSON.FeatureCollection<GeoJSON.Point> {
   const features: GeoJSON.Feature<GeoJSON.Point>[] = [];
   if (!Array.isArray(vehicles)) {
     return { type: 'FeatureCollection', features };
   }
 
-  for (const v of vehicles) {
+  const filtered = options?.filter
+    ? filterLiveVehiclesByMode(vehicles, options.filter)
+    : vehicles;
+  const selectedId =
+    typeof options?.selectedVehicleId === 'string' && options.selectedVehicleId.length > 0
+      ? options.selectedVehicleId
+      : null;
+
+  for (const v of filtered) {
     if (!v || !v.coordinate) continue;
     const { latitude, longitude } = v.coordinate;
     if (
@@ -644,19 +916,37 @@ export function buildLiveVehiclesGeoJson(
       continue;
     }
 
+    const id = String(v.id ?? '');
     const color = getLiveVehicleColor(v.vehicleType);
     const hasDelay =
       typeof v.delayMinutes === 'number' && Number.isFinite(v.delayMinutes);
     const safeDelay = hasDelay ? v.delayMinutes : null;
+    const rawHeading =
+      typeof v.heading === 'number' && Number.isFinite(v.heading)
+        ? v.heading
+        : options?.motionBearings &&
+            typeof options.motionBearings[id] === 'number' &&
+            Number.isFinite(options.motionBearings[id])
+          ? options.motionBearings[id]
+          : null;
+    const hasValidHeading = rawHeading !== null;
+    const normalizedHeading = hasValidHeading
+      ? ((Math.round(rawHeading) % 360) + 360) % 360
+      : null;
 
     features.push({
       type: 'Feature',
       properties: {
-        id: String(v.id ?? ''),
+        id,
         line: typeof v.line === 'string' ? v.line.trim().slice(0, 8) : '',
         vehicleType: v.vehicleType,
+        iconName: getLiveVehicleIconName(v.vehicleType),
         color,
         label: typeof v.label === 'string' ? v.label.trim().slice(0, 12) : '',
+        brigade: typeof v.brigade === 'string' ? v.brigade.trim().slice(0, 12) : '',
+        heading: normalizedHeading,
+        hasHeading: hasValidHeading ? 1 : 0,
+        selected: selectedId !== null && id === selectedId ? 1 : 0,
         delayMinutes: safeDelay,
         status: safeDelay !== null && v.status ? v.status : null,
         updatedAt: typeof v.updatedAt === 'string' ? v.updatedAt : '',
@@ -672,6 +962,93 @@ export function buildLiveVehiclesGeoJson(
   return {
     type: 'FeatureCollection',
     features,
+  };
+}
+
+export interface MetroNetworkMapGeoJSON {
+  lines: GeoJSON.FeatureCollection<GeoJSON.LineString>;
+  stations: GeoJSON.FeatureCollection<GeoJSON.Point>;
+}
+
+/**
+ * Builds MapLibre-ready GeoJSON FeatureCollections for Warsaw Metro M1 and M2
+ * lines and stations (merging Świętokrzyska as a transfer hub). Used when the
+ * user selects the Metro map filter, since UM Warszawa GPS only broadcasts buses/trams.
+ */
+export function buildMetroNetworkGeoJson(
+  selectedStationId?: string | null
+): MetroNetworkMapGeoJSON {
+  const m1 = getMetroLine('M1');
+  const m2 = getMetroLine('M2');
+  const lineFeatures: GeoJSON.Feature<GeoJSON.LineString>[] = [m1, m2].map((meta) => ({
+    type: 'Feature',
+    properties: {
+      id: meta.id,
+      name: meta.name,
+      color: meta.color,
+    },
+    geometry: {
+      type: 'LineString',
+      coordinates: meta.stations.map((s) => [s.coordinate.longitude, s.coordinate.latitude]),
+    },
+  }));
+
+  const stationByName = new Map<
+    string,
+    {
+      id: string;
+      name: string;
+      lines: string[];
+      color: string;
+      coordinate: LatLng;
+    }
+  >();
+
+  for (const meta of [m1, m2]) {
+    for (const st of meta.stations) {
+      const key = st.name.toLowerCase();
+      const existing = stationByName.get(key);
+      if (existing) {
+        if (!existing.lines.includes(meta.id)) {
+          existing.lines.push(meta.id);
+        }
+      } else {
+        stationByName.set(key, {
+          id: st.id,
+          name: st.name,
+          lines: [meta.id],
+          color: meta.color,
+          coordinate: st.coordinate,
+        });
+      }
+    }
+  }
+
+  const stationFeatures: GeoJSON.Feature<GeoJSON.Point>[] = [];
+  for (const st of stationByName.values()) {
+    const isTransfer = st.lines.length > 1 ? 1 : 0;
+    const isSelected = selectedStationId === st.id ? 1 : 0;
+    stationFeatures.push({
+      type: 'Feature',
+      properties: {
+        id: st.id,
+        name: st.name,
+        line: st.lines.join(' · '),
+        isTransfer,
+        color: st.color,
+        iconName: 'transit-metro',
+        selected: isSelected,
+      },
+      geometry: {
+        type: 'Point',
+        coordinates: [st.coordinate.longitude, st.coordinate.latitude],
+      },
+    });
+  }
+
+  return {
+    lines: { type: 'FeatureCollection', features: lineFeatures },
+    stations: { type: 'FeatureCollection', features: stationFeatures },
   };
 }
 
@@ -755,6 +1132,8 @@ export function buildRoutesGeoJSON(
               name: s.name,
               color,
               isEnd: s.isEnd,
+              mode: leg.mode,
+              line: leg.line ?? '',
             },
             geometry: {
               type: 'Point',

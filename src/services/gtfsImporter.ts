@@ -2,8 +2,9 @@
  * gtfsImporter.ts — Streaming on-device Warsaw GTFS ZIP -> SQLite importer.
  *
  * Security & memory design:
- * - Allowlisted HTTPS sources only (`mkuran.pl`, optional `gtfs.ztm.waw.pl`),
- *   preflighted with `HEAD` (`redirect: 'manual'`) to verify host + `Content-Length`.
+ * - Allowlisted HTTPS sources only (primary official `gtfs.ztm.waw.pl`,
+ *   fallback `mkuran.pl`), preflighted with `HEAD` (`redirect: 'manual'`)
+ *   to verify host + `Content-Length`.
  * - Streams ZIP chunks via `fflate` `Unzip` + `UnzipInflate` -> UTF-8 line splitter
  *   -> RFC 4180 CSV parser -> batched parameterized SQLite inserts.
  * - NEVER buffers `stop_times.txt` (454 MB uncompressed in real Warsaw feed) in RAM!
@@ -45,8 +46,9 @@ import {
   type SqlParam,
 } from './gtfsDatabase';
 
-export const DEFAULT_GTFS_SOURCE_URL = 'https://mkuran.pl/gtfs/warsaw.zip';
-export const ALLOWED_GTFS_HOSTS = new Set(['mkuran.pl', 'gtfs.ztm.waw.pl']);
+export const DEFAULT_GTFS_SOURCE_URL = 'https://gtfs.ztm.waw.pl/last';
+export const FALLBACK_GTFS_SOURCE_URL = 'https://mkuran.pl/gtfs/warsaw.zip';
+export const ALLOWED_GTFS_HOSTS = new Set(['gtfs.ztm.waw.pl', 'mkuran.pl']);
 export const ALLOWED_GTFS_FILES = new Set([
   'routes.txt',
   'stops.txt',
@@ -352,6 +354,7 @@ export async function preflightGtfsDownload(
   if (!currentUrl) {
     throw new Error('GTFS source URL is not allowlisted');
   }
+  const initialHost = new URL(currentUrl).hostname.toLowerCase();
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     if (signal?.aborted) throw createAbortError();
@@ -369,12 +372,24 @@ export async function preflightGtfsDownload(
         headers: { 'User-Agent': 'LocalWalkApp/1.0' },
       });
 
-      if (res.status >= 300 && res.status < 400) {
+      if (
+        res.status === 301 ||
+        res.status === 302 ||
+        res.status === 303 ||
+        res.status === 307 ||
+        res.status === 308
+      ) {
         const loc = res.headers.get('location');
         if (!loc) throw new Error('GTFS redirect missing Location header');
         const resolved = new URL(loc, currentUrl).toString();
         const safeNext = validateGtfsSourceUrl(resolved);
         if (!safeNext) {
+          throw new Error('GTFS redirect target is not allowlisted');
+        }
+        if (
+          initialHost === 'gtfs.ztm.waw.pl' &&
+          new URL(safeNext).hostname.toLowerCase() !== 'gtfs.ztm.waw.pl'
+        ) {
           throw new Error('GTFS redirect target is not allowlisted');
         }
         currentUrl = safeNext;
@@ -688,7 +703,8 @@ export async function streamUnzipGtfsIntoDb(
       } else if (entry === 'trips.txt') {
         pendingTrips.push({ cols, header });
         if (
-          (servicesComputed || calendars.length > 0 || calendarDates.length > 0) &&
+          (servicesComputed ||
+            (seenEntries.has('calendar.txt') && seenEntries.has('calendar_dates.txt'))) &&
           pendingTrips.length >= batchSize
         ) {
           await flushPendingTrips();
@@ -793,14 +809,38 @@ export async function importWarsawGtfs(options?: {
   signal?: AbortSignal;
   onProgress?: (event: GtfsImportProgress) => void;
 }): Promise<GtfsImportResult> {
-  const sourceUrl = validateGtfsSourceUrl(options?.sourceUrl ?? DEFAULT_GTFS_SOURCE_URL);
-  if (!sourceUrl) {
-    throw new Error('Invalid GTFS source URL');
+  const explicitSource = options?.sourceUrl !== undefined;
+  const candidateUrls: string[] = [];
+  if (explicitSource) {
+    const validated = validateGtfsSourceUrl(options?.sourceUrl);
+    if (!validated) {
+      throw new Error('Invalid GTFS source URL');
+    }
+    candidateUrls.push(validated);
+  } else {
+    candidateUrls.push(DEFAULT_GTFS_SOURCE_URL, FALLBACK_GTFS_SOURCE_URL);
   }
+
   const { signal, onProgress } = options ?? {};
 
   onProgress?.({ phase: 'checking', progress: 0.02, message: 'Checking GTFS feed...' });
-  const preflight = await preflightGtfsDownload(sourceUrl, signal);
+  let preflight: GtfsPreflightInfo | null = null;
+  let lastPreflightErr: unknown = null;
+  for (const candidateUrl of candidateUrls) {
+    if (signal?.aborted) throw createAbortError();
+    try {
+      preflight = await preflightGtfsDownload(candidateUrl, signal);
+      break;
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      lastPreflightErr = err;
+    }
+  }
+  if (!preflight) {
+    throw lastPreflightErr instanceof Error
+      ? lastPreflightErr
+      : new Error('Unable to reach GTFS feed');
+  }
 
   if (!options?.force && preflight.etag) {
     const existing = await getGtfsDbStatus();
