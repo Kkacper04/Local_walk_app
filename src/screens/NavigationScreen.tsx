@@ -75,8 +75,10 @@ import {
   mapFilterToVehicleTypes,
   resolveDepartureBadge,
   smoothBearingDeg,
-  snapAndGlideAlongPolyline,
+  stepDeadReckonedVehicles,
+  updateVehicleMotionStates,
   type TransitVehicleFilter,
+  type VehicleMotionState,
 } from '../utils/navigationHelpers';
 import { useRouteTracking } from '../hooks/useRouteTracking';
 import { DestinationSearchBar } from '../components/DestinationSearchBar';
@@ -124,9 +126,9 @@ interface SelectedMetroStation {
 const MAP_THEME_STORAGE_KEY = '@WalkLoop_mapTheme';
 const DEFAULT_WARSAW_CENTER: LatLng = { latitude: 52.2297, longitude: 21.0122 };
 const GPS_TIMEOUT_MS = 9000;
-const LIVE_VEHICLES_POLL_MS = 5000;
-const LIVE_VEHICLES_ANIM_DURATION_MS = 1200;
-const LIVE_VEHICLES_ANIM_STEP_MS = 50;
+const LIVE_VEHICLES_POLL_MS = 10000;
+const LIVE_VEHICLES_RECONCILE_MS = 350;
+const LIVE_VEHICLES_TICK_MS = 150;
 const LIVE_VEHICLES_MOTION_BEARING_MIN_KM = 0.015;
 const LIVE_VEHICLES_RADIUS_KM = 35;
 const LIVE_VEHICLES_MAX_COUNT = 2000;
@@ -256,6 +258,7 @@ export function NavigationScreen({
   const [renderedLiveVehicles, setRenderedLiveVehicles] = useState<LiveVehiclePosition[]>([]);
   const vehicleAnimTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const renderedCoordsRef = useRef<Record<string, LatLng>>({});
+  const vehicleMotionStatesRef = useRef<Record<string, VehicleMotionState>>({});
   const [selectedVehicle, setSelectedVehicle] = useState<LiveVehiclePosition | null>(null);
   const [selectedVehicleRoute, setSelectedVehicleRoute] =
     useState<ResolvedVehicleRoute | null>(null);
@@ -819,7 +822,8 @@ export function NavigationScreen({
     return { type: 'FeatureCollection', features };
   }, [selectedVehicleRoute]);
 
-  // Smoothly glide vehicles from their previous displayed coordinates to the latest GPS poll
+  // Continuous smooth dead-reckoning between 10s GPS polls, with automatic
+  // reconciliation / snap-back to actual GPS whenever a fresh 10s poll arrives.
   useEffect(() => {
     if (vehicleAnimTimerRef.current) {
       clearInterval(vehicleAnimTimerRef.current);
@@ -828,69 +832,46 @@ export function NavigationScreen({
 
     if (liveVehicles.length === 0) {
       renderedCoordsRef.current = {};
+      vehicleMotionStatesRef.current = {};
       setRenderedLiveVehicles([]);
       return;
     }
 
-    const fromCoords = renderedCoordsRef.current;
-    const hasPrev = Object.keys(fromCoords).length > 0;
-    if (!hasPrev) {
-      const nextMap: Record<string, LatLng> = {};
-      for (const v of liveVehicles) {
-        nextMap[v.id] = v.coordinate;
-      }
-      renderedCoordsRef.current = nextMap;
-      setRenderedLiveVehicles(liveVehicles);
-      return;
-    }
+    const pollArrivedMs = Date.now();
+    const reconcileFrom = { ...renderedCoordsRef.current };
+    const hasPrevDisplayed = Object.keys(reconcileFrom).length > 0;
+    const nextMotionStates = updateVehicleMotionStates(
+      vehicleMotionStatesRef.current,
+      liveVehicles,
+      pollArrivedMs
+    );
+    vehicleMotionStatesRef.current = nextMotionStates;
 
-    const startMs = Date.now();
     const tick = () => {
-      const elapsed = Date.now() - startMs;
-      const progress = Math.min(1, elapsed / LIVE_VEHICLES_ANIM_DURATION_MS);
-      const baseFrame = interpolateLiveVehicles(
-        fromCoords,
-        liveVehicles,
-        progress,
-        1.5,
-        vehicleMotionBearingRef.current
-      );
-      const selId = selectedVehicleIdRef.current;
-      const selGeom = selectedVehicleGeometryRef.current;
-      const frame =
-        selId && selGeom && selGeom.length >= 2
-          ? baseFrame.map((v) => {
-              if (v.id !== selId) return v;
-              const prev = fromCoords[selId];
-              const target = liveVehicles.find((lv) => lv.id === selId);
-              if (!prev || !target) return v;
-              return {
-                ...v,
-                coordinate: snapAndGlideAlongPolyline(
-                  prev,
-                  target.coordinate,
-                  selGeom,
-                  progress,
-                  60
-                ),
-              };
-            })
-          : baseFrame;
+      const nowMs = Date.now();
+      const elapsedSincePoll = nowMs - pollArrivedMs;
+      const reconcileProgress = hasPrevDisplayed
+        ? Math.min(1, elapsedSincePoll / LIVE_VEHICLES_RECONCILE_MS)
+        : 1;
+
+      const frame = stepDeadReckonedVehicles(nextMotionStates, liveVehicles, nowMs, {
+        reconcileFromCoords: hasPrevDisplayed ? reconcileFrom : undefined,
+        reconcileProgress,
+        selectedVehicleId: selectedVehicleIdRef.current,
+        selectedPolyline: selectedVehicleGeometryRef.current ?? undefined,
+        headingById: vehicleMotionBearingRef.current,
+      });
+
       const curMap: Record<string, LatLng> = {};
       for (const v of frame) {
         curMap[v.id] = v.coordinate;
       }
       renderedCoordsRef.current = curMap;
       setRenderedLiveVehicles(frame);
-
-      if (progress >= 1 && vehicleAnimTimerRef.current) {
-        clearInterval(vehicleAnimTimerRef.current);
-        vehicleAnimTimerRef.current = null;
-      }
     };
 
     tick();
-    vehicleAnimTimerRef.current = setInterval(tick, LIVE_VEHICLES_ANIM_STEP_MS);
+    vehicleAnimTimerRef.current = setInterval(tick, LIVE_VEHICLES_TICK_MS);
 
     return () => {
       if (vehicleAnimTimerRef.current) {

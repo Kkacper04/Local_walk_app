@@ -789,6 +789,209 @@ export function snapAndGlideAlongPolyline(
   return nextProj.point;
 }
 
+export interface VehicleMotionState {
+  anchorCoord: LatLng;
+  anchorTimeMs: number;
+  vLatPerSec: number;
+  vLonPerSec: number;
+  speedMps: number;
+}
+
+const DEAD_RECKON_MIN_MOVE_M = 7;
+const DEAD_RECKON_MAX_MOVE_M = 550;
+const DEAD_RECKON_MAX_SPEED_MPS = 16; // ~57.6 km/h urban Warsaw cap
+const DEAD_RECKON_MAX_SEC = 9.5;
+const DEAD_RECKON_MAX_DRIFT_M = 140;
+const RECONCILE_SNAP_THRESHOLD_M = 45;
+
+/**
+ * Updates per-vehicle velocity states when a fresh 10-second live GPS poll arrives.
+ * Stationary vehicles (<7m displacement) reset velocity to zero; unrealistic jumps
+ * (>550m or >57.6 km/h) are clamped/zeroed to prevent wild extrapolation.
+ */
+export function updateVehicleMotionStates(
+  prevStates: Readonly<Record<string, VehicleMotionState>>,
+  nextVehicles: readonly LiveVehiclePosition[],
+  nowMs: number = Date.now()
+): Record<string, VehicleMotionState> {
+  const nextStates: Record<string, VehicleMotionState> = {};
+
+  for (const v of nextVehicles) {
+    const prev = prevStates[v.id];
+    if (!prev) {
+      nextStates[v.id] = {
+        anchorCoord: v.coordinate,
+        anchorTimeMs: nowMs,
+        vLatPerSec: 0,
+        vLonPerSec: 0,
+        speedMps: 0,
+      };
+      continue;
+    }
+
+    const dtSec = (nowMs - prev.anchorTimeMs) / 1000;
+    const dLat = v.coordinate.latitude - prev.anchorCoord.latitude;
+    const dLon = v.coordinate.longitude - prev.anchorCoord.longitude;
+    const distM = Math.hypot(dLat * 111_320, dLon * 68_200);
+
+    if (
+      dtSec < 2 ||
+      dtSec > 40 ||
+      distM < DEAD_RECKON_MIN_MOVE_M ||
+      distM > DEAD_RECKON_MAX_MOVE_M
+    ) {
+      nextStates[v.id] = {
+        anchorCoord: v.coordinate,
+        anchorTimeMs: nowMs,
+        vLatPerSec: 0,
+        vLonPerSec: 0,
+        speedMps: 0,
+      };
+      continue;
+    }
+
+    const rawSpeedMps = distM / dtSec;
+    const scale =
+      rawSpeedMps > DEAD_RECKON_MAX_SPEED_MPS
+        ? DEAD_RECKON_MAX_SPEED_MPS / rawSpeedMps
+        : 1;
+    // Slight damping (0.85) reduces overshoot at red lights & stops
+    const factor = (scale * 0.85) / dtSec;
+
+    nextStates[v.id] = {
+      anchorCoord: v.coordinate,
+      anchorTimeMs: nowMs,
+      vLatPerSec: dLat * factor,
+      vLonPerSec: dLon * factor,
+      speedMps: Math.min(rawSpeedMps, DEAD_RECKON_MAX_SPEED_MPS) * 0.85,
+    };
+  }
+
+  return nextStates;
+}
+
+/**
+ * Advances live vehicles smoothly between 10-second GPS polls using observed velocity,
+ * and reconciles against actual GPS on each new poll:
+ * - If predicted position drifted >45m from actual GPS (e.g. stopped at red light or turned),
+ *   snaps directly back to the actual GPS coordinate.
+ * - Otherwise blends smoothly over `reconcileProgress` [0..1] into the real GPS anchor,
+ *   then glides continuously forward (capped at 9.5s / 140m).
+ */
+export function stepDeadReckonedVehicles(
+  motionStates: Readonly<Record<string, VehicleMotionState>>,
+  baseVehicles: readonly LiveVehiclePosition[],
+  nowMs: number,
+  options?: {
+    reconcileFromCoords?: Readonly<Record<string, LatLng>>;
+    reconcileProgress?: number; // 0..1 during initial 350ms post-poll blend
+    selectedVehicleId?: string | null;
+    selectedPolyline?: readonly LatLng[];
+    headingById?: Readonly<Record<string, number>>;
+  }
+): LiveVehiclePosition[] {
+  const recFrom = options?.reconcileFromCoords;
+  const recProg =
+    typeof options?.reconcileProgress === 'number'
+      ? Math.max(0, Math.min(1, options.reconcileProgress))
+      : 1;
+  const headingById = options?.headingById;
+  const selectedId = options?.selectedVehicleId ?? null;
+  const selectedPoly = options?.selectedPolyline;
+
+  return baseVehicles.map((v) => {
+    const state = motionStates[v.id];
+    const heading =
+      typeof v.heading === 'number' && Number.isFinite(v.heading)
+        ? v.heading
+        : headingById?.[v.id];
+    const withHeading =
+      typeof heading === 'number' && Number.isFinite(heading)
+        ? { ...v, heading }
+        : v;
+
+    if (!state) return withHeading;
+
+    // Phase 1: Reconcile displayed position with newly received actual GPS
+    if (recFrom && recProg < 1) {
+      const prevDisplayed = recFrom[v.id];
+      if (prevDisplayed) {
+        const errM = Math.hypot(
+          (state.anchorCoord.latitude - prevDisplayed.latitude) * 111_320,
+          (state.anchorCoord.longitude - prevDisplayed.longitude) * 68_200
+        );
+        // Large mismatch (>45m): snap back immediately to actual GPS!
+        if (errM > RECONCILE_SNAP_THRESHOLD_M) {
+          return { ...withHeading, coordinate: state.anchorCoord };
+        }
+        if (errM >= 2) {
+          const eased = 1 - Math.pow(1 - recProg, 3);
+          const coord =
+            v.id === selectedId && selectedPoly && selectedPoly.length >= 2
+              ? snapAndGlideAlongPolyline(
+                  prevDisplayed,
+                  state.anchorCoord,
+                  selectedPoly,
+                  recProg,
+                  60
+                )
+              : {
+                  latitude:
+                    prevDisplayed.latitude +
+                    (state.anchorCoord.latitude - prevDisplayed.latitude) * eased,
+                  longitude:
+                    prevDisplayed.longitude +
+                    (state.anchorCoord.longitude - prevDisplayed.longitude) * eased,
+                };
+          return { ...withHeading, coordinate: coord };
+        }
+      }
+      return { ...withHeading, coordinate: state.anchorCoord };
+    }
+
+    // Phase 2: Smooth dead-reckoning from actual GPS anchor between 10s polls
+    if (state.speedMps <= 0 || (state.vLatPerSec === 0 && state.vLonPerSec === 0)) {
+      return { ...withHeading, coordinate: state.anchorCoord };
+    }
+
+    const elapsedSec = Math.max(
+      0,
+      Math.min(DEAD_RECKON_MAX_SEC, (nowMs - state.anchorTimeMs) / 1000)
+    );
+    if (elapsedSec <= 0) {
+      return { ...withHeading, coordinate: state.anchorCoord };
+    }
+
+    let dLat = state.vLatPerSec * elapsedSec;
+    let dLon = state.vLonPerSec * elapsedSec;
+    const driftM = Math.hypot(dLat * 111_320, dLon * 68_200);
+    if (driftM > DEAD_RECKON_MAX_DRIFT_M) {
+      const clampScale = DEAD_RECKON_MAX_DRIFT_M / driftM;
+      dLat *= clampScale;
+      dLon *= clampScale;
+    }
+
+    const predicted: LatLng = {
+      latitude: state.anchorCoord.latitude + dLat,
+      longitude: state.anchorCoord.longitude + dLon,
+    };
+
+    // Keep selected vehicle aligned to its track/road polyline when within 60m
+    if (v.id === selectedId && selectedPoly && selectedPoly.length >= 2) {
+      const snapped = snapAndGlideAlongPolyline(
+        state.anchorCoord,
+        predicted,
+        selectedPoly,
+        1,
+        60
+      );
+      return { ...withHeading, coordinate: snapped };
+    }
+
+    return { ...withHeading, coordinate: predicted };
+  });
+}
+
 /**
  * Smoothly interpolates live vehicle coordinates from their previous poll positions
  * toward the latest GPS positions using a cubic ease-out curve.

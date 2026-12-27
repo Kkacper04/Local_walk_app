@@ -31,6 +31,8 @@ const {
   filterLiveVehiclesByMode,
   getLiveVehicleIconName,
   interpolateLiveVehicles,
+  stepDeadReckonedVehicles,
+  updateVehicleMotionStates,
 } = await import('../src/utils/navigationHelpers.ts');
 
 const {
@@ -425,6 +427,46 @@ test('interpolateLiveVehicles eases vehicle coordinates smoothly and snaps large
 
   const end = interpolateLiveVehicles(prev, next, 1);
   assert.equal(end[0].coordinate.latitude, 52.2310);
+});
+
+test('Dead-reckoning advances moving vehicles smoothly between 10s polls and snaps back on >45m GPS mismatch', () => {
+  const t0 = 1_700_000_000_000;
+  const vAtT0 = [
+    {
+      id: 't1',
+      line: '17',
+      vehicleType: 'tram',
+      coordinate: { latitude: 52.2300, longitude: 21.0100 },
+      delayMinutes: null,
+      status: 'live_gps',
+      updatedAt: new Date(t0).toISOString(),
+      dataSource: 'warsaw_um_api_live',
+    },
+  ];
+  const s0 = updateVehicleMotionStates({}, vAtT0, t0);
+  assert.equal(s0.t1.speedMps, 0);
+
+  // 10s later: moved ~111m North (~11.1 m/s)
+  const t1 = t0 + 10_000;
+  const vAtT1 = [{ ...vAtT0[0], coordinate: { latitude: 52.2310, longitude: 21.0100 } }];
+  const s1 = updateVehicleMotionStates(s0, vAtT1, t1);
+  assert.ok(s1.t1.speedMps > 5 && s1.t1.speedMps < 16);
+
+  // At t1 + 5s: dead-reckoning smoothly advances north of 52.2310
+  const midFrame = stepDeadReckonedVehicles(s1, vAtT1, t1 + 5_000);
+  assert.ok(midFrame[0].coordinate.latitude > 52.2312 && midFrame[0].coordinate.latitude < 52.2320);
+
+  // At t2 = t1 + 10s: vehicle actually stopped at red light (still at 52.2310) while displayed was 80m ahead (52.2318)
+  const t2 = t1 + 10_000;
+  const s2 = updateVehicleMotionStates(s1, vAtT1, t2);
+  assert.equal(s2.t1.speedMps, 0); // stopped -> zero velocity
+
+  const reconciled = stepDeadReckonedVehicles(s2, vAtT1, t2 + 50, {
+    reconcileFromCoords: { t1: { latitude: 52.2318, longitude: 21.0100 } }, // ~89m ahead (>45m)
+    reconcileProgress: 0.2,
+  });
+  // Must immediately snap back to actual GPS (52.2310) when mismatch > 45m!
+  assert.equal(reconciled[0].coordinate.latitude, 52.2310);
 });
 
 test('TransitIcon3D contains no third-party vehicle brand trademarks', () => {

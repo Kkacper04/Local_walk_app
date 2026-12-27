@@ -221,8 +221,8 @@ let cachedUmApiVehicles: {
 } | null = null;
 let runtimeWarsawApiKey: string | null = null;
 let runtimeZtmProxyUrl: string | null = null;
-const VEHICLES_CACHE_TTL_MS = 5000;
-const UM_API_CACHE_TTL_MS = 4000;
+const VEHICLES_CACHE_TTL_MS = 9000;
+const UM_API_CACHE_TTL_MS = 8000;
 const VEHICLES_TIMEOUT_MS = 6000;
 const TRAM_CACHE_TTL_MS = 10 * 60 * 1000;
 const TRAM_OVERPASS_TIMEOUT_MS = 5000;
