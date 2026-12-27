@@ -130,6 +130,7 @@ export interface PlanRoutesOptions {
   includeAlerts?: boolean;
   includeNearbyStops?: boolean;
   maxOptions?: number;
+  maxTransfers?: number;
   preferredVehicleTypes?: TransitVehicleType[];
   signal?: AbortSignal;
 }
@@ -2082,6 +2083,10 @@ export async function planRoutes(
 
   const departureTimeMs = options?.departureTimeMs ?? Date.now();
   const maxOptions = Math.max(1, Math.min(8, options?.maxOptions ?? 6));
+  const effectiveMaxTransfers =
+    typeof options?.maxTransfers === 'number' && Number.isFinite(options.maxTransfers)
+      ? Math.max(0, Math.min(MAX_SUPPORTED_TRANSFERS, Math.round(options.maxTransfers)))
+      : MAX_SUPPORTED_TRANSFERS;
 
   if (mode !== 'transit') {
     const route = await buildSingleModeRoute(
@@ -2111,7 +2116,7 @@ export async function planRoutes(
       mode: 'transit',
       departureMs: String(departureTimeMs),
       maxOptions: String(maxOptions),
-      maxTransfers: String(MAX_SUPPORTED_TRANSFERS),
+      maxTransfers: String(effectiveMaxTransfers),
     });
     if (preferredSet) {
       params.set('types', Array.from(preferredSet).join(','));
@@ -2145,6 +2150,10 @@ export async function planRoutes(
           const r = item as PlannedRoute;
           if (!r.id || !Array.isArray(r.legs) || r.legs.length === 0) continue;
           if (!Number.isFinite(r.totalDurationMinutes)) continue;
+          const rHasTransit = r.legs.some(
+            (l) => l.mode !== 'walk' && l.mode !== 'bicycle' && l.mode !== 'driving'
+          );
+          if (rHasTransit && r.transfers > effectiveMaxTransfers) continue;
 
           const enrichedLegs = r.legs.map((leg) => ({
             ...leg,
@@ -2209,7 +2218,7 @@ export async function planRoutes(
       return planLocalGtfsRoutes(db, origin, destination, {
         departureMs: departureTimeMs,
         preferredVehicleTypes: preferredSet ? Array.from(preferredSet) : undefined,
-        maxTransfers: MAX_SUPPORTED_TRANSFERS,
+        maxTransfers: effectiveMaxTransfers,
         maxOptions,
         tripDelayMap: enriched?.tripDelayMap,
       });
@@ -2273,7 +2282,7 @@ export async function planRoutes(
         origin,
         destination,
         unifiedLines,
-        { maxTransfers: MAX_SUPPORTED_TRANSFERS, maxResults: 2 }
+        { maxTransfers: effectiveMaxTransfers, maxResults: 4 }
       );
       for (const itin of graphItineraries) {
         builderTasks.push(
@@ -2291,7 +2300,9 @@ export async function planRoutes(
 
     // 2. Metro-specific itineraries (direct + Świętokrzyska transfer)
     if (allowType('metro')) {
-      const metroCandidates = findMetroItineraries(origin, destination).slice(0, 2);
+      const metroCandidates = findMetroItineraries(origin, destination)
+        .filter((cand) => cand.transfers <= effectiveMaxTransfers)
+        .slice(0, 2);
       for (const cand of metroCandidates) {
         if (
           preferredSet ||
@@ -2372,7 +2383,9 @@ export async function planRoutes(
 
     const builtResults = await Promise.all(builderTasks);
     for (const r of builtResults) {
-      if (r) planned.push(r);
+      if (r && (!r.hasTransitLeg || r.transfers <= effectiveMaxTransfers)) {
+        planned.push(r);
+      }
     }
   }
 

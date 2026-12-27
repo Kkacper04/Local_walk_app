@@ -23,6 +23,20 @@ import {
   TRANSIT_VEHICLE_FILTERS,
   type TransitVehicleFilter,
 } from '../utils/navigationHelpers';
+import { TransitIcon3D, type TransitIcon3DKind } from './TransitIcon3D';
+
+const TRANSFER_OPTIONS: { value: number; key: 'direct' | 'max1' | 'max2' | 'any' }[] = [
+  { value: 0, key: 'direct' },
+  { value: 1, key: 'max1' },
+  { value: 2, key: 'max2' },
+  { value: 5, key: 'any' },
+];
+
+const FILTER_3D_ICON: Partial<Record<TransitVehicleFilter, TransitIcon3DKind>> = {
+  metro: 'metro',
+  tram: 'tram',
+  bus: 'bus',
+};
 
 export interface DestinationSearchBarProps {
   originLabel: string;
@@ -30,6 +44,7 @@ export interface DestinationSearchBarProps {
   destinationLabel: string | null;
   mode: TravelMode;
   vehicleFilter: TransitVehicleFilter;
+  maxTransfers?: number;
   isLightMap: boolean;
   activeAlertsCount: number;
   alertsOffline: boolean;
@@ -41,6 +56,7 @@ export interface DestinationSearchBarProps {
   onSwap: () => void;
   onModeChange: (mode: TravelMode) => void;
   onVehicleFilterChange: (filter: TransitVehicleFilter) => void;
+  onMaxTransfersChange?: (value: number) => void;
   onOpenAlerts: () => void;
   onHeightChange?: (height: number) => void;
 }
@@ -51,6 +67,7 @@ export function DestinationSearchBar({
   destinationLabel,
   mode,
   vehicleFilter,
+  maxTransfers = 5,
   isLightMap,
   activeAlertsCount,
   alertsOffline,
@@ -62,6 +79,7 @@ export function DestinationSearchBar({
   onSwap,
   onModeChange,
   onVehicleFilterChange,
+  onMaxTransfersChange,
   onOpenAlerts,
   onHeightChange,
 }: DestinationSearchBarProps) {
@@ -302,48 +320,113 @@ export function DestinationSearchBar({
         })}
       </View>
 
-      {/* Airy horizontal transit vehicle filter chips */}
+      {/* Airy horizontal transit vehicle filter chips with Blender 3D icons */}
       {mode === 'transit' && (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.filterRow}
-          keyboardShouldPersistTaps="handled"
-        >
-          {TRANSIT_VEHICLE_FILTERS.map((filterKey) => {
-            const selected = vehicleFilter === filterKey;
-            return (
-              <TouchableOpacity
-                key={filterKey}
-                style={[
-                  styles.filterChip,
-                  selected
-                    ? styles.filterChipActive
-                    : {
-                        backgroundColor: isLightMap
-                          ? 'rgba(255, 255, 255, 0.90)'
-                          : 'rgba(28, 31, 29, 0.88)',
-                      },
-                ]}
-                onPress={() => onVehicleFilterChange(filterKey)}
-                activeOpacity={0.78}
-                accessibilityRole="button"
-                accessibilityLabel={filterLabels[filterKey]}
-                accessibilityState={{ selected }}
-              >
-                <Text
+        <>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.filterRow}
+            keyboardShouldPersistTaps="handled"
+          >
+            {TRANSIT_VEHICLE_FILTERS.map((filterKey) => {
+              const selected = vehicleFilter === filterKey;
+              const iconKind = FILTER_3D_ICON[filterKey];
+              return (
+                <TouchableOpacity
+                  key={filterKey}
                   style={[
-                    styles.filterChipText,
-                    { color: selected ? '#FFFFFF' : textMain },
+                    styles.filterChip,
+                    selected
+                      ? styles.filterChipActive
+                      : {
+                          backgroundColor: isLightMap
+                            ? 'rgba(255, 255, 255, 0.90)'
+                            : 'rgba(28, 31, 29, 0.88)',
+                        },
                   ]}
-                  numberOfLines={1}
+                  onPress={() => onVehicleFilterChange(filterKey)}
+                  activeOpacity={0.78}
+                  hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
+                  accessibilityRole="button"
+                  accessibilityLabel={filterLabels[filterKey]}
+                  accessibilityState={{ selected }}
                 >
-                  {filterLabels[filterKey]}
+                  {iconKind && <TransitIcon3D kind={iconKind} size={16} />}
+                  <Text
+                    style={[
+                      styles.filterChipText,
+                      { color: selected ? '#FFFFFF' : textMain },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {filterLabels[filterKey]}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+
+          {onMaxTransfersChange && (
+            <View
+              style={[
+                styles.transfersBar,
+                {
+                  backgroundColor: isLightMap
+                    ? 'rgba(255, 255, 255, 0.90)'
+                    : 'rgba(26, 29, 27, 0.88)',
+                },
+              ]}
+            >
+              <View style={styles.transfersLabelWrap}>
+                <Feather name="repeat" size={12} color={textSub} />
+                <Text style={[styles.transfersLabel, { color: textSub }]} numberOfLines={1}>
+                  {t.navTransfersLabel}
                 </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
+              </View>
+              <View style={styles.transfersChips}>
+                {TRANSFER_OPTIONS.map((opt) => {
+                  const active = maxTransfers === opt.value;
+                  const label =
+                    opt.key === 'direct'
+                      ? t.navTransfersDirect
+                      : opt.key === 'max1'
+                        ? t.navTransfersMax1
+                        : opt.key === 'max2'
+                          ? t.navTransfersMax2
+                          : t.navTransfersAny;
+                  return (
+                    <TouchableOpacity
+                      key={opt.key}
+                      style={[
+                        styles.transferChip,
+                        active && styles.transferChipActive,
+                      ]}
+                      onPress={() => onMaxTransfersChange(opt.value)}
+                      activeOpacity={0.78}
+                      hitSlop={{ top: 5, bottom: 5, left: 1, right: 1 }}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${t.navTransfersLabel}: ${label}`}
+                      accessibilityState={{ selected: active }}
+                    >
+                      <Text
+                        style={[
+                          styles.transferChipText,
+                          { color: active ? '#FFFFFF' : textMain },
+                        ]}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.8}
+                      >
+                        {label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+          )}
+        </>
       )}
     </View>
   );
@@ -544,8 +627,10 @@ const styles = StyleSheet.create({
     paddingRight: SPACING.md,
   },
   filterChip: {
-    height: 26,
-    paddingHorizontal: 11,
+    flexDirection: 'row',
+    height: 30,
+    paddingHorizontal: 10,
+    gap: 5,
     borderRadius: RADIUS.pill,
     alignItems: 'center',
     justifyContent: 'center',
@@ -555,6 +640,50 @@ const styles = StyleSheet.create({
   },
   filterChipText: {
     fontSize: 11.5,
+    ...FONTS.semibold,
+  },
+  transfersBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: RADIUS.pill,
+    paddingVertical: 3,
+    paddingLeft: 10,
+    paddingRight: 3,
+    gap: 6,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.18,
+    shadowRadius: 5,
+    elevation: 3,
+  },
+  transfersLabelWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  transfersLabel: {
+    fontSize: 11,
+    ...FONTS.semibold,
+  },
+  transfersChips: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+  },
+  transferChip: {
+    flex: 1,
+    height: 26,
+    paddingHorizontal: 4,
+    borderRadius: RADIUS.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  transferChipActive: {
+    backgroundColor: COLORS.accent,
+  },
+  transferChipText: {
+    fontSize: 10.5,
     ...FONTS.semibold,
   },
 });

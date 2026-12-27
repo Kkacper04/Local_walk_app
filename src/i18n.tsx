@@ -221,6 +221,11 @@ export interface Translations {
   navFilterTram: string;
   navFilterBus: string;
   navFilterRail: string;
+  navTransfersLabel: string;
+  navTransfersDirect: string;
+  navTransfersMax1: string;
+  navTransfersMax2: string;
+  navTransfersAny: string;
   navLiveVehiclesToggle: string;
   navLiveVehiclesGpsOnly: string;
   navLiveVehiclesAttribution: string;
@@ -476,6 +481,11 @@ const translations: Record<Language, Translations> = {
     navFilterTram: 'Tramwaj',
     navFilterBus: 'Autobus',
     navFilterRail: 'SKM / WKD',
+    navTransfersLabel: 'Przesiadki',
+    navTransfersDirect: 'Bez',
+    navTransfersMax1: 'Maks. 1',
+    navTransfersMax2: 'Maks. 2',
+    navTransfersAny: 'Dowolnie',
     navLiveVehiclesToggle: 'Pojazdy na żywo (GPS)',
     navLiveVehiclesGpsOnly: 'GPS na żywo',
     navLiveVehiclesAttribution: 'GPS: Miasto Stołeczne Warszawa (api.um.warszawa.pl)',
@@ -721,6 +731,11 @@ const translations: Record<Language, Translations> = {
     navFilterTram: 'Tram',
     navFilterBus: 'Bus',
     navFilterRail: 'SKM / WKD',
+    navTransfersLabel: 'Transfers',
+    navTransfersDirect: 'Direct',
+    navTransfersMax1: 'Max 1',
+    navTransfersMax2: 'Max 2',
+    navTransfersAny: 'Any',
     navLiveVehiclesToggle: 'Live vehicles (GPS)',
     navLiveVehiclesGpsOnly: 'Live GPS',
     navLiveVehiclesAttribution: 'GPS: City of Warsaw (api.um.warszawa.pl)',

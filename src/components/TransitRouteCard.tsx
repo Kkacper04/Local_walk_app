@@ -21,6 +21,7 @@ import {
   hasPublicTransitLeg,
   resolveDepartureBadge,
 } from '../utils/navigationHelpers';
+import { TransitIcon3D, type TransitIcon3DKind } from './TransitIcon3D';
 
 export interface TransitRouteCardProps {
   route: PlannedRoute;
@@ -37,6 +38,8 @@ function renderLegChip(leg: TransitLeg, idx: number, total: number) {
   const isWalk = leg.mode === 'walk';
   const isBike = leg.mode === 'bicycle';
   const isDrive = leg.mode === 'driving';
+  const icon3d: TransitIcon3DKind | null =
+    leg.mode === 'metro' || leg.mode === 'tram' || leg.mode === 'bus' ? leg.mode : null;
   const badgeText =
     leg.line?.trim() ||
     (leg.mode === 'tram'
@@ -68,6 +71,7 @@ function renderLegChip(leg: TransitLeg, idx: number, total: number) {
         </View>
       ) : (
         <View style={[styles.transitBadge, { backgroundColor: color }]}>
+          {icon3d && <TransitIcon3D kind={icon3d} size={14} />}
           <Text style={styles.transitBadgeText}>{badgeText}</Text>
         </View>
       )}
@@ -328,10 +332,12 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   transitBadge: {
-    minWidth: 24,
-    height: 19,
+    flexDirection: 'row',
+    gap: 4,
+    minWidth: 26,
+    height: 21,
     paddingHorizontal: 6,
-    borderRadius: 5,
+    borderRadius: 6,
     alignItems: 'center',
     justifyContent: 'center',
   },

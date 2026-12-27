@@ -34,6 +34,7 @@ import {
 } from '../utils/navigationHelpers';
 import { formatElapsedTime, formatPaceOrSpeed, type NextRouteCue } from '../utils/tracking';
 import { AppDialog } from './AppDialog';
+import { TransitIcon3D } from './TransitIcon3D';
 
 async function openAlertUrl(url: string): Promise<void> {
   if (!isSafeHttpsUrl(url)) return;
@@ -143,6 +144,9 @@ export function RouteDetailsView({ route, onBack, onStart }: RouteDetailsViewPro
                 <View style={styles.legTopRow}>
                   {isTransitLeg ? (
                     <View style={[styles.legLineBadge, { backgroundColor: color }]}>
+                      {(leg.mode === 'metro' || leg.mode === 'tram' || leg.mode === 'bus') && (
+                        <TransitIcon3D kind={leg.mode} size={15} />
+                      )}
                       <Text style={styles.legLineBadgeText}>
                         {leg.line || leg.mode.toUpperCase()}
                       </Text>
@@ -671,9 +675,12 @@ const styles = StyleSheet.create({
     gap: 7,
   },
   legLineBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
     paddingHorizontal: 6,
-    paddingVertical: 1.5,
-    borderRadius: 5,
+    paddingVertical: 2,
+    borderRadius: 6,
   },
   legLineBadgeText: {
     color: '#FFFFFF',

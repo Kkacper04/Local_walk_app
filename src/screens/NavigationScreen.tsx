@@ -104,6 +104,7 @@ export interface NavigationDraftState {
   destination: SavedPlaceRef | null;
   mode: TravelMode;
   vehicleFilter: TransitVehicleFilter;
+  maxTransfers?: number;
   routes: PlannedRoute[];
   selectedRouteId: string | null;
   detailsOpen: boolean;
@@ -193,6 +194,9 @@ export function NavigationScreen({
   const [vehicleFilter, setVehicleFilter] = useState<TransitVehicleFilter>(
     draftState?.vehicleFilter ?? 'all'
   );
+  const [maxTransfers, setMaxTransfers] = useState<number>(
+    draftState?.maxTransfers ?? 5
+  );
   const [routes, setRoutes] = useState<PlannedRoute[]>(draftState?.routes ?? []);
   const [selectedRouteId, setSelectedRouteId] = useState<string | null>(
     draftState?.selectedRouteId ?? null
@@ -247,6 +251,7 @@ export function NavigationScreen({
       destination,
       mode,
       vehicleFilter,
+      maxTransfers,
       routes,
       selectedRouteId,
       detailsOpen,
@@ -256,6 +261,7 @@ export function NavigationScreen({
     destination,
     mode,
     vehicleFilter,
+    maxTransfers,
     routes,
     selectedRouteId,
     detailsOpen,
@@ -466,6 +472,7 @@ export function NavigationScreen({
       includeAlerts: true,
       includeNearbyStops: true,
       maxOptions: 6,
+      maxTransfers: mode === 'transit' ? maxTransfers : undefined,
       preferredVehicleTypes,
       signal: controller.signal,
     })
@@ -495,7 +502,7 @@ export function NavigationScreen({
     return () => {
       controller.abort();
     };
-  }, [origin, destination, mode, vehicleFilter, retrySeq]);
+  }, [origin, destination, mode, vehicleFilter, maxTransfers, retrySeq]);
 
   const selectedRoute = useMemo(
     () => routes.find((r) => r.id === selectedRouteId) ?? routes[0] ?? null,
@@ -954,6 +961,7 @@ export function NavigationScreen({
           destinationLabel={destination?.label ?? null}
           mode={mode}
           vehicleFilter={vehicleFilter}
+          maxTransfers={maxTransfers}
           isLightMap={isLightMap}
           activeAlertsCount={activeAlertsCount}
           alertsOffline={alertsOffline}
@@ -965,6 +973,7 @@ export function NavigationScreen({
           onSwap={handleSwap}
           onModeChange={setMode}
           onVehicleFilterChange={setVehicleFilter}
+          onMaxTransfersChange={setMaxTransfers}
           onOpenAlerts={() => setAlertsModalOpen(true)}
           onHeightChange={setSearchBarHeight}
         />
