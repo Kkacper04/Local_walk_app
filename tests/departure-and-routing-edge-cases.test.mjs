@@ -105,6 +105,40 @@ test('findMultiTransferItineraries handles invalid coordinates and empty line ar
   );
 });
 
+test('Młociny -> Łazienki Królewskie uses M1 + Bus transfer (<12 min walk) instead of a 25-30 min walk', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => new Response('', { status: 404 });
+
+    const routes = await planRoutes(
+      { latitude: 52.2907, longitude: 20.9293 }, // Metro Młociny
+      { latitude: 52.2151, longitude: 21.0355 }, // Łazienki Królewskie
+      'transit',
+      {
+        maxTransfers: 2,
+        maxOptions: 6,
+        includeAlerts: false,
+        includeNearbyStops: false,
+      }
+    );
+
+    const transitRoutes = routes.filter((r) => r.hasTransitLeg);
+    assert.ok(transitRoutes.length >= 1);
+    const best = transitRoutes[0];
+    // Must include a bus/tram transfer to Łazienki rather than walking 25-30 min from Metro Politechnika
+    assert.ok(
+      best.transfers >= 1 || best.legs.some((l) => l.mode === 'bus'),
+      `Expected transfer/bus leg to Łazienki, got legs: ${best.legs.map((l) => l.line || l.mode).join('->')}`
+    );
+    assert.ok(
+      best.walkingMinutes <= 12,
+      `Expected <= 12 min walking to Łazienki, got ${best.walkingMinutes} min`
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('planRoutes honors custom future departureTimeMs on route and leg clocks', async () => {
   const originalFetch = globalThis.fetch;
   try {

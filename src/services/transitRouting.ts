@@ -18,6 +18,7 @@ import {
   type MetroRideSegment,
 } from '../data/warsawMetro';
 import { WARSAW_TRAM_LINES } from '../data/warsawTramNetwork';
+import { WARSAW_BUS_LINES } from '../data/warsawBusNetwork';
 import { getDistanceKm, type LatLng } from '../utils/geo';
 import {
   fetchRoutedPath,
@@ -1592,7 +1593,16 @@ export function findMultiTransferItineraries(
       const a = startIdx + si;
       const b = a + 1;
       const distKm = getDistanceKm(line.stops[si].coordinate, line.stops[si + 1].coordinate);
-      const mins = Math.max(1, line.avgMinutesPerStop);
+      const speedKmh =
+        line.vehicleType === 'metro'
+          ? 34
+          : line.vehicleType === 'skm' || line.vehicleType === 'wkd'
+            ? 38
+            : line.vehicleType === 'tram'
+              ? TRAM_SPEED_KMH
+              : BUS_SPEED_KMH;
+      const distMins = (distKm * 1.18 / speedKmh) * 60;
+      const mins = Math.max(1, line.avgMinutesPerStop, distMins);
       adj[a].push({ to: b, minutes: mins, isTransfer: false, distanceKm: distKm });
       adj[b].push({ to: a, minutes: mins, isTransfer: false, distanceKm: distKm });
     }
@@ -1627,11 +1637,13 @@ export function findMultiTransferItineraries(
   for (let i = 0; i < occs.length; i++) {
     if (startDists[i] > maxAccessWalkKm) continue;
     const walkMin = (startDists[i] * 1.25 / WALK_SPEED_KMH) * 60;
+    // Penalize long access walks (>0.85 km) so a short bus/tram feeder beats a 25-min walk
+    const walkDiscomfort = startDists[i] > 0.85 ? walkMin * 0.45 : 0;
     const state = i * stride;
-    const cost = walkMin + 3;
+    const cost = walkMin + walkDiscomfort + 3;
     if (cost < distCost[state]) {
       distCost[state] = cost;
-      actualMin[state] = cost;
+      actualMin[state] = walkMin + 3;
       queue.push({ state, cost });
     }
   }
@@ -1654,8 +1666,14 @@ export function findMultiTransferItineraries(
 
     if (endDists[nodeIdx] <= maxAccessWalkKm) {
       const egressMin = (endDists[nodeIdx] * 1.25 / WALK_SPEED_KMH) * 60;
+      const egressDiscomfort = endDists[nodeIdx] > 0.85 ? egressMin * 0.45 : 0;
       const totalMin = actualMin[curr.state] + egressMin;
-      bestGoals.push({ state: curr.state, totalMin, transfers: transfersUsed, cost: curr.cost + egressMin });
+      bestGoals.push({
+        state: curr.state,
+        totalMin,
+        transfers: transfersUsed,
+        cost: curr.cost + egressMin + egressDiscomfort,
+      });
     }
 
     const edges = adj[nodeIdx];
@@ -1726,6 +1744,15 @@ export function findMultiTransferItineraries(
       for (let i = 1; i < coordinates.length; i++) {
         distanceKm += getDistanceKm(coordinates[i - 1], coordinates[i]);
       }
+      const speedKmh =
+        first.line.vehicleType === 'metro'
+          ? 34
+          : first.line.vehicleType === 'skm' || first.line.vehicleType === 'wkd'
+            ? 38
+            : first.line.vehicleType === 'tram'
+              ? TRAM_SPEED_KMH
+              : BUS_SPEED_KMH;
+      const distDurationMin = (distanceKm * 1.18 / speedKmh) * 60;
       legs.push({
         line: first.line.line,
         vehicleType: first.line.vehicleType,
@@ -1738,7 +1765,9 @@ export function findMultiTransferItineraries(
         distanceKm,
         durationMinutes: Math.max(
           1,
-          Math.round((group.length - 1) * first.line.avgMinutesPerStop)
+          Math.round(
+            Math.max((group.length - 1) * first.line.avgMinutesPerStop, distDurationMin)
+          )
         ),
       });
     };
@@ -1808,6 +1837,18 @@ function buildUnifiedWarsawLines(
         color: tramLine.color,
         avgMinutesPerStop: tramLine.avgMinutesPerStop,
         stops: tramLine.stops,
+      });
+    }
+  }
+
+  if (allowType('bus')) {
+    for (const busLine of WARSAW_BUS_LINES) {
+      lines.push({
+        line: busLine.line,
+        vehicleType: 'bus',
+        color: busLine.color,
+        avgMinutesPerStop: busLine.avgMinutesPerStop,
+        stops: busLine.stops,
       });
     }
   }
