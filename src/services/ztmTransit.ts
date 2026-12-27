@@ -21,6 +21,8 @@
  */
 
 import { getMetroLine } from '../data/warsawMetro';
+import { WARSAW_TRAM_LINES } from '../data/warsawTramNetwork';
+import { WARSAW_BUS_LINES } from '../data/warsawBusNetwork';
 import { getDistanceKm, type LatLng } from '../utils/geo';
 import { isSafeHttpsUrl, stripHtml } from './metroAlerts';
 import {
@@ -906,6 +908,29 @@ function getStaticMetroStopsNear(point: LatLng, radiusKm: number): TransitStop[]
   return Array.from(byName.values());
 }
 
+function getCuratedLinesNearStop(
+  coord: LatLng,
+  vehicleTypes: ReadonlySet<TransitVehicleType>,
+  maxRadiusKm: number = 0.16
+): string[] {
+  const lines = new Set<string>();
+  if (vehicleTypes.has('tram')) {
+    for (const corridor of WARSAW_TRAM_LINES) {
+      if (corridor.stops.some((s) => getDistanceKm(coord, s.coordinate) <= maxRadiusKm)) {
+        lines.add(corridor.line.toUpperCase());
+      }
+    }
+  }
+  if (vehicleTypes.has('bus')) {
+    for (const corridor of WARSAW_BUS_LINES) {
+      if (corridor.stops.some((s) => getDistanceKm(coord, s.coordinate) <= maxRadiusKm)) {
+        lines.add(corridor.line.toUpperCase());
+      }
+    }
+  }
+  return Array.from(lines);
+}
+
 function parseOverpassStopElements(
   raw: unknown,
   origin: LatLng
@@ -914,12 +939,40 @@ function parseOverpassStopElements(
   const elements = (raw as { elements?: unknown }).elements;
   if (!Array.isArray(elements)) return [];
 
+  // Map stop node ID -> line numbers from parent OSM route relations (since Warsaw
+  // OSM stop nodes frequently omit `route_ref` and store line refs on `type=route`).
+  const nodeLinesFromRels = new Map<number, Set<string>>();
+  for (const item of elements) {
+    if (!item || typeof item !== 'object') continue;
+    const el = item as Record<string, unknown>;
+    if (el.type !== 'relation' || !Array.isArray(el.members)) continue;
+    const tags =
+      el.tags && typeof el.tags === 'object'
+        ? (el.tags as Record<string, unknown>)
+        : {};
+    if (tags.type !== 'route') continue;
+    const refRaw = typeof tags.ref === 'string' ? tags.ref.trim().toUpperCase() : '';
+    if (!/^(?:M[12]|S\d{1,2}|WKD|L-?\d{1,2}|N\d{2}|E-\d|\d{1,3})$/.test(refRaw)) continue;
+    for (const m of el.members) {
+      if (!m || typeof m !== 'object') continue;
+      const member = m as Record<string, unknown>;
+      if (member.type !== 'node' || typeof member.ref !== 'number') continue;
+      let set = nodeLinesFromRels.get(member.ref);
+      if (!set) {
+        set = new Set<string>();
+        nodeLinesFromRels.set(member.ref, set);
+      }
+      set.add(refRaw);
+    }
+  }
+
   const stops: TransitStop[] = [];
   const seenKey = new Set<string>();
 
   for (const item of elements) {
     if (!item || typeof item !== 'object') continue;
     const el = item as Record<string, unknown>;
+    if (el.type && el.type !== 'node') continue;
     const lat = typeof el.lat === 'number' ? el.lat : Number.NaN;
     const lon = typeof el.lon === 'number' ? el.lon : Number.NaN;
     if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
@@ -956,19 +1009,32 @@ function parseOverpassStopElements(
       if (!rawRefs) continue;
       for (const token of rawRefs.split(/[;,/\s]+/)) {
         const cleaned = token.trim().toUpperCase();
-        if (/^(?:M[12]|S\d{1,2}|WKD|L\d{1,2}|N\d{2}|E-\d|\d{1,3})$/.test(cleaned)) {
+        if (/^(?:M[12]|S\d{1,2}|WKD|L-?\d{1,2}|N\d{2}|E-\d|\d{1,3})$/.test(cleaned)) {
           lines.add(cleaned);
         }
       }
     }
     if (typeof tags.ref === 'string') {
       const refUpper = tags.ref.trim().toUpperCase();
-      if (/^(?:M[12]|S\d{1,2}|WKD|L\d{1,2}|N\d{2}|E-\d)$/.test(refUpper)) {
+      if (/^(?:M[12]|S\d{1,2}|WKD|L-?\d{1,2}|N\d{2}|E-\d)$/.test(refUpper)) {
         lines.add(refUpper);
+      }
+    }
+    if (typeof el.id === 'number') {
+      const relLines = nodeLinesFromRels.get(el.id);
+      if (relLines) {
+        for (const rl of relLines) lines.add(rl);
       }
     }
 
     const coord = { latitude: lat, longitude: lon };
+    // Enrich Overpass stops whose OSM node omitted `route_ref` using curated Warsaw stop proximity
+    if (lines.size === 0 && (vehicleTypes.has('tram') || vehicleTypes.has('bus'))) {
+      for (const curatedLine of getCuratedLinesNearStop(coord, vehicleTypes)) {
+        lines.add(curatedLine);
+      }
+    }
+
     const dedupeKey = `${name.toLowerCase()}|${lat.toFixed(4)}|${lon.toFixed(4)}`;
     if (seenKey.has(dedupeKey)) continue;
     seenKey.add(dedupeKey);
@@ -1010,7 +1076,8 @@ async function fetchOverpassStops(
     `node["highway"="bus_stop"](around:${safeRadius},${latStr},${lonStr});` +
     `node["railway"="tram_stop"](around:${safeRadius},${latStr},${lonStr});` +
     `node["railway"~"^(station|halt)$"](around:${safeRadius},${latStr},${lonStr});` +
-    `);out body 30;`;
+    `)->.stops;.stops out body 30;` +
+    `rel(bn.stops)["type"="route"]["route"~"^(tram|bus)$"];out body;`;
   const body = `data=${encodeURIComponent(query)}`;
 
   for (const endpoint of WARSAW_TRANSIT_DATA_SOURCES.overpassEndpoints) {

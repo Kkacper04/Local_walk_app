@@ -53,9 +53,15 @@ export interface RouteDetailsViewProps {
   route: PlannedRoute;
   onBack: () => void;
   onStart: () => void;
+  onCollapse?: () => void;
 }
 
-export function RouteDetailsView({ route, onBack, onStart }: RouteDetailsViewProps) {
+export function RouteDetailsView({
+  route,
+  onBack,
+  onStart,
+  onCollapse,
+}: RouteDetailsViewProps) {
   const { t, language } = useI18n();
 
   return (
@@ -98,6 +104,18 @@ export function RouteDetailsView({ route, onBack, onStart }: RouteDetailsViewPro
           <Feather name="navigation" size={13} color="#FFFFFF" />
           <Text style={styles.headerStartText}>{t.navStartNavigation}</Text>
         </TouchableOpacity>
+        {onCollapse && (
+          <TouchableOpacity
+            style={styles.backBtn}
+            onPress={onCollapse}
+            activeOpacity={0.75}
+            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+            accessibilityRole="button"
+            accessibilityLabel={t.navCollapseRoutes}
+          >
+            <Feather name="chevron-down" size={18} color={COLORS.textPrimary} />
+          </TouchableOpacity>
+        )}
       </View>
 
       <ScrollView

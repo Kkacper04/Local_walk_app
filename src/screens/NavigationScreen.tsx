@@ -18,6 +18,7 @@ import {
   ActivityIndicator,
   Linking,
   AppState,
+  PanResponder,
   useWindowDimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -66,7 +67,9 @@ import {
   computeRouteBounds,
   filterLiveVehiclesByMode,
   flattenRouteCoordinates,
+  formatEtaMinutes,
   formatVehicleAge,
+  getLegDisplayColor,
   getLiveVehicleColor,
   getVehicleTypeColor,
   getVehicleTypeDisplayName,
@@ -243,6 +246,7 @@ export function NavigationScreen({
     draftState?.selectedRouteId ?? null
   );
   const [detailsOpen, setDetailsOpen] = useState<boolean>(draftState?.detailsOpen ?? false);
+  const [routesSheetCollapsed, setRoutesSheetCollapsed] = useState(false);
   const [planning, setPlanning] = useState(false);
   const [planError, setPlanError] = useState<string | null>(null);
   const [searchTarget, setSearchTarget] = useState<'origin' | 'destination' | null>(null);
@@ -1000,6 +1004,7 @@ export function NavigationScreen({
     setRoutes([]);
     setSelectedRouteId(null);
     setDetailsOpen(false);
+    setRoutesSheetCollapsed(false);
     setPlanError(null);
   }, []);
 
@@ -1007,8 +1012,42 @@ export function NavigationScreen({
     (id: string) => {
       const match = QUICK_WARSAW_DESTINATIONS.find((d) => d.id === id);
       if (!match) return;
+      setRoutesSheetCollapsed(false);
       setDestination({ label: match.title, coordinate: match.coordinate });
     },
+    []
+  );
+
+  // Auto-expand suggested routes sheet whenever a new destination is chosen
+  useEffect(() => {
+    if (destination) {
+      setRoutesSheetCollapsed(false);
+    }
+  }, [destination?.label, destination?.coordinate.latitude, destination?.coordinate.longitude]);
+
+  const canCollapseRoutesSheet =
+    Boolean(destination) && !planning && !planError && routes.length > 0 && Boolean(selectedRoute);
+
+  const canCollapseRef = useRef(canCollapseRoutesSheet);
+  canCollapseRef.current = canCollapseRoutesSheet;
+
+  const sheetPanResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => false,
+        onMoveShouldSetPanResponder: (_evt, gesture) =>
+          canCollapseRef.current &&
+          Math.abs(gesture.dy) > 10 &&
+          Math.abs(gesture.dy) > Math.abs(gesture.dx) * 1.2,
+        onPanResponderRelease: (_evt, gesture) => {
+          if (!canCollapseRef.current) return;
+          if (gesture.dy > 24 || gesture.vy > 0.35) {
+            setRoutesSheetCollapsed(true);
+          } else if (gesture.dy < -24 || gesture.vy < -0.35) {
+            setRoutesSheetCollapsed(false);
+          }
+        },
+      }),
     []
   );
 
@@ -1982,14 +2021,29 @@ export function NavigationScreen({
           }}
           style={[
             styles.sheet,
+            canCollapseRoutesSheet && routesSheetCollapsed && styles.sheetCollapsed,
             {
               bottom: tabBarHeight,
               maxHeight: sheetMaxHeight,
             },
           ]}
         >
-          <View style={styles.grabberRow}>
-            <View style={styles.grabber} />
+          <View
+            {...(canCollapseRoutesSheet ? sheetPanResponder.panHandlers : {})}
+          >
+            <TouchableOpacity
+              style={styles.grabberRow}
+              disabled={!canCollapseRoutesSheet}
+              onPress={() => setRoutesSheetCollapsed((prev) => !prev)}
+              activeOpacity={0.7}
+              hitSlop={{ top: 10, bottom: 10, left: 40, right: 40 }}
+              accessibilityRole="button"
+              accessibilityLabel={
+                routesSheetCollapsed ? t.navExpandRoutes : t.navCollapseRoutes
+              }
+            >
+              <View style={styles.grabber} />
+            </TouchableOpacity>
           </View>
 
           {!destination ? (
@@ -2086,26 +2140,107 @@ export function NavigationScreen({
               <Feather name="slash" size={18} color={COLORS.textMuted} />
               <Text style={styles.stateText}>{t.navNoRoutes}</Text>
             </View>
+          ) : canCollapseRoutesSheet && routesSheetCollapsed && selectedRoute ? (
+            <View
+              style={styles.collapsedBar}
+              {...sheetPanResponder.panHandlers}
+            >
+              <TouchableOpacity
+                style={styles.collapsedSummaryTouch}
+                onPress={() => setRoutesSheetCollapsed(false)}
+                activeOpacity={0.8}
+                hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                accessibilityRole="button"
+                accessibilityLabel={t.navExpandRoutes}
+              >
+                <View style={styles.collapsedChevronWrap}>
+                  <Feather name="chevron-up" size={16} color={COLORS.accentLight} />
+                </View>
+                <Text style={styles.collapsedEtaText} numberOfLines={1}>
+                  {formatEtaMinutes(selectedRoute.totalDurationMinutes, language)}
+                </Text>
+                <View style={styles.collapsedBadgesRow}>
+                  {selectedRoute.legs
+                    .filter((leg) => leg.mode !== 'walk')
+                    .slice(0, 3)
+                    .map((leg) => (
+                      <View
+                        key={leg.id}
+                        style={[
+                          styles.collapsedLegBadge,
+                          { backgroundColor: getLegDisplayColor(leg) },
+                        ]}
+                      >
+                        <Text style={styles.collapsedLegBadgeText} numberOfLines={1}>
+                          {leg.line?.trim() ||
+                            (leg.mode === 'bicycle'
+                              ? 'BIKE'
+                              : leg.mode === 'driving'
+                                ? 'AUTO'
+                                : leg.mode.toUpperCase())}
+                        </Text>
+                      </View>
+                    ))}
+                  {selectedRoute.legs.every((leg) => leg.mode === 'walk') && (
+                    <Ionicons name="walk" size={14} color={COLORS.textSecondary} />
+                  )}
+                </View>
+                {routes.length > 1 && (
+                  <Text style={styles.collapsedCountText} numberOfLines={1}>
+                    {t.navRoutesCount(routes.length)}
+                  </Text>
+                )}
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.collapsedStartBtn}
+                onPress={() => void handleStartNavigation()}
+                activeOpacity={0.85}
+                hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                accessibilityRole="button"
+                accessibilityLabel={t.navStartNavigation}
+              >
+                <Feather name="navigation" size={13} color="#FFFFFF" />
+                <Text style={styles.collapsedStartBtnText} numberOfLines={1}>
+                  {t.navStartNavigation}
+                </Text>
+              </TouchableOpacity>
+            </View>
           ) : detailsOpen && selectedRoute ? (
             <RouteDetailsView
               route={selectedRoute}
               onBack={() => setDetailsOpen(false)}
               onStart={() => void handleStartNavigation()}
+              onCollapse={() => setRoutesSheetCollapsed(true)}
             />
           ) : (
             <View style={styles.routesWrap}>
-              <View style={styles.routesHeader}>
+              <View
+                style={styles.routesHeader}
+                {...sheetPanResponder.panHandlers}
+              >
                 <Text style={styles.routesTitle}>{t.navRoutesTitle}</Text>
-                {origin !== null && (
+                <View style={styles.routesHeaderRight}>
+                  {origin !== null && (
+                    <TouchableOpacity
+                      style={styles.resetGpsBtn}
+                      onPress={() => setOrigin(null)}
+                      activeOpacity={0.75}
+                    >
+                      <Feather name="crosshair" size={12} color={COLORS.accentLight} />
+                      <Text style={styles.resetGpsText}>{t.navUseGpsOrigin}</Text>
+                    </TouchableOpacity>
+                  )}
                   <TouchableOpacity
-                    style={styles.resetGpsBtn}
-                    onPress={() => setOrigin(null)}
-                    activeOpacity={0.75}
+                    style={styles.collapseSheetBtn}
+                    onPress={() => setRoutesSheetCollapsed(true)}
+                    activeOpacity={0.78}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    accessibilityRole="button"
+                    accessibilityLabel={t.navCollapseRoutes}
                   >
-                    <Feather name="crosshair" size={12} color={COLORS.accentLight} />
-                    <Text style={styles.resetGpsText}>{t.navUseGpsOrigin}</Text>
+                    <Feather name="chevron-down" size={17} color={COLORS.textPrimary} />
                   </TouchableOpacity>
-                )}
+                </View>
               </View>
 
               {hasFallbackRoute && (
@@ -2517,6 +2652,88 @@ const styles = StyleSheet.create({
     shadowRadius: 12,
     elevation: 20,
     zIndex: 15,
+  },
+  sheetCollapsed: {
+    paddingTop: 6,
+    paddingBottom: 8,
+  },
+  collapsedBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+  },
+  collapsedSummaryTouch: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 2,
+  },
+  collapsedChevronWrap: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: COLORS.accentSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  collapsedEtaText: {
+    color: COLORS.textPrimary,
+    fontSize: 16,
+    ...FONTS.bold,
+    fontVariant: ['tabular-nums'],
+  },
+  collapsedBadgesRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    flexShrink: 1,
+  },
+  collapsedLegBadge: {
+    minWidth: 22,
+    height: 20,
+    paddingHorizontal: 5,
+    borderRadius: 5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  collapsedLegBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 10,
+    ...FONTS.bold,
+  },
+  collapsedCountText: {
+    color: COLORS.textMuted,
+    fontSize: 11.5,
+    ...FONTS.medium,
+  },
+  collapsedStartBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 34,
+    paddingHorizontal: 13,
+    borderRadius: RADIUS.pill,
+    backgroundColor: COLORS.accent,
+  },
+  collapsedStartBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12.5,
+    ...FONTS.semibold,
+  },
+  routesHeaderRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  collapseSheetBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   grabberRow: {
     alignItems: 'center',

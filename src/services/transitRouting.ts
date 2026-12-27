@@ -1098,16 +1098,17 @@ async function buildSurfaceTransitRoute(
     startStop: TransitStop;
     endStop: TransitStop;
     vehicleType: 'tram' | 'bus';
-    sharedLine?: string;
+    sharedLine: string;
     transitStraightKm: number;
+    walkScoreKm: number;
   } | null = null;
 
-  // Prefer stop pairs sharing an exact line, otherwise sharing the same vehicleType
+  // Score all valid stop pairs that share an exact line, preferring minimal access+egress walk
   for (const s of nearOrigin) {
     for (const e of nearDest) {
       if (e.id === s.id) continue;
       const distKm = getDistanceKm(s.coordinate, e.coordinate);
-      if (distKm < 0.7) continue;
+      if (distKm < 0.45) continue;
 
       const commonVt: 'tram' | 'bus' | null =
         matchesTarget('tram') &&
@@ -1124,38 +1125,28 @@ async function buildSurfaceTransitRoute(
       const sharedLine = s.lines.find(
         (line) => e.lines.includes(line) && lineMatchesVehicleType(line, commonVt)
       );
-      if (sharedLine) {
+      if (!sharedLine) continue;
+
+      const walkScoreKm = s.distanceKm + e.distanceKm;
+      if (!bestPair || walkScoreKm < bestPair.walkScoreKm) {
         bestPair = {
           startStop: s,
           endStop: e,
           vehicleType: commonVt,
           sharedLine,
           transitStraightKm: distKm,
-        };
-        break;
-      }
-      if (!bestPair) {
-        bestPair = {
-          startStop: s,
-          endStop: e,
-          vehicleType: commonVt,
-          transitStraightKm: distKm,
+          walkScoreKm,
         };
       }
     }
-    if (bestPair?.sharedLine) break;
   }
 
   if (!bestPair) return null;
 
   const { startStop, endStop, vehicleType, sharedLine, transitStraightKm } = bestPair;
   const isTram = vehicleType === 'tram';
-  const fallbackLine = startStop.lines.find((line) =>
-    lineMatchesVehicleType(line, vehicleType)
-  );
-  // Never emit unlabeled generic 'BUS' or 'TRAM' cards when no real line number is known.
-  const lineLabel = sharedLine ?? fallbackLine;
-  if (!lineLabel) return null;
+  // Never emit unlabeled generic 'BUS' or 'TRAM' cards or unverified single-end lines.
+  const lineLabel = sharedLine;
   const speedKmh = isTram ? TRAM_SPEED_KMH : BUS_SPEED_KMH;
 
   const [accessRes, egressRes, surfaceGeom] = await Promise.all([
@@ -2325,7 +2316,7 @@ export async function planRoutes(
 
   // 2. On-device SQLite GTFS RAPTOR router (0..5 transfers) + live vehicles.pb GPS delay overlay
   const straightKm = getDistanceKm(origin, destination);
-  const fetchTransitData = straightKm >= 0.9;
+  const fetchTransitData = straightKm >= 0.65;
   let prefetchedAlerts: Awaited<ReturnType<typeof fetchWtpServiceAlerts>> | null = null;
   let alertsAlreadyFetched = false;
 
@@ -2569,17 +2560,45 @@ export async function planRoutes(
   }
   const uniqueRaw = Array.from(uniqueMap.values());
 
-  const comfortScore = (r: PlannedRoute): number =>
-    r.totalDurationMinutes +
-    (r.hasTransitLeg && r.walkingMinutes > 14 ? (r.walkingMinutes - 14) * 0.65 : 0);
+  // In transit mode, a real walk (>= 0.75 km and >= 10 min) should never outrank a reasonable tram/bus/metro route.
+  const preferTransitOverWalk =
+    straightKm >= 0.75 && walkBaseline.totalDurationMinutes >= 10;
+  const comfortScore = (r: PlannedRoute): number => {
+    if (!r.hasTransitLeg) {
+      return (
+        r.totalDurationMinutes +
+        (preferTransitOverWalk
+          ? Math.max(15, Math.round(r.walkingMinutes * 0.9))
+          : 0)
+      );
+    }
+    return (
+      r.totalDurationMinutes +
+      (r.walkingMinutes > 14 ? (r.walkingMinutes - 14) * 0.65 : 0)
+    );
+  };
 
-  uniqueRaw.sort(
-    (a, b) =>
+  const compareTransitRoutes = (a: PlannedRoute, b: PlannedRoute): number => {
+    if (preferTransitOverWalk && a.hasTransitLeg !== b.hasTransitLeg) {
+      const transitRoute = a.hasTransitLeg ? a : b;
+      const walkRoute = a.hasTransitLeg ? b : a;
+      const maxReasonableVsWalk = Math.max(
+        walkRoute.totalDurationMinutes + 15,
+        Math.round(walkRoute.totalDurationMinutes * 1.45)
+      );
+      if (transitRoute.totalDurationMinutes <= maxReasonableVsWalk) {
+        return a.hasTransitLeg ? -1 : 1;
+      }
+    }
+    return (
       comfortScore(a) - comfortScore(b) ||
       a.totalDurationMinutes - b.totalDurationMinutes ||
       a.transfers - b.transfers ||
       a.walkingMinutes - b.walkingMinutes
-  );
+    );
+  };
+
+  uniqueRaw.sort(compareTransitRoutes);
 
   // Drop strictly dominated multi-transfer routes (more transfers + slower without saving
   // meaningful walking) and absurdly slow detours (e.g. 2-3h routes when a 50m route exists).
@@ -2650,12 +2669,7 @@ export async function planRoutes(
       if (out.length >= maxOptions) break;
       add(r);
     }
-    trimmed = out.sort(
-      (a, b) =>
-        a.totalDurationMinutes - b.totalDurationMinutes ||
-        a.transfers - b.transfers ||
-        a.walkingMinutes - b.walkingMinutes
-    );
+    trimmed = out.sort(compareTransitRoutes);
   } else {
     trimmed = unique.slice(0, maxOptions);
   }

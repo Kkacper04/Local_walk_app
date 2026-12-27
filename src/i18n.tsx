@@ -199,6 +199,9 @@ export interface Translations {
   navStartNavigation: string;
   navDetails: string;
   navHideDetails: string;
+  navCollapseRoutes: string;
+  navExpandRoutes: string;
+  navRoutesCount: (n: number) => string;
   navStepsTitle: string;
   navWalkTotal: (min: number) => string;
   navArriveBy: (clock: string) => string;
@@ -509,6 +512,17 @@ const translations: Record<Language, Translations> = {
     navStartNavigation: 'Rozpocznij',
     navDetails: 'Szczegóły',
     navHideDetails: 'Ukryj kroki',
+    navCollapseRoutes: 'Ukryj trasy',
+    navExpandRoutes: 'Pokaż trasy',
+    navRoutesCount: (n: number) => {
+      if (n === 1) return '1 trasa';
+      const mod10 = n % 10;
+      const mod100 = n % 100;
+      if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) {
+        return `${n} trasy`;
+      }
+      return `${n} tras`;
+    },
     navStepsTitle: 'Plan krok po kroku',
     navWalkTotal: (min: number) => `${min} min pieszo`,
     navArriveBy: (clock: string) => `Przyjazd ${clock}`,
@@ -811,6 +825,9 @@ const translations: Record<Language, Translations> = {
     navStartNavigation: 'Start',
     navDetails: 'Details',
     navHideDetails: 'Hide steps',
+    navCollapseRoutes: 'Hide routes',
+    navExpandRoutes: 'Show routes',
+    navRoutesCount: (n: number) => (n === 1 ? '1 route' : `${n} routes`),
     navStepsTitle: 'Step-by-step plan',
     navWalkTotal: (min: number) => `${min} min walk`,
     navArriveBy: (clock: string) => `Arrive ${clock}`,
