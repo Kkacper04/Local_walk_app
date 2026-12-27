@@ -1888,45 +1888,11 @@ export function NavigationScreen({
           liveVehiclesEnabled={liveVehiclesEnabled}
           onToggleLiveVehicles={handleToggleLiveVehicles}
           liveVehiclesCount={filteredLiveVehicles.length}
+          metroHasIssue={(alertsSnapshot?.byVehicleType.metro.length ?? 0) > 0}
         />
       )}
 
-      {/* Subtle, honest floating map banner for Metro mode or unconfigured UM API key */}
-      {!trackingActive && shouldShowLiveVehicles && showMetroOverlay && (
-        <View
-          style={[
-            styles.liveInfoBanner,
-            isLightMap ? styles.floatingLight : styles.floatingDark,
-            { top: topOffset + searchBarHeight + 8 },
-          ]}
-        >
-          <TransitIcon3D kind="metro" size={16} />
-          <Text
-            style={[
-              styles.liveInfoBannerText,
-              { color: isLightMap ? '#141615' : COLORS.textPrimary },
-            ]}
-            numberOfLines={2}
-          >
-            {t.navLiveMetroNotice}
-          </Text>
-          <TouchableOpacity
-            style={styles.liveInfoBannerAction}
-            onPress={() => setAlertsModalOpen(true)}
-            activeOpacity={0.8}
-            accessibilityRole="button"
-            accessibilityLabel={t.navLiveMetroAlertsBtn}
-          >
-            <Text style={styles.liveInfoBannerActionText} numberOfLines={1}>
-              {t.navLiveMetroAlertsBtn}
-              {(alertsSnapshot?.byVehicleType.metro.length ?? 0) > 0
-                ? ` (${alertsSnapshot!.byVehicleType.metro.length})`
-                : ''}
-            </Text>
-          </TouchableOpacity>
-        </View>
-      )}
-
+      {/* Subtle floating map banner when UM API key is unconfigured */}
       {!trackingActive &&
         shouldShowLiveVehicles &&
         !showMetroOverlay &&
@@ -2201,6 +2167,13 @@ export function NavigationScreen({
         const metroStationType = selectedMetroStation.isTransfer
           ? t.navLiveMetroTransfer
           : t.navLiveMetroStation;
+        const stationLineHasIssue = Boolean(
+          alertsSnapshot?.byVehicleType.metro.some(
+            (a) =>
+              a.lines.length === 0 ||
+              a.lines.includes(selectedMetroStation.line)
+          )
+        );
         return (
           <View
             style={[
@@ -2219,9 +2192,19 @@ export function NavigationScreen({
                 <Text style={styles.vehicleLineText}>{selectedMetroStation.line}</Text>
               </View>
               <View style={styles.vehicleTextCol}>
-                <Text style={styles.vehicleTitle} numberOfLines={1}>
-                  {selectedMetroStation.name}
-                </Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <View
+                    style={{
+                      width: 8,
+                      height: 8,
+                      borderRadius: 4,
+                      backgroundColor: stationLineHasIssue ? COLORS.error : '#2E9E5B',
+                    }}
+                  />
+                  <Text style={styles.vehicleTitle} numberOfLines={1}>
+                    {selectedMetroStation.name}
+                  </Text>
+                </View>
                 <Text style={styles.vehicleSub} numberOfLines={1}>
                   {`${metroStationType} · ${t.navLiveMetroFrequency(metroHeadwayMin)}`}
                 </Text>

@@ -68,6 +68,7 @@ export interface DestinationSearchBarProps {
   liveVehiclesEnabled?: boolean;
   onToggleLiveVehicles?: () => void;
   liveVehiclesCount?: number;
+  metroHasIssue?: boolean;
 }
 
 export function DestinationSearchBar({
@@ -98,6 +99,7 @@ export function DestinationSearchBar({
   liveVehiclesEnabled = false,
   onToggleLiveVehicles,
   liveVehiclesCount = 0,
+  metroHasIssue = false,
 }: DestinationSearchBarProps) {
   const { t, language } = useI18n();
 
@@ -284,6 +286,16 @@ export function DestinationSearchBar({
                     >
                       {filterLabels[filterKey]}
                     </Text>
+                    {filterKey === 'metro' && (
+                      <View
+                        style={[
+                          styles.liveStatusDot,
+                          {
+                            backgroundColor: metroHasIssue ? COLORS.error : '#2E9E5B',
+                          },
+                        ]}
+                      />
+                    )}
                   </TouchableOpacity>
                 );
               })}
@@ -501,6 +513,16 @@ export function DestinationSearchBar({
                   >
                     {filterLabels[filterKey]}
                   </Text>
+                  {filterKey === 'metro' && (
+                    <View
+                      style={[
+                        styles.liveStatusDot,
+                        {
+                          backgroundColor: metroHasIssue ? COLORS.error : '#2E9E5B',
+                        },
+                      ]}
+                    />
+                  )}
                 </TouchableOpacity>
               );
             })}
